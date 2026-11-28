@@ -29,6 +29,8 @@ import numpy as np
 import pandas as pd
 import requests
 
+from lib.deribit import deribit_get
+
 DATA_DIR = Path(__file__).resolve().parent.parent / "data"
 UA = {"User-Agent": "Mozilla/5.0 (compatible; mcm-analytics)"}
 CBOE_HEADERS = {
@@ -99,7 +101,7 @@ def snap_to_ny_close(hourly: pd.DataFrame, hour: int = 16) -> pd.Series:
 
 def fetch_dvol_hourly(currency: str, start: str = DVOL_START, get=None,
                       max_pages: int = 120, pause: float = 0.12) -> pd.DataFrame:
-    get = get or requests.get
+    get = get or deribit_get
     start_ms = int(pd.Timestamp(start, tz="UTC").timestamp() * 1000)
     end_ms = int(time.time() * 1000)
     rows: list = []
@@ -126,7 +128,7 @@ def fetch_dvol_hourly(currency: str, start: str = DVOL_START, get=None,
 
 def fetch_dvol_daily(currency: str, start: str = DVOL_START, get=None) -> pd.Series:
     """Deribit 1D candles; close = 00:00 UTC of the next day. Index = UTC date."""
-    get = get or requests.get
+    get = get or deribit_get
     start_ms = int(pd.Timestamp(start, tz="UTC").timestamp() * 1000)
     end_ms = int(time.time() * 1000)
     rows: list = []
@@ -389,7 +391,7 @@ def fetch_yahoo_intraday(sym: str, interval: str, rng: str, get=None, timeout: i
 
 def _deribit_candles(currency: str, resolution: str, start_ms: int, end_ms: int, get=None,
                      max_pages: int = 40, timeout: int = 12) -> pd.DataFrame:
-    get = get or requests.get
+    get = get or deribit_get
     rows: list = []
     for _ in range(max_pages):
         r = get(DERIBIT_URL, params={"currency": currency, "resolution": resolution,

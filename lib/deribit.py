@@ -1,13 +1,20 @@
 """
 Deribit Public API Client — shared across all MCM Analytics pages.
 
-All endpoints are public (no authentication required). Provides:
+Public endpoints work without a key. When ``DERIBIT_CLIENT_ID`` and
+``DERIBIT_CLIENT_SECRET`` are set (Streamlit secrets first, then env vars),
+every ``/api/v2`` call is sent with ``Authorization: Bearer <token>`` so
+hosts on shared IPs (e.g. Streamlit Cloud) can get past Cloudflare. If the
+keys are absent or auth fails, calls fall back to unauthenticated behaviour.
+
+Also provides:
 - In-memory LRU cache with configurable TTL
 - Automatic retry with exponential backoff
 - Rate limiting (10 req/s default)
 - Common fetcher functions for all pages
 """
 
+import os
 import time
 import threading
 from typing import Any
@@ -75,6 +82,216 @@ _TOTAL_TIMEOUT = sum(DEFAULT_TIMEOUT)
 # Backoff between attempts (3 attempts total -> waits 0.5s, then 1.5s; a third
 # entry is used if retries is raised above 3).
 RETRY_BACKOFF_S = (0.5, 1.5, 4.0)
+
+# Optional client-credentials auth. Tokens live only in this process.
+AUTH_URL = "https://www.deribit.com/api/v2/public/auth"
+TOKEN_SKEW_S = 60.0          # re-auth shortly before expires_in elapses
+AUTH_FAIL_COOLDOWN_S = 60.0  # after a failed auth, don't hammer /public/auth
+# Always request a read-only scope. Deribit lets unrequested families inherit
+# the API key's rights, so a key with trade:read_write would otherwise mint a
+# write-capable token. If the preferred string is rejected, try the shorter
+# fallback (verified against Deribit). Never fall back to an unscoped auth.
+AUTH_SCOPE = "account:read trade:read block_trade:read wallet:none block_rfq:none"
+AUTH_SCOPE_FALLBACKS = (
+    AUTH_SCOPE,
+    "account:read trade:read block_trade:read",
+)
+# Deribit JSON-RPC codes that mean the access token was rejected.
+TOKEN_ERROR_CODES = {13004, 13009, 13010}
+_token_lock = threading.Lock()
+_token: dict | None = None           # access_token, refresh_token, expires_at
+_auth_fail_until = 0.0
+_auth_configured: bool | None = None  # memo of whether both secrets are present
+
+
+def _usable_secret(v) -> str:
+    v = str(v or "").strip()
+    return "" if (not v or "YOUR_" in v.upper() or v.lower().startswith("paste")) else v
+
+
+def _streamlit_secrets():
+    """Return ``st.secrets`` or None. Never raises."""
+    try:
+        import streamlit as st
+        return st.secrets
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _credentials() -> tuple[str, str] | None:
+    """``DERIBIT_CLIENT_ID`` / ``DERIBIT_CLIENT_SECRET`` from st.secrets, then env.
+
+    Also accepts a ``[deribit]`` table with those names or ``client_id`` /
+    ``client_secret``. Placeholders such as ``YOUR_...`` are ignored.
+    """
+    cid = secret = ""
+    secrets = _streamlit_secrets()
+    section = {}
+    if secrets is not None:
+        try:
+            cid = _usable_secret(secrets.get("DERIBIT_CLIENT_ID"))
+            secret = _usable_secret(secrets.get("DERIBIT_CLIENT_SECRET"))
+        except Exception:  # noqa: BLE001
+            cid = secret = ""
+        if not (cid and secret):
+            try:
+                raw = secrets.get("deribit", {}) or {}
+                section = dict(raw)
+            except Exception:  # noqa: BLE001
+                section = {}
+            cid = cid or _usable_secret(section.get("DERIBIT_CLIENT_ID") or section.get("client_id"))
+            secret = secret or _usable_secret(section.get("DERIBIT_CLIENT_SECRET") or section.get("client_secret"))
+    cid = cid or _usable_secret(os.environ.get("DERIBIT_CLIENT_ID"))
+    secret = secret or _usable_secret(os.environ.get("DERIBIT_CLIENT_SECRET"))
+    if cid and secret:
+        return cid, secret
+    return None
+
+
+def credentials_configured() -> bool:
+    """True when both client id and secret are set. Never returns their values."""
+    global _auth_configured
+    if _auth_configured is None:
+        _auth_configured = _credentials() is not None
+    return _auth_configured
+
+
+def auth_status() -> dict:
+    """Yes/no flags for System Status. Never includes secrets or tokens."""
+    configured = credentials_configured()
+    with _token_lock:
+        tok = _token
+    working = bool(configured and tok and time.time() < tok["expires_at"])
+    return {"configured": configured, "working": working}
+
+
+def reset_auth():
+    """Drop the cached token and credential memo (tests / 'Clear data cache')."""
+    global _token, _auth_fail_until, _auth_configured
+    with _token_lock:
+        _token = None
+        _auth_fail_until = 0.0
+        _auth_configured = None
+
+
+def _is_token_error(resp) -> bool:
+    if getattr(resp, "status_code", None) == 401:
+        return True
+    try:
+        data = resp.json()
+    except Exception:  # noqa: BLE001
+        return False
+    err = data.get("error") if isinstance(data, dict) else None
+    if not isinstance(err, dict):
+        return False
+    if err.get("code") in TOKEN_ERROR_CODES:
+        return True
+    msg = str(err.get("message") or "").lower()
+    return any(s in msg for s in ("unauthorized", "invalid token", "token has expired", "invalid_token"))
+
+
+def _scope_is_read_only(scope) -> bool:
+    """True when the granted scope string contains no ``read_write`` family."""
+    return "read_write" not in str(scope or "")
+
+
+def _auth_call(params: dict) -> dict | None:
+    """GET /public/auth. On failure return None; never log params or tokens.
+
+    A 200 whose granted scope still includes ``read_write`` is treated as
+    failure — we would rather go unauthenticated than hold a write token.
+    """
+    try:
+        resp = _session().get(AUTH_URL, params=params, timeout=DEFAULT_TIMEOUT)
+        if resp.status_code != 200:
+            return None
+        data = resp.json()
+        result = data.get("result") if isinstance(data, dict) else None
+        if isinstance(result, dict) and result.get("access_token"):
+            if not _scope_is_read_only(result.get("scope")):
+                return None
+            return result
+    except Exception:  # noqa: BLE001
+        return None
+    return None
+
+
+def _store_token(result: dict) -> str:
+    global _token, _auth_fail_until
+    expires_in = 0
+    try:
+        expires_in = int(result.get("expires_in") or 0)
+    except (TypeError, ValueError):
+        expires_in = 0
+    _token = {
+        "access_token": result["access_token"],
+        "refresh_token": result.get("refresh_token") or "",
+        "expires_at": time.time() + max(expires_in - TOKEN_SKEW_S, 0),
+        "scope": result.get("scope") or "",
+    }
+    _auth_fail_until = 0.0
+    return _token["access_token"]
+
+
+def _authenticate(force: bool = False) -> str | None:
+    """Return a valid access token, or None to proceed unauthenticated."""
+    global _token, _auth_fail_until
+    creds = _credentials()
+    if not creds:
+        return None
+    with _token_lock:
+        now = time.time()
+        if not force and _token and now < _token["expires_at"]:
+            return _token["access_token"]
+        if not force and now < _auth_fail_until:
+            return None
+        result = None
+        if _token and _token.get("refresh_token"):
+            result = _auth_call({
+                "grant_type": "refresh_token",
+                "refresh_token": _token["refresh_token"],
+            })
+        if result is None:
+            cid, secret = creds
+            for scope in AUTH_SCOPE_FALLBACKS:
+                result = _auth_call({
+                    "grant_type": "client_credentials",
+                    "client_id": cid,
+                    "client_secret": secret,
+                    "scope": scope,
+                })
+                if result:
+                    break
+        if result:
+            return _store_token(result)
+        _token = None
+        _auth_fail_until = now + AUTH_FAIL_COOLDOWN_S
+        return None
+
+
+def deribit_get(url, params=None, timeout=None, headers=None, **kwargs):
+    """GET a Deribit ``/api/v2`` URL, adding a Bearer token when configured.
+
+    Drop-in for ``requests.get`` so pages that still pass a ``get=`` hook
+    (Daily Shot, VIX vs DVOL) pick this up as the default. Auth failure, or
+    no secrets, means the request is sent unauthenticated — the same as
+    before. A 401 or token error triggers one re-auth and one retry. The
+    token is never attached to the ``/public/auth`` call itself.
+    """
+    hdrs = dict(headers or {})
+    token = _authenticate()
+    if token and "Authorization" not in hdrs:
+        hdrs["Authorization"] = f"Bearer {token}"
+    resp = _session().get(url, params=params, timeout=timeout or DEFAULT_TIMEOUT,
+                          headers=hdrs, **kwargs)
+    if token and _is_token_error(resp):
+        token = _authenticate(force=True)
+        if token:
+            hdrs["Authorization"] = f"Bearer {token}"
+            resp = _session().get(url, params=params, timeout=timeout or DEFAULT_TIMEOUT,
+                                  headers=hdrs, **kwargs)
+    return resp
+
 
 # Circuit breaker: after a request fails on every attempt with a network-level
 # error (timeout / connection refused / reset) or a block (403/451/503), skip
@@ -169,8 +386,8 @@ def _probe_once(index_name: str, timeout: tuple) -> tuple[bool, str, float | Non
     global _breaker_until
     t0 = time.time()
     try:
-        resp = _session().get(f"{BASE_URL}/get_index_price",
-                              params={"index_name": index_name}, timeout=timeout)
+        resp = deribit_get(f"{BASE_URL}/get_index_price",
+                           params={"index_name": index_name}, timeout=timeout)
     except requests.RequestException as e:
         reason = _exc_reason(e)
         _set_status(False, reason, time.time() - t0)
@@ -316,7 +533,7 @@ def _fetch(url: str, params: dict | None, cache_key: str, retries: int):
         retryable = False
         t0 = time.time()
         try:
-            resp = _session().get(url, params=params, timeout=DEFAULT_TIMEOUT)
+            resp = deribit_get(url, params=params, timeout=DEFAULT_TIMEOUT)
             if resp.status_code == 200:
                 data = resp.json()
                 if "result" in data:

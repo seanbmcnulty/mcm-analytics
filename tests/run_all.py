@@ -1,7 +1,15 @@
 """Exercise offline unit checks, then every bot command against the synthetic feed."""
+import atexit
+import os
 import sys, traceback
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+# This runner does not use pytest fixtures, so isolate any box-level Deribit
+# credentials (never print them) and leave the synthetic feed unauthenticated.
+_saved_deribit_env = {k: os.environ.pop(k) for k in
+                      ("DERIBIT_CLIENT_ID", "DERIBIT_CLIENT_SECRET") if k in os.environ}
+atexit.register(lambda: os.environ.update(_saved_deribit_env))
 
 # --- lightweight unit regressions (no Deribit / no plotly needed) ---
 _unit_failures = []
@@ -28,6 +36,7 @@ if _unit_failures:
 
 from tests import fake_deribit
 from lib import deribit
+deribit.reset_auth()
 
 for name in dir(fake_deribit):
     if name.startswith("__"):

@@ -42,7 +42,7 @@ _snap_ts = [ts for _, ts in _snap.values() if ts is not None]
 _snap_asof = min(_snap_ts) if _snap_ts else None
 
 st.title("📊 MCM Analytics")
-st.caption("Crypto derivatives analytics • Deribit public API • No authentication required")
+st.caption("Crypto derivatives analytics • Deribit public API")
 if not _dbt_ok:
     if _snap_asof is not None:
         st.caption(snapfallback.caption(_snap_asof))
@@ -160,6 +160,11 @@ with status_cols[1]:
         st.error(f"❌ Unreachable — {_dbt_reason}")
         st.caption(f"{deribit_lib.BASE_URL} · checked "
                    f"{datetime.now(timezone.utc).strftime('%H:%M:%S')} UTC")
+    _auth = deribit_lib.auth_status()
+    st.caption(
+        f"Auth configured: {'yes' if _auth['configured'] else 'no'} · "
+        f"working: {'yes' if _auth['working'] else 'no'}"
+    )
 
 with status_cols[2]:
     st.markdown("**Assets**")
