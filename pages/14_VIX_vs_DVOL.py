@@ -25,6 +25,8 @@ from lib import vol_lead_intraday as vi
 from lib import vol_lead_explain as vx
 
 # Streamlit Cloud keeps old lib modules in memory after a deploy.
+from lib import module_guard
+module_guard.ensure(module_guard.hub_spec() + [(vld, ("build_yahoo_frame", "build_fred_frame"))])   # hub first, then vol_lead_data
 _RELOADED = freshness.reload_if_changed(fx_style, vld, vl, vi, vx, vlc) + freshness.reload_if_changed(blast)
 
 st.set_page_config(page_title="TradFi Vol vs DVOL", page_icon="📉", layout="wide",
