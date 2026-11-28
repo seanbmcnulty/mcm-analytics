@@ -1,6 +1,6 @@
 # MCM Analytics
 
-Crypto derivatives analytics powered by **Deribit public API data**. Public endpoints work without a key. On hosts whose IP Deribit blocks (for example Streamlit Cloud), set optional `DERIBIT_CLIENT_ID` and `DERIBIT_CLIENT_SECRET` so requests are sent with a Bearer token.
+Crypto derivatives analytics powered by **Deribit public API data**. Public endpoints work without a key. On hosts whose IP Deribit blocks (for example Streamlit Cloud), add an optional `[deribit]` table with `client_id` and `client_secret` so requests are sent with a Bearer token.
 
 ## Quick Start
 
@@ -86,7 +86,7 @@ All data comes from Deribit's **public** API endpoints:
 - OHLC/Tradingview (`/public/get_tradingview_chart_data`)
 - Instruments (`/public/get_instruments`)
 
-No API key is required for public endpoints. Optional `DERIBIT_CLIENT_ID` / `DERIBIT_CLIENT_SECRET` (Streamlit secrets or env vars; see `secrets.toml.example`) authenticate the same public methods so a blocked shared IP can get through.
+No API key is required for public endpoints. Optional credentials (a `[deribit]` `client_id` / `client_secret` table in Streamlit secrets, or `DERIBIT_CLIENT_ID` / `DERIBIT_CLIENT_SECRET` as top-level secrets or env vars; see `secrets.toml.example`) authenticate the same public methods so a blocked shared IP can get through.
 
 ## Requirements
 
@@ -102,7 +102,13 @@ This app is ready to deploy on [Streamlit Community Cloud](https://share.streaml
 2. Go to share.streamlit.io → "New app"
 3. Select the repo, branch `main`, main file `Home.py`
 4. Add Telegram secrets in the app settings (Advanced → Secrets)
-5. Optional: add `DERIBIT_CLIENT_ID` and `DERIBIT_CLIENT_SECRET` (a Deribit account API key) if the cloud host's shared IP is blocked by Deribit. Leave them out to keep unauthenticated public calls and the snapshot/CSV fallbacks.
+5. Optional: if the cloud host's shared IP is blocked by Deribit, add a `[deribit]` table after `[telegram]` in Secrets:
+   ```
+   [deribit]
+   client_id = "..."
+   client_secret = "..."
+   ```
+   Leave it out to keep unauthenticated public calls and the snapshot/CSV fallbacks.
 6. Deploy!
 
 ## Project Structure

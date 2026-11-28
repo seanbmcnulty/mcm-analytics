@@ -119,28 +119,31 @@ def _streamlit_secrets():
 
 
 def _credentials() -> tuple[str, str] | None:
-    """``DERIBIT_CLIENT_ID`` / ``DERIBIT_CLIENT_SECRET`` from st.secrets, then env.
+    """Read the client id and secret, in this order:
 
-    Also accepts a ``[deribit]`` table with those names or ``client_id`` /
-    ``client_secret``. Placeholders such as ``YOUR_...`` are ignored.
+    1. ``st.secrets["deribit"]["client_id"]`` / ``["client_secret"]``
+       (also accepts ``DERIBIT_CLIENT_ID`` / ``DERIBIT_CLIENT_SECRET`` in that table)
+    2. Top-level ``st.secrets["DERIBIT_CLIENT_ID"]`` / ``["DERIBIT_CLIENT_SECRET"]``
+    3. The same names as environment variables
+
+    Placeholders such as ``YOUR_...`` are ignored.
     """
     cid = secret = ""
     secrets = _streamlit_secrets()
-    section = {}
     if secrets is not None:
         try:
-            cid = _usable_secret(secrets.get("DERIBIT_CLIENT_ID"))
-            secret = _usable_secret(secrets.get("DERIBIT_CLIENT_SECRET"))
+            raw = secrets.get("deribit", {}) or {}
+            section = dict(raw)
         except Exception:  # noqa: BLE001
-            cid = secret = ""
+            section = {}
+        cid = _usable_secret(section.get("client_id") or section.get("DERIBIT_CLIENT_ID"))
+        secret = _usable_secret(section.get("client_secret") or section.get("DERIBIT_CLIENT_SECRET"))
         if not (cid and secret):
             try:
-                raw = secrets.get("deribit", {}) or {}
-                section = dict(raw)
+                cid = cid or _usable_secret(secrets.get("DERIBIT_CLIENT_ID"))
+                secret = secret or _usable_secret(secrets.get("DERIBIT_CLIENT_SECRET"))
             except Exception:  # noqa: BLE001
-                section = {}
-            cid = cid or _usable_secret(section.get("DERIBIT_CLIENT_ID") or section.get("client_id"))
-            secret = secret or _usable_secret(section.get("DERIBIT_CLIENT_SECRET") or section.get("client_secret"))
+                pass
     cid = cid or _usable_secret(os.environ.get("DERIBIT_CLIENT_ID"))
     secret = secret or _usable_secret(os.environ.get("DERIBIT_CLIENT_SECRET"))
     if cid and secret:
