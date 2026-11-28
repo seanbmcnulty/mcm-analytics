@@ -405,24 +405,34 @@ def load_all(live: bool = True, data_dir=None) -> dict:
 
 
 def write_fallbacks(data_dir: Path | None = None) -> dict:
-    """Refresh the committed fallbacks from live (real values only, today's partial bar dropped)."""
+    """Refresh the committed fallbacks from live (real values only, today's partial bar dropped).
+
+    Each file is written on its own: a dead source (FRED times out from GitHub
+    Actions) leaves its CSV as it was and does not block the others. Raises
+    after writing what it could, naming the sources that failed."""
     d = data_dir or DATA_DIR
-    out = {}
-    pr = load_prices(data_dir=d)
-    if pr.errors:
-        raise RuntimeError("; ".join(pr.errors))
+    out, failed = {}, []
     today = pd.Timestamp.now(tz="America/New_York").tz_localize(None).normalize()
-    pr.df[pr.df.index < today].astype(float).round(4).to_csv(d / PRICES_CSV, date_format="%Y-%m-%d")
-    fr = load_fred(data_dir=d, timeout=40)
-    if fr.errors:
-        raise RuntimeError("; ".join(fr.errors))
-    fr.df[fr.df.index >= "1995-01-01"].to_csv(d / FRED_CSV, date_format="%Y-%m-%d", float_format="%.3f")
-    yl = load_yields(data_dir=d)
-    if yl.errors:
-        raise RuntimeError("; ".join(yl.errors))
-    yl.df.to_csv(d / YIELDS_CSV, date_format="%Y-%m-%d", float_format="%.2f")
-    for name in (PRICES_CSV, FRED_CSV, YIELDS_CSV):
-        out[name] = (d / name).stat().st_size
+    steps = (
+        (PRICES_CSV, lambda: load_prices(data_dir=d),
+         lambda ds: ds.df[ds.df.index < today].astype(float).round(4).to_csv(d / PRICES_CSV, date_format="%Y-%m-%d")),
+        (FRED_CSV, lambda: load_fred(data_dir=d, timeout=40),
+         lambda ds: ds.df[ds.df.index >= "1995-01-01"].to_csv(d / FRED_CSV, date_format="%Y-%m-%d",
+                                                              float_format="%.3f")),
+        (YIELDS_CSV, lambda: load_yields(data_dir=d),
+         lambda ds: ds.df.to_csv(d / YIELDS_CSV, date_format="%Y-%m-%d", float_format="%.2f")),
+    )
+    for name, load, write in steps:
+        try:
+            ds = load()
+            if ds.errors:
+                raise RuntimeError("; ".join(ds.errors))
+            write(ds)
+            out[name] = (d / name).stat().st_size
+        except Exception as ex:   # keep going; report below
+            failed.append(f"{name}: {ex}")
+    if failed:
+        raise RuntimeError(f"wrote {sorted(out) or 'nothing'}; failed {'; '.join(failed)}")
     return out
 
 
