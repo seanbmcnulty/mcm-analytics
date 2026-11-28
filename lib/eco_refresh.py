@@ -36,7 +36,7 @@ from lib import ecoinometrics as eco
 
 GITHUB_REPO = "seanbmcnulty/mcm-analytics"
 WORKFLOW_FILE = "update_ecoinometrics_data.yml"
-DISPATCH_DATASETS = ("all", "etf_flows", "fred", "fed_tone", "strategy")
+DISPATCH_DATASETS = ("all", "etf_flows", "fred", "fed_tone", "strategy", "deribit_btc")
 FRED_SERIES = eco.FRED_SERIES
 FED_BASE = "https://www.federalreserve.gov"
 _PRESCONF = re.compile(r"presconf(\d{8})\.(?:htm|pdf)")

@@ -20,7 +20,7 @@ def main() -> int:
         print("FRED fetch incomplete:", errors or sorted(set(ids) - set(got)))
         return 1
     import pandas as pd
-    df = pd.DataFrame(got).sort_index()
+    df = pd.DataFrame({sid: got[sid] for sid in ids}).sort_index()   # stable column order
     df = df[df.index >= mv.CSV_START]
     df.index.name = "date"
     out = data_hub.DATA_DIR / mv.FRED_CSV

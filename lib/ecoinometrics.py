@@ -217,7 +217,7 @@ def _read_fred_csv(path: Path) -> pd.DataFrame:
 
 
 def fred_series_result(series_id: str, timeout: int = 15, start: str = "2013-01-01", retries: int = 2,
-                       live_only: bool = False, now=None) -> FetchResult:
+                       live_only: bool = False, now=None, *, live: bool = True) -> FetchResult:
     """FRED public CSV (no key), with provenance.
 
     Falls back to ``data/fred_<ID>.csv`` unless ``live_only``. Those files are
@@ -227,9 +227,9 @@ def fred_series_result(series_id: str, timeout: int = 15, start: str = "2013-01-
     """
     fetched_at = _now(now)
     origin = f"{FRED_URL}?id={series_id}"
-    err = None
+    err = None if live else "live FRED was not requested"
     response = None
-    for _ in range(retries):
+    for _ in range(retries if live else 0):
         try:
             response = requests.get(
                 FRED_URL, params={"id": series_id, "cosd": start}, headers=UA, timeout=timeout,
@@ -273,6 +273,36 @@ def fred_series_result(series_id: str, timeout: int = 15, start: str = "2013-01-
         _as_of(df, "date"), True,
         f"FRED {series_id} live fetch failed ({err}); using data/fred_{series_id}.csv.",
     )
+
+
+def fred_results_many(series_ids, start: str = "2013-01-01", now=None, *, live: bool = True) -> dict:
+    """{id: FetchResult} for several FRED ids at once.
+
+    Live goes through ``lib.data_hub.fred_many`` (one batched request per 12
+    ids, shared with the other pages' FRED series); an id live did not return
+    falls back to its ``data/fred_<ID>.csv`` like ``fred_series_result``."""
+    from lib import data_hub
+    ids = list(dict.fromkeys(series_ids))
+    fetched_at = _now(now)
+    got, errors = data_hub.fred_many(ids) if live else ({}, [])
+    why = {e.split(":", 1)[0]: e.split(":", 1)[1].strip() for e in errors if ":" in e}
+    out = {}
+    for sid in ids:
+        s = got.get(sid)
+        if s is not None and len(s):
+            s = s[s.index >= pd.Timestamp(start)]
+            df = pd.DataFrame({"date": pd.to_datetime(s.index), "value": s.astype(float).values})
+            df = df.dropna().reset_index(drop=True)
+            out[sid] = FetchResult(df, "live", f"{FRED_URL}?id={sid}", fetched_at, _as_of(df, "date"), True,
+                                   f"FRED {sid}: {len(df)} rows.")
+            continue
+        r = fred_series_result(sid, start=start, now=now, live=False)
+        if live and r.ok:
+            r = FetchResult(r.df, r.source, r.origin, r.fetched_at, r.as_of, r.ok,
+                            f"FRED {sid} live fetch failed ({why.get(sid, 'no answer')}); "
+                            f"using data/fred_{sid}.csv.")
+        out[sid] = r
+    return out
 
 
 def fred_series(series_id: str, timeout: int = 15, start: str = "2013-01-01", retries: int = 2,
@@ -335,6 +365,26 @@ def fetch_bitstamp_daily_result(start: str = BITSTAMP_START, end: str = BITSTAMP
         df, "live", BITSTAMP_URL, fetched_at, _as_of(df, "timestamp"), True,
         f"Bitstamp {len(df)} daily closes ({start} to {end}). In-session only; there is no CSV fallback.",
     )
+
+
+BITSTAMP_CSV = "bitstamp_btc_daily.csv"
+
+
+def load_bitstamp_daily_result(now=None, data_dir: Path | None = None) -> FetchResult:
+    """Pre-2018 Bitstamp closes: the committed ``data/bitstamp_btc_daily.csv`` (a copy of
+    Bitstamp's own public daily closes; the window is closed history, so it never
+    changes), else live Bitstamp."""
+    path = _dir(data_dir) / BITSTAMP_CSV
+    if path.exists():
+        try:
+            df = pd.read_csv(path, parse_dates=["timestamp"])[["timestamp", "close"]].dropna()
+            if len(df):
+                return FetchResult(df.reset_index(drop=True), "csv", f"data/{BITSTAMP_CSV}",
+                                   file_mtime(path) or _now(now), _as_of(df, "timestamp"), True,
+                                   f"Bitstamp {len(df)} daily closes from data/{BITSTAMP_CSV}.")
+        except Exception:
+            pass
+    return fetch_bitstamp_daily_result(now=now)
 
 
 DERIBIT_BTC_DAILY_CSV = "deribit_btc_daily.csv"
@@ -442,6 +492,31 @@ def fetch_deribit_btc_daily(get_ohlc, start: str = DERIBIT_BTC_DAILY_START,
         ["timestamp", "close"], f"data/{DERIBIT_BTC_DAILY_CSV}", fetched_at,
         f"{err or 'Deribit unavailable'} and no data/{DERIBIT_BTC_DAILY_CSV}",
     )
+
+
+def fetch_deribit_btc_daily_topup(get_ohlc, now=None, data_dir: Path | None = None,
+                                  overlap_days: int = 7) -> FetchResult:
+    """Committed ``data/deribit_btc_daily.csv`` plus only the recent days live.
+
+    One Deribit call (the last ``overlap_days`` before the CSV's end, to now)
+    instead of re-paginating from 2018; live closes win on shared days. If the
+    CSV is missing this is the full ``fetch_deribit_btc_daily``."""
+    base = fetch_deribit_btc_daily(get_ohlc, now=now, live=False, data_dir=data_dir)
+    if not base.ok or base.df is None or base.df.empty:
+        return fetch_deribit_btc_daily(get_ohlc, now=now, data_dir=data_dir)
+    last = pd.to_datetime(base.df["timestamp"]).max()
+    start = (last - pd.Timedelta(days=overlap_days)).strftime("%Y-%m-%d")
+    recent = fetch_deribit_btc_daily(get_ohlc, start=start, now=now, allow_csv=False, data_dir=data_dir)
+    if not recent.ok or recent.df.empty:
+        return FetchResult(base.df, "csv", base.origin, base.fetched_at, base.as_of, True,
+                           f"Deribit top-up failed ({recent.message}); using data/{DERIBIT_BTC_DAILY_CSV}.")
+    old = base.df.assign(timestamp=pd.to_datetime(base.df["timestamp"]))
+    new = recent.df.assign(timestamp=pd.to_datetime(recent.df["timestamp"]))
+    px = (pd.concat([old[old["timestamp"] < new["timestamp"].min()], new])
+          .drop_duplicates("timestamp", keep="last").sort_values("timestamp").reset_index(drop=True))
+    return FetchResult(px, "live", recent.origin, recent.fetched_at, _as_of(px, "timestamp"), True,
+                       f"Deribit {len(px)} daily closes (data/{DERIBIT_BTC_DAILY_CSV} + "
+                       f"{len(new)} live from {start}).")
 
 
 def anchor(*parts) -> str:

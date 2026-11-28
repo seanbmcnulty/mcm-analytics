@@ -11,6 +11,7 @@ reachable. Chart list and maths: lib/macro_vitals.py; figures: lib/macro_vitals_
 """
 import importlib
 import sys
+import threading
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -24,15 +25,17 @@ from lib import macro_vitals as mv
 from lib import macro_vitals_charts as mvc
 
 # Streamlit Cloud keeps lib modules in sys.modules across commits; reload so a
-# chart-list change shows up without a reboot (data and chart list first).
-for _m in (data_hub, mv, mvc):
+# chart-list change shows up without a reboot (chart list first). lib.data_hub
+# is not reloaded here: it holds the app-wide fetch store and top-up jobs.
+for _m in (mv, mvc):
     importlib.reload(_m)
 
 st.set_page_config(page_title="Macro Vitals", page_icon="🩺", layout="wide", initial_sidebar_state="expanded")
 st.title("🩺 Macro Vitals")
 st.caption("A standing US macro dashboard on one scrolling page, from free public data "
            "(FRED and Kalshi's public FOMC markets). Each chart names its source and latest reading. "
-           "Data is cached for up to an hour.")
+           "The committed data draws at once and live data replaces it in the background; "
+           "live data is cached for up to an hour.")
 
 with st.sidebar:
     st.header("Macro Vitals")
@@ -43,32 +46,56 @@ with st.expander("Refresh data", expanded=False):
         data_hub.clear_cache()
         st.rerun()
 
-with st.spinner("Fetching FRED and Kalshi data…"):
-    got = data_hub.run_parallel({
-        "fred": (data_hub.fred_series_many, (tuple(mv.fred_ids()), mv.FRED_CSV)),
-        "kalshi": (data_hub.kalshi_fed_events, ()),
-    })
+@st.cache_data(ttl=600, show_spinner=False)
+def _fred_csv(ids: tuple):
+    """Committed data/macrovitals_fred.csv (real FRED values): drawn at once."""
+    return data_hub.fred_frame(ids, mv.FRED_CSV, live=False)
 
+
+def _live(ids: tuple):
+    """Live FRED (3 batched requests) and Kalshi, in a background thread."""
+    got = {}
+
+    def kalshi():
+        try:
+            got["kalshi"] = data_hub.fetch_kalshi_fed_events()
+        except Exception as ex:
+            got["kalshi"] = ex
+    t = threading.Thread(target=kalshi, daemon=True)
+    t.start()
+    fred = data_hub.fred_frame(ids, mv.FRED_CSV)
+    t.join(30)
+    return fred, got.get("kalshi", TimeoutError("Kalshi did not answer")), fx_style.local_now()
+
+
+_ids = tuple(mv.fred_ids())
+_val, _state = data_hub.topup("macrovitals", lambda: _live(_ids), ttl=data_hub.TTL)
 _now = fx_style.local_now()
-fred = got["fred"]
-if isinstance(fred, Exception):   # cannot happen with the CSV fallback present, but never blank the page
-    st.error(f"FRED data could not be loaded ({type(fred).__name__}).")
-    st.stop()
-df, source, fred_errors = fred
+if _val is not None:
+    (df, source, fred_errors), kalshi_got, _fetched = _val
+else:
+    (df, source, fred_errors), kalshi_got, _fetched = _fred_csv(_ids), None, None
 meetings, kalshi_error = [], ""
-if isinstance(got["kalshi"], Exception):
-    kalshi_error = f"Kalshi's public markets did not answer ({type(got['kalshi']).__name__}); Fed path charts skipped."
+if kalshi_got is None:
+    kalshi_error = "Kalshi's FOMC markets are loading; the Fed path charts appear when they are in."
+elif isinstance(kalshi_got, Exception):
+    kalshi_error = f"Kalshi's public markets did not answer ({type(kalshi_got).__name__}); Fed path charts skipped."
 else:
     try:
         center = float(df["DFEDTARU"].dropna().iloc[-1]) if "DFEDTARU" in df else None
-        meetings = mv.parse_meetings(got["kalshi"], center=center)
+        meetings = mv.parse_meetings(kalshi_got, center=center)
     except Exception as ex:
         kalshi_error = f"Kalshi's FOMC markets could not be read ({type(ex).__name__}); Fed path charts skipped."
 ctx = mvc.Ctx(df, source, meetings, kalshi_error, pd.Timestamp(_now).tz_localize(None) if pd.Timestamp(_now).tzinfo else pd.Timestamp(_now))
 
 groups = mv.sections()
-st.sidebar.caption(f"Loaded {_now:%d %b %Y %H:%M} SGT. {len(mv.CHARTS)} charts in {len(groups)} sections.")
-st.caption(f"Page loaded **{_now:%d %b %Y %H:%M} SGT**.")
+st.sidebar.caption(f"{len(mv.CHARTS)} charts in {len(groups)} sections.")
+if _fetched is not None:
+    st.caption(f"Live data as of **{_fetched:%d %b %Y %H:%M} SGT**.")
+else:
+    st.caption(f"Showing the committed FRED data (to **{data_hub.as_of_text(df) or 'n/a'}**) while live data loads.")
+if _state in ("started", "running"):
+    data_hub.autorefresh_when_ready("macrovitals")
 if fred_errors:
     st.info("Some live FRED requests did not answer, so those charts use the committed CSV of earlier real "
             "values (see each chart's source line): " + "; ".join(fred_errors))

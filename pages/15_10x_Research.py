@@ -26,6 +26,7 @@ import streamlit as st
 
 from lib.constants import TTL_DAILY_EXTERNAL
 from lib import cache as cache_lib
+from lib import data_hub
 from lib import fx_style
 from lib import tenx
 from lib import tenx_charts
@@ -50,24 +51,37 @@ with st.sidebar:
     st.header("10x Research")
 
 
-@st.cache_data(ttl=TTL_DAILY_EXTERNAL, show_spinner="Fetching Yahoo daily closes…")
-def _prices():
-    # Plain tuple, not tenx.Prices: the module is reloaded every run, and pickling an
-    # instance of a class that was just replaced would fail.
-    pr = tenx.load_prices()
+# Plain tuples, not tenx.Prices: the module is reloaded every run, and pickling an
+# instance of a class that was just replaced would fail.
+@st.cache_data(ttl=600, show_spinner=False)
+def _prices_csv():
+    """Committed data/tenx_prices.csv (real Yahoo closes): drawn at once."""
+    pr = tenx.load_prices(live=False)
     return pr.df, dict(pr.source), list(pr.errors)
+
+
+def _prices_live():
+    """Live top-up (background thread, no Streamlit calls)."""
+    pr = tenx.load_prices()
+    return (pr.df, dict(pr.source), list(pr.errors)), fx_style.local_now()
 
 
 with st.expander("Refresh data", expanded=False):
     st.caption("Clears cached Yahoo fetches across the app and redraws every chart on this page.")
     cache_lib.render_refresh_button(help="Clears cached fetches across the app and reloads this page.")
 
-prices = tenx.Prices(*_prices())
-_now = fx_style.local_now()
+_live, _state = data_hub.topup("tenx", _prices_live, ttl=TTL_DAILY_EXTERNAL)
 groups = tenx.charts_by_post()
-st.sidebar.caption(f"Loaded {_now:%d %b %Y %H:%M} SGT. "
-                   f"{len(tenx.REGISTRY)} charts in {len(groups)} posts.")
-st.caption(f"Data last updated **{_now:%d %b %Y %H:%M} SGT**.")
+st.sidebar.caption(f"{len(tenx.REGISTRY)} charts in {len(groups)} posts.")
+if _live is not None:
+    prices = tenx.Prices(*_live[0])
+    st.caption(f"Live data as of **{_live[1]:%d %b %Y %H:%M} SGT**.")
+else:
+    prices = tenx.Prices(*_prices_csv())
+    st.caption(f"Showing the committed closes (to **{data_hub.as_of_text(prices.df) or 'n/a'}**) "
+               "while live data loads.")
+if _state in ("started", "running"):
+    data_hub.autorefresh_when_ready("tenx")
 if prices.errors:
     st.info("Some live Yahoo fetches failed, so those series use the committed CSV of earlier Yahoo "
             "closes: " + "; ".join(prices.errors))

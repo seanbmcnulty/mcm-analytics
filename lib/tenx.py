@@ -24,8 +24,8 @@ so a re-run of the daily 10x check never adds the same post twice;
 
 Data
 ----
-Daily closes come from Yahoo Finance's chart API (live, the same endpoint
-``lib.vol_lead_data`` uses). ``data/tenx_prices.csv`` is a committed copy of
+Daily closes come from Yahoo Finance's chart API through ``lib.data_hub``
+(the app's one shared, cached Yahoo client). ``data/tenx_prices.csv`` is a committed copy of
 those same real Yahoo closes. The page uses live data where it gets it and
 the CSV for anything live did not return. Nothing is filled or invented: a
 missing day stays missing.
@@ -39,7 +39,7 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
-import requests
+from lib import data_hub
 
 DATA_DIR = Path(__file__).resolve().parent.parent / "data"
 PRICES_CSV = "tenx_prices.csv"
@@ -145,33 +145,12 @@ class Prices:
 
 
 def parse_yahoo_chart(payload: dict, name: str) -> pd.Series:
-    """Yahoo v8 chart JSON -> Series of daily closes on the exchange's calendar date."""
-    res = (payload.get("chart") or {}).get("result") or []
-    if not res:
-        raise ValueError(f"Yahoo {name}: empty result")
-    res = res[0]
-    ts = res.get("timestamp") or []
-    closes = ((res.get("indicators") or {}).get("quote") or [{}])[0].get("close") or []
-    if len(ts) != len(closes):
-        raise ValueError(f"Yahoo {name}: {len(ts)} timestamps vs {len(closes)} closes")
-    tz = (res.get("meta") or {}).get("exchangeTimezoneName") or "America/New_York"
-    idx = pd.to_datetime(ts, unit="s", utc=True).tz_convert(tz).tz_localize(None).normalize()
-    s = pd.Series(pd.to_numeric(pd.Series(closes, dtype="float64"), errors="coerce").values,
-                  index=idx, name=name)
-    s = s[np.isfinite(s.to_numpy()) & (s.to_numpy() > 0)]
-    s = s[~s.index.duplicated(keep="last")]
-    s.index.name = "date"
-    return s.sort_index()
+    """Yahoo v8 chart JSON -> Series of daily closes (the one parser in lib.data_hub)."""
+    return data_hub.parse_yahoo_chart(payload, name)
 
 
 def fetch_yahoo(sym: str, name: str, start: str = PRICES_START, get=None, timeout: int = 20) -> pd.Series:
-    get = get or requests.get
-    p1 = int(pd.Timestamp(start, tz="UTC").timestamp())
-    p2 = int(time.time()) + 86400
-    r = get(YAHOO_URL.format(sym=sym), params={"period1": p1, "period2": p2, "interval": "1d"},
-            headers=UA, timeout=timeout)
-    r.raise_for_status()
-    return parse_yahoo_chart(r.json(), name)
+    return data_hub.fetch_yahoo_close(sym, get=get, timeout=timeout, start=start).rename(name)
 
 
 def load_prices_csv(data_dir: Path | None = None) -> pd.DataFrame:
@@ -184,32 +163,22 @@ def load_prices_csv(data_dir: Path | None = None) -> pd.DataFrame:
 
 def merge_live_csv(live: dict, csv: pd.DataFrame) -> tuple[pd.DataFrame, dict]:
     """Live closes win on a shared date; the CSV supplies dates live did not return."""
-    cols, source = {}, {}
-    for name in YAHOO_SYMBOLS:
-        lv = live.get(name)
-        cv = csv[name].dropna() if name in csv.columns else pd.Series(dtype=float)
-        if lv is not None and len(lv):
-            extra = cv[~cv.index.isin(lv.index)]
-            s = pd.concat([lv, extra]).sort_index()
-            source[name] = "live+csv" if len(extra) else "live"
-        elif len(cv):
-            s, source[name] = cv, "csv"
-        else:
-            s, source[name] = pd.Series(dtype=float), "none"
-        cols[name] = s
-    df = pd.DataFrame(cols).sort_index()
-    df.index.name = "date"
-    return df, source
+    return data_hub.merge_live_csv(live, csv, list(YAHOO_SYMBOLS))
 
 
 def load_prices(get=None, data_dir: Path | None = None, live: bool = True) -> Prices:
+    """Committed CSV, plus live Yahoo through lib.data_hub when ``live``.
+
+    The hub asks Yahoo for the same 5-year range as Daily Shot, so BTC-USD and
+    GC=F are fetched once for both pages; closes before PRICES_START are dropped."""
     live_cols, errors = {}, []
     if live:
+        got, errs = data_hub.yahoo_many(list(YAHOO_SYMBOLS.values()), range_="5y", get=get, timeout=20)
+        start = pd.Timestamp(PRICES_START)
         for name, sym in YAHOO_SYMBOLS.items():
-            try:
-                live_cols[name] = fetch_yahoo(sym, name, get=get)
-            except Exception as ex:
-                errors.append(f"{sym}: {ex}")
+            if sym in got:
+                live_cols[name] = got[sym][got[sym].index >= start].rename(name)
+        errors = list(errs)
     df, source = merge_live_csv(live_cols, load_prices_csv(data_dir))
     return Prices(df, source, errors)
 

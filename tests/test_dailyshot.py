@@ -90,5 +90,8 @@ def test_fred_probe_fails_fast():
         raise TimeoutError("no answer")
 
     fr = ds.load_fred(get=dead)
-    assert calls == [ds.fred_ids()[0]]
+    ids = ds.fred_ids()
+    # one combined request per 12 ids, one short single-id probe, then no per-id retries
+    n = -(-len(ids) // 12)
+    assert len(calls) == n + 1 and all("," in c for c in calls[:n]) and calls[n] == ids[0]
     assert fr.errors and set(fr.source.values()) <= {"csv", "none"}
