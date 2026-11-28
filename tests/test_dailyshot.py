@@ -95,3 +95,20 @@ def test_fred_probe_fails_fast():
     n = -(-len(ids) // 12)
     assert len(calls) == n + 1 and all("," in c for c in calls[:n]) and calls[n] == ids[0]
     assert fr.errors and set(fr.source.values()) <= {"csv", "none"}
+
+
+def test_write_fallbacks_writes_each_file_on_its_own(monkeypatch, tmp_path):
+    import pandas as pd
+    idx = pd.to_datetime(["2026-01-02"])
+    ok = ds.Dataset(pd.DataFrame({"X": [1.0]}, index=idx), {"X": "live"}, [])
+    monkeypatch.setattr(ds, "load_prices", lambda **k: ok)
+    monkeypatch.setattr(ds, "load_yields", lambda **k: ok)
+    monkeypatch.setattr(ds, "load_fred", lambda **k: ds.Dataset(pd.DataFrame(), {}, ["FRED unreachable"]))
+    try:
+        ds.write_fallbacks(tmp_path)
+        raised = None
+    except RuntimeError as ex:
+        raised = str(ex)
+    assert raised and "FRED unreachable" in raised
+    assert (tmp_path / ds.PRICES_CSV).exists() and (tmp_path / ds.YIELDS_CSV).exists()
+    assert not (tmp_path / ds.FRED_CSV).exists()
