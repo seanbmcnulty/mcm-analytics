@@ -18,16 +18,19 @@ import sys
 import time
 from collections import defaultdict
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
-import requests
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-BASE = "https://www.deribit.com/api/v2/public"
+from lib.deribit import BASE_URL, deribit_get
+
+BASE = BASE_URL
 ASSET = (sys.argv[1] if len(sys.argv) > 1 else "BTC").upper()
 CCY = {"BTC": "BTC", "ETH": "ETH", "SOL": "USDC", "HYPE": "USDC"}.get(ASSET, "BTC")
 
 
 def get(endpoint, **params):
-    r = requests.get(f"{BASE}/{endpoint}", params=params, timeout=30)
+    r = deribit_get(f"{BASE}/{endpoint}", params=params, timeout=30)
     r.raise_for_status()
     return r.json().get("result")
 

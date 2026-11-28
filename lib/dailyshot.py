@@ -39,6 +39,8 @@ import numpy as np
 import pandas as pd
 import requests
 
+from lib.deribit import deribit_get
+
 DATA_DIR = Path(__file__).resolve().parent.parent / "data"
 PRICES_CSV, FRED_CSV, YIELDS_CSV, DVOL_CSV = ("dailyshot_prices.csv", "dailyshot_fred.csv",
                                               "dailyshot_yields.csv", "vl_dvol.csv")
@@ -437,7 +439,7 @@ def load_yields(get=None, data_dir=None, live=True, years=5, now=None) -> Datase
 
 
 def load_dvol(get=None, data_dir=None, live=True) -> Dataset:
-    get = get or requests.get
+    get = get or deribit_get
     end = int(time.time() * 1000)
 
     def one(coin):

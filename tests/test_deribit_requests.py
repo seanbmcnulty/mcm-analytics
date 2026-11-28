@@ -32,7 +32,7 @@ class _Session:
     def __init__(self, counter):
         self.counter = counter
 
-    def get(self, url, params=None, timeout=None):
+    def get(self, url, params=None, timeout=None, headers=None, **kwargs):
         with self.counter["lock"]:
             self.counter["n"] += 1
         time.sleep(0.2)
@@ -108,7 +108,7 @@ def test_breaker_fails_fast_after_network_errors(monkeypatch):
     calls = {"n": 0}
 
     class _Dead:
-        def get(self, url, params=None, timeout=None):
+        def get(self, url, params=None, timeout=None, headers=None, **kwargs):
             calls["n"] += 1
             raise requests.ConnectTimeout("timed out")
 
@@ -128,7 +128,7 @@ def test_breaker_fails_fast_after_network_errors(monkeypatch):
 
 def test_probe_reports_http_status(monkeypatch):
     class _Blocked:
-        def get(self, url, params=None, timeout=None):
+        def get(self, url, params=None, timeout=None, headers=None, **kwargs):
             return _ErrResp(403, "<title>Attention Required! | Cloudflare</title>", {"server": "cloudflare"})
 
     monkeypatch.setattr(deribit, "_session", lambda: _Blocked())
@@ -153,7 +153,7 @@ def test_probe_switches_to_browser_headers_on_403(monkeypatch):
         seen.append(idx)
 
         class S:
-            def get(self, url, params=None, timeout=None):
+            def get(self, url, params=None, timeout=None, headers=None, **kwargs):
                 if idx == 0:
                     return _ErrResp(403, "<title>Just a moment...</title>", {"server": "cloudflare"})
                 return _Ok()
@@ -171,4 +171,5 @@ def teardown_function(_fn):
     # switch surface lookups to the snapshot fallback).
     deribit._set_status(True, "test reset")
     deribit.reset_breaker()
+    deribit.reset_auth()
     deribit._header_idx = 0
