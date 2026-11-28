@@ -63,6 +63,15 @@ jobs:
             exit 0
           fi
           git commit -m "daily page data: $(date -u +'%Y-%m-%dT%H:%M:%SZ')"
-          # Another data job may have pushed the same CSV meanwhile; keep this run's fresher copy.
-          git pull --rebase -X theirs origin main
-          git push origin HEAD:refs/heads/main
+          # Race-safe push: another data job may push to main mid-run. Rebase onto it
+          # (keeping this run's fresher copy of any CSV both touched) and retry.
+          for attempt in 1 2 3 4 5; do
+            if git pull --rebase -X theirs origin main && git push origin HEAD:refs/heads/main; then
+              exit 0
+            fi
+            git rebase --abort 2>/dev/null || true
+            echo "push attempt $attempt failed; retrying"
+            sleep $((attempt * 10))
+          done
+          echo "push failed after 5 attempts"
+          exit 1
