@@ -71,6 +71,7 @@ jobs:
       - name: Rebuild datasets
         env:
           DATASETS: ${{ github.event.inputs.datasets || 'all' }}
+          FRED_API_KEY: ${{ secrets.FRED_API_KEY }}
         run: python tools/refresh_ecoinometrics_data.py --datasets "$DATASETS"
 
       - name: Commit and push if changed

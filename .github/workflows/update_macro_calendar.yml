@@ -38,6 +38,8 @@ jobs:
         run: pip install --disable-pip-version-check requests
 
       - name: Update calendar
+        env:
+          FRED_API_KEY: ${{ secrets.FRED_API_KEY }}
         run: python tools/build_macro_calendar.py
 
       - name: Commit and push if changed

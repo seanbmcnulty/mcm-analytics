@@ -7,8 +7,9 @@ name: Update daily page data
 #   data/macrovitals_fred.csv                                                      (pages/17_Macro_Vitals.py)
 #   data/deribit_btc_daily.csv                                                     (pages/13_Ecoinometrics_Charts.py)
 # Public sources only (Yahoo Finance, FRED, home.treasury.gov, Deribit public
-# market data); no API keys or repo secrets. A dataset whose fetch fails is
-# left as it was. A push to main redeploys the app.
+# market data). FRED goes through the official API when the repo secret
+# FRED_API_KEY is set (the keyless fredgraph.csv often times out); the key is
+# masked in logs. A dataset whose fetch fails is left as it was. A push to main redeploys the app.
 #
 # 23:30 UTC = 07:30 SGT, after the US close and FRED's evening updates.
 on:
@@ -49,6 +50,7 @@ jobs:
       - name: Refresh datasets
         env:
           DATASETS: ${{ github.event.inputs.datasets || 'all' }}
+          FRED_API_KEY: ${{ secrets.FRED_API_KEY }}
         run: python tools/refresh_daily_data.py --datasets "$DATASETS"
 
       - name: Commit and push if changed
