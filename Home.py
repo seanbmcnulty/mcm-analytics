@@ -160,10 +160,14 @@ with status_cols[1]:
         st.error(f"❌ Unreachable — {_dbt_reason}")
         st.caption(f"{deribit_lib.BASE_URL} · checked "
                    f"{datetime.now(timezone.utc).strftime('%H:%M:%S')} UTC")
-    _auth = deribit_lib.auth_status()
+    try:
+        _auth_fn = getattr(deribit_lib, "auth_status", None)
+        _auth = _auth_fn() if callable(_auth_fn) else {}
+    except Exception:  # noqa: BLE001
+        _auth = {}
     st.caption(
-        f"Auth configured: {'yes' if _auth['configured'] else 'no'} · "
-        f"working: {'yes' if _auth['working'] else 'no'}"
+        f"Auth configured: {'yes' if _auth.get('configured') else 'no'} · "
+        f"working: {'yes' if _auth.get('working') else 'no'}"
     )
 
 with status_cols[2]:

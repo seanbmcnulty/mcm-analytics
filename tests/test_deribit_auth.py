@@ -339,6 +339,15 @@ def test_scope_fallback_when_preferred_is_rejected(monkeypatch):
     assert deribit.auth_status()["working"] is True
 
 
+def test_auth_status_never_raises(monkeypatch):
+    monkeypatch.setattr(deribit, "credentials_configured", lambda: (_ for _ in ()).throw(RuntimeError("boom")))
+    deribit._token = "not-a-dict"
+    assert deribit.auth_status() == {"configured": False, "working": False}
+    deribit._token = {"expires_at": time.time() + 60}
+    # Cached token is enough to report working without touching secrets again.
+    assert deribit.auth_status() == {"configured": True, "working": True}
+
+
 def teardown_function(_fn):
     deribit._set_status(True, "test reset")
     deribit.reset_breaker()
