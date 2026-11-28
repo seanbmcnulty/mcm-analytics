@@ -36,6 +36,8 @@ from lib import tenx_charts
 # 27 Nov 2026 (the RSI tick fix in #29 stayed invisible). Both modules are small
 # and new charts land in them every time a 10x email comes in, so reload them on
 # every run. tenx first: tenx_charts imports it.
+from lib import module_guard
+module_guard.ensure(module_guard.hub_spec())   # shared fetch layer first (stale-module guard)
 importlib.reload(tenx)
 importlib.reload(tenx_charts)
 

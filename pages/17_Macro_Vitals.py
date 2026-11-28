@@ -27,6 +27,8 @@ from lib import macro_vitals_charts as mvc
 # Streamlit Cloud keeps lib modules in sys.modules across commits; reload so a
 # chart-list change shows up without a reboot (chart list first). lib.data_hub
 # is not reloaded here: it holds the app-wide fetch store and top-up jobs.
+from lib import module_guard
+module_guard.ensure(module_guard.hub_spec())   # data_hub reloads only when stale (keeps its store)
 for _m in (mv, mvc):
     importlib.reload(_m)
 

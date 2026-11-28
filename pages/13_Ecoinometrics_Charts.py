@@ -101,6 +101,13 @@ def _fresh_lib_modules():
     return reloaded
 
 
+from lib import module_guard
+# Shared fetch layer and the Eco modules that call it (stale-module guard; 29 Nov 2026).
+module_guard.ensure(module_guard.hub_spec() + [
+    (eco, ("fred_results_many", "load_bitstamp_daily_result", "fetch_deribit_btc_daily_topup", "BITSTAMP_CSV")),
+    (eco_more, ("fetch_yield_curve_result",)),
+    (eco_refresh, ("build_deribit_btc", "DISPATCH_DATASETS")),
+])
 _RELOADED = _fresh_lib_modules() + freshness.reload_if_changed(blast)
 
 st.set_page_config(page_title="Ecoinometrics Charts", page_icon="📰",

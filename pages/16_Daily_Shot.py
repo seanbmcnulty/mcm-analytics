@@ -25,6 +25,8 @@ from lib import dailyshot_charts
 
 # Streamlit Cloud keeps lib modules in sys.modules across commits; reload so
 # chart-list changes in lib/ show up without a reboot (dailyshot first).
+from lib import module_guard
+module_guard.ensure(module_guard.hub_spec())   # shared fetch layer first (stale-module guard)
 importlib.reload(dailyshot)
 importlib.reload(dailyshot_charts)
 
