@@ -88,5 +88,6 @@ jobs:
             exit 0
           fi
           git commit -m "ecoinometrics data: $(date -u +'%Y-%m-%dT%H:%M:%SZ')"
-          git pull --rebase origin main
+          # Another data job may have pushed the same CSV meanwhile; keep this run's fresher copy.
+          git pull --rebase -X theirs origin main
           git push origin HEAD:refs/heads/main
