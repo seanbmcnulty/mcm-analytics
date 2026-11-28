@@ -71,6 +71,10 @@ def main(argv=None) -> int:
             failed += 1
             print(f"fail {name}: {type(ex).__name__}: {ex}")
             traceback.print_exc(limit=2)
+    from lib import data_hub
+    st = data_hub.fred_api_stats()
+    print(f"FRED source: {'official API (key set)' if data_hub.fred_api_key() else 'keyless fredgraph.csv (no key)'}; "
+          f"API requests ok={st['ok']} failed={st['failed']}")
     return 1 if failed == len(wanted) else 0
 
 

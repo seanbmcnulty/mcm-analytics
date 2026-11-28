@@ -16,6 +16,12 @@ An injected ``get`` (tests) bypasses the store.
 
 FRED batching
 -------------
+Official API first: with a key (``fred_api_key()``: st.secrets ``[fred] api_key`` /
+``FRED_API_KEY``, or the ``FRED_API_KEY`` env var) every id is fetched from
+``api.stlouisfed.org`` (one request per id, parallel, under 120 req/min), which works
+from Streamlit Cloud and GitHub Actions. No key, or an API failure, falls through to
+the keyless path below, and then to the committed CSV. The key is never logged.
+
 ``fredgraph.csv?id=A,B,C`` answers up to ``FRED_MAX_IDS`` (12) ids per request;
 ids past the 12th are silently dropped. Mixed frequencies come back as a ZIP
 with one CSV per frequency (monthly.csv, daily.csv, ...). ``fetch_fred_many``
@@ -52,6 +58,8 @@ from __future__ import annotations
 
 import concurrent.futures as cf
 import io
+import os
+import re
 import threading
 import time
 import zipfile
@@ -88,6 +96,9 @@ FRED_UA = {"User-Agent": "Mozilla/5.0 (compatible; mcm-analytics)"}
 FRED_TIMEOUT = 12
 PROBE_TIMEOUT = 6                 # one short single-id probe when every batch timed out
 FRED_MAX_IDS = 12                 # fredgraph.csv drops ids past the 12th
+FRED_API_URL = "https://api.stlouisfed.org/fred/series/observations"
+FRED_API_LIMIT = 100              # requests per 60 s window (FRED allows 120)
+FRED_API_WINDOW = 60.0
 YAHOO_URL = "https://query1.finance.yahoo.com/v8/finance/chart/{sym}"
 YAHOO_UA = {"User-Agent": ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
                            "(KHTML, like Gecko) Chrome/124.0 Safari/537.36")}
@@ -212,6 +223,141 @@ def read_csv(name: str, data_dir: Path | None = None) -> pd.DataFrame:
 
 
 # ----------------------------------------------------------- plain fetchers
+
+# --------------------------------------------------------- official FRED API
+# api.stlouisfed.org answers from Streamlit Cloud and GitHub Actions, where the
+# keyless fredgraph.csv usually times out. The key is read from st.secrets
+# ([fred] api_key, or FRED_API_KEY) or the FRED_API_KEY env var; it is never
+# logged, and every exception text that could carry the request URL is scrubbed.
+_AUTO = object()          # api_key default: look the key up (unless a test passes ``get``)
+_API_CALLS: list = globals().setdefault("_API_CALLS", [])
+_API_LOCK: threading.Lock = globals().setdefault("_API_LOCK", threading.Lock())
+
+
+_API_STATS: dict = globals().setdefault("_API_STATS", {"ok": 0, "failed": 0})
+
+
+def fred_api_stats() -> dict:
+    """{"ok": n, "failed": n} API requests this process made (for job logs)."""
+    return dict(_API_STATS)
+
+
+class FredApiError(RuntimeError):
+    """A FRED API failure; the message never contains the key."""
+
+
+def fred_api_key() -> str | None:
+    """API key from st.secrets["fred"]["api_key"], st.secrets["FRED_API_KEY"], then the
+    FRED_API_KEY env var. Never raises (no secrets file, no Streamlit, odd types)."""
+    def clean(v):
+        v = str(v).strip() if v is not None else ""
+        return v or None
+
+    def secret(*path):
+        try:
+            node = st.secrets
+            for p in path:
+                node = node[p]
+            return clean(node)
+        except Exception:
+            return None
+
+    return secret("fred", "api_key") or secret("FRED_API_KEY") or clean(os.environ.get("FRED_API_KEY"))
+
+
+def _redact(text, key) -> str:
+    out = str(text)
+    if key:
+        out = out.replace(key, "***")
+    return re.sub(r"(api_key=)[^&\s'\")]+", r"\1***", out)
+
+
+def _api_wait() -> None:
+    """Block until a request fits the sliding-window limit (shared by all threads)."""
+    while True:
+        with _API_LOCK:
+            now = time.monotonic()
+            _API_CALLS[:] = [t for t in _API_CALLS if now - t < FRED_API_WINDOW]
+            if len(_API_CALLS) < FRED_API_LIMIT:
+                _API_CALLS.append(now)
+                return
+            wait = FRED_API_WINDOW - (now - _API_CALLS[0])
+        time.sleep(max(wait, 0.05))
+
+
+def parse_fred_api(payload: dict, sid: str) -> pd.Series:
+    """series/observations JSON -> float Series indexed by date; "." is NaN, then dropped."""
+    obs = payload.get("observations") if isinstance(payload, dict) else None
+    if not isinstance(obs, list):
+        raise ValueError(f"FRED {sid}: unexpected API answer")
+    df = pd.DataFrame(obs, columns=["date", "value"]) if obs else pd.DataFrame(columns=["date", "value"])
+    idx = pd.to_datetime(df["date"], errors="coerce")
+    ser = pd.Series(pd.to_numeric(df["value"], errors="coerce").values, index=idx, name=sid, dtype=float)
+    ser = ser[ser.index.notna()].sort_index()
+    ser.index.name = "date"
+    ser = ser.dropna()
+    if ser.empty:
+        raise ValueError(f"FRED {sid}: no rows")
+    return ser
+
+
+def fetch_fred_api_one(sid: str, key: str, get=None, timeout: float = FRED_TIMEOUT,
+                       start: str | None = None) -> pd.Series:
+    """One series from the official API. Raises ``FredApiError`` (key redacted)."""
+    get = get or requests.get
+    params = {"series_id": sid, "api_key": key, "file_type": "json"}
+    if start:
+        params["observation_start"] = str(pd.Timestamp(start).date())
+    _api_wait()
+    err = None
+    try:
+        r = get(FRED_API_URL, params=params, headers=FRED_UA, timeout=timeout)
+        r.raise_for_status()
+        ser = parse_fred_api(r.json(), sid)
+        _API_STATS["ok"] += 1
+        return ser
+    except Exception as e:      # message may hold the URL (and so the key): scrub, re-raise below
+        err = f"{type(e).__name__}: {_redact(e, key)}"
+    _API_STATS["failed"] += 1
+    raise FredApiError(f"FRED API {sid}: {err}") from None
+
+
+def fetch_fred_api_many(ids, key: str, get=None, timeout: float = FRED_TIMEOUT,
+                        workers: int = MAX_WORKERS, start: str | None = None):
+    """({id: Series}, {id: error}) via the API, one request per id, in parallel.
+
+    The first id goes alone as a probe: if the API is unreachable or refuses the key,
+    the rest is skipped (the caller falls back to fredgraph.csv)."""
+    ids = list(dict.fromkeys(ids))
+    got: dict[str, pd.Series] = {}
+    errs: dict[str, str] = {}
+    if not ids:
+        return got, errs
+    try:
+        got[ids[0]] = fetch_fred_api_one(ids[0], key, get, timeout, start)
+    except FredApiError as e:
+        errs[ids[0]] = str(e)
+        if "no rows" not in str(e):
+            return got, {i: errs[ids[0]] for i in ids}
+    rest = ids[1:]
+    if rest:
+        with cf.ThreadPoolExecutor(max_workers=max(1, min(workers, len(rest)))) as ex:
+            futs = {ex.submit(fetch_fred_api_one, i, key, get, timeout, start): i for i in rest}
+            for f in cf.as_completed(futs):
+                try:
+                    got[futs[f]] = f.result()
+                except FredApiError as e:
+                    errs[futs[f]] = str(e)
+    return {i: got[i] for i in ids if i in got}, errs
+
+
+def _use_api(api_key, get):
+    """The key to use, or None. A caller-supplied ``get`` (tests, offline fixtures)
+    means the legacy keyless path unless a key is passed explicitly."""
+    if api_key is _AUTO:
+        return fred_api_key() if (get is None or get is requests.get) else None
+    return api_key or None
+
 def _fred_params(ids: str, start: str | None) -> dict:
     p = {"id": ids}
     if start:
@@ -226,7 +372,14 @@ def _content(r) -> bytes:
     return str(getattr(r, "text", "")).encode()
 
 
-def fetch_fred_one(sid: str, get=None, timeout: float = FRED_TIMEOUT, start: str | None = None) -> pd.Series:
+def fetch_fred_one(sid: str, get=None, timeout: float = FRED_TIMEOUT, start: str | None = None,
+                   api_key=_AUTO) -> pd.Series:
+    key = _use_api(api_key, get)
+    if key:
+        try:
+            return fetch_fred_api_one(sid, key, get, timeout, start)
+        except FredApiError:
+            pass                      # fall back to fredgraph.csv
     get = get or requests.get
     r = get(FRED_URL, params=_fred_params(sid, start), headers=FRED_UA, timeout=timeout)
     r.raise_for_status()
@@ -246,19 +399,34 @@ def _chunks(ids: list, n: int = FRED_MAX_IDS) -> list[list]:
 
 
 def fetch_fred_many(ids, get=None, timeout: float = FRED_TIMEOUT, workers: int = MAX_WORKERS,
-                    start: str | None = None):
+                    start: str | None = None, api_key=_AUTO):
     """({id: Series}, [errors]) with as few requests as FRED allows.
+
+    With an API key (``fred_api_key()``) every id goes through the official API first
+    (one request each, parallel, rate-limited); ids it did not return, or all of them
+    when the API is unreachable, continue through the keyless fredgraph.csv path below.
 
     Ids go in chunks of ``FRED_MAX_IDS``, chunks in parallel. A combined request
     merges series onto one date index, so each column is ``dropna``-ed back to
     that series' own observations. Ids a successful answer left out are retried
     one by one; if every chunk failed outright, nothing is retried (FRED is down).
     """
+    key = _use_api(api_key, get)
     get = get or requests.get
     ids = list(dict.fromkeys(ids))
     got: dict[str, pd.Series] = {}
     if not ids:
         return got, []
+    if key:
+        got, _api_errs = fetch_fred_api_many(ids, key, get if get is not requests.get else None,
+                                             timeout, workers, start)
+        if len(got) == len(ids):
+            return {i: got[i] for i in ids}, []
+        ids_left = [i for i in ids if i not in got]
+        rest, errors = fetch_fred_many(ids_left, get=get, timeout=timeout, workers=workers,
+                                       start=start, api_key=None)
+        got.update(rest)
+        return {i: got[i] for i in ids if i in got}, errors
     chunks = _chunks(ids)
     answered = 0      # chunks FRED answered (even with an HTTP error or a bad body)
 
@@ -288,13 +456,13 @@ def fetch_fred_many(ids, get=None, timeout: float = FRED_TIMEOUT, workers: int =
         # Cloud). One short probe decides whether per-id retries are worth their
         # timeouts; if it fails too, give up at once so the caller uses the CSV.
         try:
-            got[todo[0]] = fetch_fred_one(todo[0], get, min(timeout, PROBE_TIMEOUT), start)
+            got[todo[0]] = fetch_fred_one(todo[0], get, min(timeout, PROBE_TIMEOUT), start, None)
             todo = todo[1:]
         except Exception as e:
             return {i: got[i] for i in ids if i in got}, sorted(f"{i}: {type(e).__name__}" for i in todo)
     if todo:
         with cf.ThreadPoolExecutor(max_workers=max(1, min(workers, len(todo)))) as ex:
-            futs = {ex.submit(fetch_fred_one, i, get, timeout, start): i for i in todo}
+            futs = {ex.submit(fetch_fred_one, i, get, timeout, start, None): i for i in todo}
             for f in cf.as_completed(futs):
                 try:
                     got[futs[f]] = f.result()

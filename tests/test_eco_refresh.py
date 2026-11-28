@@ -504,7 +504,7 @@ def test_tools_and_workflow_share_the_builders():
     assert "build_etf_flows" in refresh and "build_fred_cache" in refresh
     assert "workflow_dispatch:" in workflow
     assert "refresh_ecoinometrics_data.py" in workflow
-    assert "secrets." not in workflow
+    assert workflow.count("secrets.") == workflow.count("secrets.FRED_API_KEY")   # only the FRED key
     assert "data/etf_flows.csv" in workflow and "data/fed_tone.csv" in workflow
     assert "eco_refresh.clear_cache" in cache
     assert "pypdf" in requirements

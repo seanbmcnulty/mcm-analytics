@@ -229,6 +229,19 @@ def fred_series_result(series_id: str, timeout: int = 15, start: str = "2013-01-
     origin = f"{FRED_URL}?id={series_id}"
     err = None if live else "live FRED was not requested"
     response = None
+    if live:                      # official API first (key from secrets / env); never raises, never logs the key
+        try:
+            from lib import data_hub
+            key = data_hub.fred_api_key()
+            if key:
+                ser = data_hub.fetch_fred_api_one(series_id, key, timeout=timeout, start=start)
+                df = pd.DataFrame({"date": ser.index, "value": ser.values}).dropna().reset_index(drop=True)
+                return FetchResult(
+                    df, "live", f"{data_hub.FRED_API_URL}?series_id={series_id}", fetched_at,
+                    _as_of(df, "date"), True, f"FRED {series_id}: {len(df)} rows (API).",
+                )
+        except Exception as e:    # FredApiError text is already scrubbed
+            err = e
     for _ in range(retries if live else 0):
         try:
             response = requests.get(
