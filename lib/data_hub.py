@@ -35,6 +35,7 @@ TTL = 3600
 FRED_URL = "https://fred.stlouisfed.org/graph/fredgraph.csv"
 FRED_UA = {"User-Agent": "Mozilla/5.0 (compatible; mcm-analytics)"}
 FRED_TIMEOUT = 12
+PROBE_TIMEOUT = 6
 YAHOO_URL = "https://query1.finance.yahoo.com/v8/finance/chart/{sym}"
 YAHOO_UA = {"User-Agent": ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
                            "(KHTML, like Gecko) Chrome/124.0 Safari/537.36")}
@@ -131,6 +132,7 @@ def fetch_fred_many(ids, get=None, timeout: float = FRED_TIMEOUT, workers: int =
     get = get or requests.get
     ids = list(dict.fromkeys(ids))
     got: dict[str, pd.Series] = {}
+    unreachable = False
     try:
         r = get(FRED_URL, params={"id": ",".join(ids)}, headers=FRED_UA, timeout=timeout)
         r.raise_for_status()
@@ -138,10 +140,19 @@ def fetch_fred_many(ids, get=None, timeout: float = FRED_TIMEOUT, workers: int =
         for sid in ids:
             if sid in df.columns and df[sid].notna().any():
                 got[sid] = df[sid].dropna()
-    except Exception:
-        pass
+    except Exception as e:
+        unreachable = isinstance(e, (requests.ConnectionError, requests.Timeout, TimeoutError, ConnectionError))
     todo = [i for i in ids if i not in got]
     errors: list[str] = []
+    if todo and unreachable:
+        # FRED often times out from Streamlit Cloud. One short probe decides whether per-id
+        # retries are worth their timeouts; if it fails too, give up at once (the caller
+        # falls back to the committed CSV) instead of waiting out a timeout per batch.
+        try:
+            got[todo[0]] = fetch_fred_one(todo[0], get, min(timeout, PROBE_TIMEOUT))
+            todo = todo[1:]
+        except Exception as e:
+            return got, sorted(f"{i}: {type(e).__name__}" for i in todo)
     if todo:
         with cf.ThreadPoolExecutor(max_workers=max(1, min(workers, len(todo)))) as ex:
             futs = {ex.submit(fetch_fred_one, i, get, timeout): i for i in todo}

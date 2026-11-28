@@ -63,6 +63,32 @@ def test_fetch_fred_many_per_id_fallback_and_errors():
     assert calls[0] == "A,BAD,C" and sorted(calls[1:]) == ["A", "BAD", "C"]
 
 
+def test_fetch_fred_many_unreachable_gives_up_after_one_probe():
+    import requests
+    calls = []
+
+    def get(url, params=None, **kw):
+        calls.append(params["id"])
+        raise requests.Timeout("FRED unreachable")
+
+    got, errors = dh.fetch_fred_many(["A", "B", "C"], get=get)
+    assert got == {} and len(errors) == 3 and calls == ["A,B,C", "A"]     # no per-id retry storm
+
+
+def test_fetch_fred_many_unreachable_then_probe_recovers():
+    import requests
+    calls = []
+
+    def get(url, params=None, **kw):
+        calls.append(params["id"])
+        if "," in params["id"]:
+            raise requests.ConnectionError("reset")
+        return FakeResp(f"observation_date,{params['id']}\n2026-01-01,3\n")
+
+    got, errors = dh.fetch_fred_many(["A", "B"], get=get)
+    assert sorted(got) == ["A", "B"] and errors == []
+
+
 def test_fetch_fred_many_partial_combined_only_retries_missing():
     calls = []
 
