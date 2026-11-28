@@ -1,0 +1,67 @@
+name: Update daily page data
+
+# Refreshes the committed CSVs of real data that these pages draw first, before
+# their live top-up (lib/data_hub.topup), via tools/refresh_daily_data.py:
+#   data/dailyshot_prices.csv, data/dailyshot_fred.csv, data/dailyshot_yields.csv  (pages/16_Daily_Shot.py)
+#   data/tenx_prices.csv                                                           (pages/15_10x_Research.py)
+#   data/macrovitals_fred.csv                                                      (pages/17_Macro_Vitals.py)
+#   data/deribit_btc_daily.csv                                                     (pages/13_Ecoinometrics_Charts.py)
+# Public sources only (Yahoo Finance, FRED, home.treasury.gov, Deribit public
+# market data); no API keys or repo secrets. A dataset whose fetch fails is
+# left as it was. A push to main redeploys the app.
+#
+# 23:30 UTC = 07:30 SGT, after the US close and FRED's evening updates.
+on:
+  schedule:
+    - cron: '30 23 * * *'
+  workflow_dispatch:
+    inputs:
+      datasets:
+        description: Which datasets to refresh (all, or a comma list of dailyshot,tenx,macrovitals,deribit_btc)
+        default: all
+
+permissions:
+  contents: write
+
+concurrency:
+  group: update-daily-data
+  cancel-in-progress: false
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout main
+        uses: actions/checkout@v6
+        with:
+          ref: main
+          fetch-depth: 1
+
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: '3.11'
+
+      - name: Install dependencies
+        run: pip install --disable-pip-version-check requests pandas numpy
+
+      - name: Refresh datasets
+        env:
+          DATASETS: ${{ github.event.inputs.datasets || 'all' }}
+        run: python tools/refresh_daily_data.py --datasets "$DATASETS"
+
+      - name: Commit and push if changed
+        run: |
+          git config user.name "mcm-daily-data-bot"
+          git config user.email "actions@users.noreply.github.com"
+          for f in data/dailyshot_prices.csv data/dailyshot_fred.csv data/dailyshot_yields.csv data/tenx_prices.csv data/macrovitals_fred.csv data/deribit_btc_daily.csv; do
+            if [ -f "$f" ]; then git add -- "$f"; fi
+          done
+          if git diff --cached --quiet; then
+            echo "Daily page CSVs unchanged; nothing to commit."
+            exit 0
+          fi
+          git commit -m "daily page data: $(date -u +'%Y-%m-%dT%H:%M:%SZ')"
+          git pull --rebase origin main
+          git push origin HEAD:refs/heads/main

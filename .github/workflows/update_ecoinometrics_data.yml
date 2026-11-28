@@ -6,6 +6,9 @@ name: Update Ecoinometrics data
 #   data/fred_DFF.csv, data/fred_NASDAQCOM.csv, data/fred_NASDAQ100.csv, data/fred_CPIAUCSL.csv, data/fred_DGS10.csv
 #   data/fed_tone.csv
 #   data/strategy_funding.csv
+#   data/yield_curve.csv
+#   data/deribit_btc_daily.csv  (BTC-PERP daily closes; the page draws this first
+#                                and fetches only the last few days live)
 #
 # The Ecoinometrics page can also rebuild these in the current session without
 # this workflow. That disk is wiped on the next deploy, and the app cannot
@@ -36,6 +39,7 @@ on:
           - fred
           - fed_tone
           - strategy
+          - deribit_btc
         default: all
 
 permissions:
@@ -74,7 +78,7 @@ jobs:
           git config user.name "mcm-ecoinometrics-data-bot"
           git config user.email "actions@users.noreply.github.com"
           git add -- data/fred_DFF.csv data/fred_NASDAQCOM.csv data/fred_CPIAUCSL.csv data/fred_DGS10.csv data/fed_tone.csv
-          for f in data/etf_flows.csv data/fred_NASDAQ100.csv data/strategy_funding.csv data/yield_curve.csv; do
+          for f in data/etf_flows.csv data/fred_NASDAQ100.csv data/strategy_funding.csv data/yield_curve.csv data/deribit_btc_daily.csv; do
             if [ -f "$f" ]; then
               git add -- "$f"
             fi
@@ -84,4 +88,5 @@ jobs:
             exit 0
           fi
           git commit -m "ecoinometrics data: $(date -u +'%Y-%m-%dT%H:%M:%SZ')"
+          git pull --rebase origin main
           git push origin HEAD:refs/heads/main
