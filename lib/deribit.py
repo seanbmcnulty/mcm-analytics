@@ -160,12 +160,30 @@ def credentials_configured() -> bool:
 
 
 def auth_status() -> dict:
-    """Yes/no flags for System Status. Never includes secrets or tokens."""
-    configured = credentials_configured()
-    with _token_lock:
-        tok = _token
-    working = bool(configured and tok and time.time() < tok["expires_at"])
-    return {"configured": configured, "working": working}
+    """Yes/no flags for System Status. Never includes secrets or tokens.
+
+    Never raises: a failure here must not take down the Home page. If a
+    token is already cached, report working from that and skip a second
+    secrets lookup.
+    """
+    try:
+        with _token_lock:
+            tok = _token if isinstance(_token, dict) else None
+        working = False
+        if tok:
+            try:
+                working = time.time() < float(tok.get("expires_at") or 0)
+            except (TypeError, ValueError):
+                working = False
+        configured = working
+        if not configured:
+            try:
+                configured = bool(credentials_configured())
+            except Exception:  # noqa: BLE001
+                configured = False
+        return {"configured": bool(configured), "working": bool(working)}
+    except Exception:  # noqa: BLE001
+        return {"configured": False, "working": False}
 
 
 def reset_auth():
