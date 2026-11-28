@@ -45,6 +45,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+import os
 import re
 import sys
 import time
@@ -235,11 +236,41 @@ BLS_FALLBACK_SCHEDULE: List[Tuple[str, str]] = [
 _fred_cache: Dict[str, Dict[str, float]] = {}
 
 
+FRED_API = "https://api.stlouisfed.org/fred/series/observations"
+
+
+def _fred_api_monthly(sid: str, key: str, start: str) -> Dict[str, float]:
+    """{'YYYY-MM': value} from the FRED API; {} on any failure (message scrubbed of the key)."""
+    import requests
+
+    try:
+        r = requests.get(FRED_API, params={"series_id": sid, "api_key": key, "file_type": "json",
+                                           "observation_start": start}, timeout=30)
+        r.raise_for_status()
+        out: Dict[str, float] = {}
+        for o in r.json().get("observations", []):
+            try:
+                out[o["date"][:7]] = float(o["value"])      # "." (missing) -> ValueError -> skipped
+            except (ValueError, KeyError, TypeError):
+                pass
+        return out
+    except Exception as exc:  # noqa: BLE001
+        print(f"warning: FRED API failed for {sid}: {type(exc).__name__}: "
+              f"{str(exc).replace(key, '***')[:120]}".replace(key, "***"), file=sys.stderr)
+        return {}
+
+
 def fred_series(sid: str) -> Dict[str, float]:
     """{'YYYY-MM': value} from FRED's keyless CSV endpoint (empty on failure)."""
     if sid in _fred_cache:
         return _fred_cache[sid]
     out: Dict[str, float] = {}
+    key = os.environ.get("FRED_API_KEY", "").strip()
+    if key:   # official API (works from GitHub runners); the key is never printed
+        out = _fred_api_monthly(sid, key, "2023-01-01")
+        if out:
+            _fred_cache[sid] = out
+            return out
     # FRED stalls requests that spoof a browser UA; an honest UA answers in <1s.
     text = fetch(FRED_CSV.format(sid=sid, start="2023-01-01"), ua=BLS_UA, tries=3, timeout=20)
     for line in (text or "").splitlines()[1:]:
