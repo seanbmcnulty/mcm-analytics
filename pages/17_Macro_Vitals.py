@@ -1,0 +1,96 @@
+"""
+Macro Vitals — a standing US macro dashboard on one scrolling page.
+
+Sean (29 Nov 2026), inspired by econvitals.org: the macro series that matter for
+crypto, in our own words and charts: inflation, labor, growth, rates and the Fed,
+market odds for the Fed's path, the dollar and global yields, and financial
+conditions. Everything is drawn from free public source data (FRED, Kalshi's
+public FOMC markets), through the shared client in lib/data_hub.py, with the
+committed data/macrovitals_fred.csv (real FRED values) for when FRED is not
+reachable. Chart list and maths: lib/macro_vitals.py; figures: lib/macro_vitals_charts.py.
+"""
+import importlib
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+import pandas as pd
+import streamlit as st
+
+from lib import data_hub
+from lib import fx_style
+from lib import macro_vitals as mv
+from lib import macro_vitals_charts as mvc
+
+# Streamlit Cloud keeps lib modules in sys.modules across commits; reload so a
+# chart-list change shows up without a reboot (data and chart list first).
+for _m in (data_hub, mv, mvc):
+    importlib.reload(_m)
+
+st.set_page_config(page_title="Macro Vitals", page_icon="🩺", layout="wide", initial_sidebar_state="expanded")
+st.title("🩺 Macro Vitals")
+st.caption("A standing US macro dashboard on one scrolling page, from free public data "
+           "(FRED and Kalshi's public FOMC markets). Each chart names its source and latest reading. "
+           "Data is cached for up to an hour.")
+
+with st.sidebar:
+    st.header("Macro Vitals")
+
+with st.expander("Refresh data", expanded=False):
+    st.caption("Drops the cached FRED and Kalshi fetches and pulls them again.")
+    if st.button("🔄 Refresh data", width="stretch", key="mv_refresh"):
+        data_hub.clear_cache()
+        st.rerun()
+
+with st.spinner("Fetching FRED and Kalshi data…"):
+    got = data_hub.run_parallel({
+        "fred": (data_hub.fred_series_many, (tuple(mv.fred_ids()), mv.FRED_CSV)),
+        "kalshi": (data_hub.kalshi_fed_events, ()),
+    })
+
+_now = fx_style.local_now()
+fred = got["fred"]
+if isinstance(fred, Exception):   # cannot happen with the CSV fallback present, but never blank the page
+    st.error(f"FRED data could not be loaded ({type(fred).__name__}).")
+    st.stop()
+df, source, fred_errors = fred
+meetings, kalshi_error = [], ""
+if isinstance(got["kalshi"], Exception):
+    kalshi_error = f"Kalshi's public markets did not answer ({type(got['kalshi']).__name__}); Fed path charts skipped."
+else:
+    try:
+        center = float(df["DFEDTARU"].dropna().iloc[-1]) if "DFEDTARU" in df else None
+        meetings = mv.parse_meetings(got["kalshi"], center=center)
+    except Exception as ex:
+        kalshi_error = f"Kalshi's FOMC markets could not be read ({type(ex).__name__}); Fed path charts skipped."
+ctx = mvc.Ctx(df, source, meetings, kalshi_error, pd.Timestamp(_now).tz_localize(None) if pd.Timestamp(_now).tzinfo else pd.Timestamp(_now))
+
+groups = mv.sections()
+st.sidebar.caption(f"Loaded {_now:%d %b %Y %H:%M} SGT. {len(mv.CHARTS)} charts in {len(groups)} sections.")
+st.caption(f"Page loaded **{_now:%d %b %Y %H:%M} SGT**.")
+if fred_errors:
+    st.info("Some live FRED requests did not answer, so those charts use the committed CSV of earlier real "
+            "values (see each chart's source line): " + "; ".join(fred_errors))
+
+_contents = []
+for sec, charts in groups:
+    bits = " · ".join(f"[{c.title.split(':')[0] if ':' in c.title else c.title}](#{mv.anchor(sec, c.key)})"
+                      for c in charts)
+    _contents.append(f"**[{sec}](#{mv.anchor(sec)})** — {bits}")
+st.markdown("#### Contents\n" + "\n\n".join(_contents))
+
+for sec, charts in groups:
+    st.divider()
+    st.header(sec, anchor=mv.anchor(sec))
+    for chart in charts:
+        st.subheader(chart.title, anchor=mv.anchor(sec, chart.key))
+        try:
+            fig, info = mvc.build(chart, ctx)
+        except Exception as ex:   # one bad chart must not take the page down
+            st.caption(f":red[Not drawn: {type(ex).__name__}: {ex}]")
+            continue
+        fig.update_layout(title_text="")   # the subheader above is the title (and the anchor)
+        st.plotly_chart(fig, theme=None, width="stretch", config={"displaylogo": False}, key=f"mv_{chart.key}")
+        st.caption(f"{chart.caption} **Latest:** {info['latest']}. Source: {info['source']}. "
+                   f"Data to {info['as_of']:%d %b %Y}.")

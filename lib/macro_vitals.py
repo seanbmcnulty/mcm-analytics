@@ -1,0 +1,267 @@
+"""Macro Vitals: chart list, maths and Kalshi parsing. No Streamlit or plotly here.
+
+Sean asked (29 Nov 2026) for a US macro dashboard in the style of econvitals.org
+(https://econvitals.org/): a standing single-scroll page of the macro series that
+matter for crypto. It is our own: our titles and captions, no images, text,
+composite score or estimates copied from them. Every chart is drawn from free
+public source data and nothing is filled or invented (a missing date stays
+missing):
+
+* FRED, keyless ``fredgraph.csv`` (CPI, PCE, Cleveland Fed, UMich, Atlanta Fed
+  GDPNow, BLS/BEA/Census/Fed H.4.1 series, Treasury yields, NFCI, ICE BofA OAS,
+  OECD yields), fetched in one request through ``lib.data_hub`` with the
+  committed ``data/macrovitals_fred.csv`` (real FRED values) as the fallback for
+  when Streamlit Cloud cannot reach FRED.
+* Kalshi's public FOMC markets (no key), through ``lib.data_hub``. No fallback:
+  if Kalshi does not answer, the Fed path charts say so and are skipped.
+
+Refresh the committed fallback:
+``python3 tools/build_macro_vitals_cache.py``
+
+Adding a chart: append a ``Chart`` to ``CHARTS`` with an existing ``kind``
+(``lib.macro_vitals_charts.KINDS``) and a section from ``SECTIONS``; list every
+FRED id it reads in ``ids`` and rebuild the CSV.
+"""
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field
+
+import numpy as np
+import pandas as pd
+
+FRED_CSV = "macrovitals_fred.csv"
+CSV_START = "2000-01-01"
+PATH_MEETINGS = 5          # Kalshi quotes thin, scattered strikes beyond ~5 meetings out
+SECTIONS = ("Inflation", "Labor", "Growth", "Rates & Fed", "Fed path odds", "Dollar & global",
+            "Liquidity & financial conditions")
+
+
+@dataclass(frozen=True)
+class Chart:
+    key: str
+    section: str
+    title: str
+    kind: str
+    caption: str               # our own one-liner; the page adds source and latest value
+    ids: tuple = ()            # FRED series this chart reads ((): Kalshi charts)
+    args: dict = field(default_factory=dict)
+
+
+C = Chart
+CHARTS: tuple[Chart, ...] = (
+    # ------------------------------------------------------------------ Inflation
+    C("cpi", "Inflation", "Consumer prices: headline and core CPI (% y/y)", "yoy",
+      "Year-on-year change in the CPI for all items and for all items less food and energy.",
+      ("CPIAUCSL", "CPILFESL"),
+      dict(series=[("CPIAUCSL", "Headline CPI"), ("CPILFESL", "Core CPI")], years=6, target=None)),
+    C("pce", "Inflation", "The Fed's gauge: headline and core PCE prices (% y/y)", "yoy",
+      "Year-on-year change in the PCE price index, headline and excluding food and energy, against the Fed's 2% goal.",
+      ("PCEPI", "PCEPILFE"),
+      dict(series=[("PCEPI", "Headline PCE"), ("PCEPILFE", "Core PCE")], years=6, target=2.0)),
+    C("cleveland", "Inflation", "Underlying inflation: Cleveland Fed trimmed-mean and median CPI", "cleveland",
+      "Cleveland Fed trimmed-mean and median CPI, which strip out the most extreme price moves. "
+      "Lines are 12-month averages of the monthly annualised rates; the faint lines are the monthly rates.",
+      ("TRMMEANCPIM158SFRBCLE", "MEDCPIM158SFRBCLE"),
+      dict(trim="TRMMEANCPIM158SFRBCLE", med="MEDCPIM158SFRBCLE", years=6)),
+    C("breakevens", "Inflation", "Market inflation expectations: 5-year breakeven and 5y5y forward", "lines",
+      "What the Treasury/TIPS market prices for average inflation over the next 5 years (T5YIE) "
+      "and for the 5 years starting 5 years out (T5YIFR).",
+      ("T5YIE", "T5YIFR"),
+      dict(series=[("T5YIE", "5-year breakeven"), ("T5YIFR", "5y5y forward"),], years=5, unit="%", target=2.0)),
+    C("survey_exp", "Inflation", "Households and models: 1-year inflation expectations", "lines",
+      "University of Michigan consumers' median expected inflation over the next year (MICH) "
+      "and the Cleveland Fed's model-based 1-year expectation (EXPINF1YR).",
+      ("MICH", "EXPINF1YR"),
+      dict(series=[("MICH", "UMich survey, 1 year"), ("EXPINF1YR", "Cleveland Fed model, 1 year")], years=8, unit="%")),
+    # ---------------------------------------------------------------------- Labor
+    C("payrolls", "Labor", "Jobs added: nonfarm payrolls, monthly change", "bars",
+      "Month-on-month change in total nonfarm payroll employment, with a 3-month average.",
+      ("PAYEMS",),
+      dict(series="PAYEMS", mode="diff", ma=3, years=4, unit="k", scale=1.0)),
+    C("unrate", "Labor", "Unemployment rate", "lines",
+      "Share of the labour force that is unemployed (U-3).",
+      ("UNRATE",), dict(series=[("UNRATE", "Unemployment rate")], years=10, unit="%")),
+    C("jolts", "Labor", "Hiring appetite: job openings and the quits rate", "jolts",
+      "JOLTS job openings (bars, millions) and the quits rate (line, % of employment), "
+      "a gauge of workers' confidence in finding a new job.",
+      ("JTSJOL", "JTSQUR"), dict(openings="JTSJOL", quits="JTSQUR", years=8)),
+    C("claims", "Labor", "Layoffs: initial jobless claims", "lines",
+      "Weekly new unemployment insurance claims (seasonally adjusted) and their 4-week average.",
+      ("ICSA",), dict(series=[("ICSA", "Initial claims")], years=3, unit="k", scale=1e-3, ma=4)),
+    # --------------------------------------------------------------------- Growth
+    C("gdp", "Growth", "Economic growth: real GDP, quarter on quarter annualised", "bars",
+      "Real GDP growth, annualised quarterly rate (BEA).",
+      ("A191RL1Q225SBEA",),
+      dict(series="A191RL1Q225SBEA", mode="level", ma=0, years=8, unit="%", scale=1.0)),
+    C("gdpnow", "Growth", "The running estimate: Atlanta Fed GDPNow vs reported GDP", "gdpnow",
+      "Atlanta Fed GDPNow's latest estimate for each quarter (dots) against BEA's reported growth (bars). "
+      "The last dot is the current-quarter estimate.",
+      ("GDPNOW", "A191RL1Q225SBEA"), dict(now="GDPNOW", actual="A191RL1Q225SBEA", years=5)),
+    C("indpro", "Growth", "Factory and mining output: industrial production (% y/y)", "yoy",
+      "Year-on-year change in the Fed's industrial production index.",
+      ("INDPRO",), dict(series=[("INDPRO", "Industrial production")], years=8, target=None)),
+    C("retail", "Growth", "Consumer demand: retail and food services sales (% y/y)", "yoy",
+      "Year-on-year change in nominal retail and food services sales (Census).",
+      ("RSAFS",), dict(series=[("RSAFS", "Retail sales")], years=8, target=None)),
+    # --------------------------------------------------------------- Rates & Fed
+    C("fedfunds", "Rates & Fed", "Policy rate: fed funds target range and effective rate", "fedrange",
+      "The FOMC's target range for the federal funds rate (band) and the effective rate banks actually trade at.",
+      ("DFEDTARU", "DFEDTARL", "EFFR"), dict(upper="DFEDTARU", lower="DFEDTARL", effr="EFFR", years=5)),
+    C("yields", "Rates & Fed", "Treasury yields: 2-year and 10-year", "lines",
+      "Constant-maturity Treasury yields, daily.",
+      ("DGS2", "DGS10"), dict(series=[("DGS2", "2-year"), ("DGS10", "10-year")], years=4, unit="%")),
+    C("curve", "Rates & Fed", "Yield curve: 10y-2y and 10y-3m spreads", "lines",
+      "10-year minus 2-year and 10-year minus 3-month Treasury yields, in percentage points. Below zero is inverted.",
+      ("T10Y2Y", "T10Y3M"),
+      dict(series=[("T10Y2Y", "10y minus 2y"), ("T10Y3M", "10y minus 3m")], years=6, unit=" pp", zero=True)),
+    C("real10", "Rates & Fed", "Real rates: 10-year TIPS yield vs nominal 10-year", "lines",
+      "The 10-year inflation-indexed (TIPS) yield, the market's real borrowing cost, next to the nominal 10-year.",
+      ("DFII10", "DGS10"),
+      dict(series=[("DFII10", "10-year real yield (TIPS)"), ("DGS10", "10-year nominal")], years=5, unit="%")),
+    C("walcl", "Rates & Fed", "Fed balance sheet: total assets", "lines",
+      "Federal Reserve total assets (H.4.1, Wednesday level), in $ trillions.",
+      ("WALCL",), dict(series=[("WALCL", "Fed total assets")], years=6, unit=" $tn", scale=1e-6)),
+    # ------------------------------------------------------------- Fed path odds
+    C("kalshi_path", "Fed path odds", "Where the market sees the Fed going: implied rate by meeting", "kalshi_path",
+      "Kalshi's traded odds for the upper bound of the target range after each FOMC meeting, "
+      "turned into an expected rate, against today's range.",
+      ("DFEDTARU",), dict(upper="DFEDTARU")),
+    C("kalshi_next", "Fed path odds", "Next FOMC meetings: probability of each target range", "kalshi_next",
+      "Kalshi's traded odds for the upper bound of the target range after the next two FOMC meetings.",
+      ()),
+    # ---------------------------------------------------------- Dollar & global
+    C("dollar", "Dollar & global", "The dollar: Fed broad trade-weighted index", "lines",
+      "Fed broad trade-weighted US dollar index against a basket of major trading partners (Jan 2006 = 100).",
+      ("DTWEXBGS",), dict(series=[("DTWEXBGS", "Broad dollar index")], years=6, unit="")),
+    C("g10", "Dollar & global", "Global yields: US, Germany, UK, Japan and Canada 10-year", "g10",
+      "Monthly average 10-year government bond yields (OECD via FRED) with the US 10-year as a monthly average.",
+      ("IRLTLT01DEM156N", "IRLTLT01GBM156N", "IRLTLT01JPM156N", "IRLTLT01CAM156N", "DGS10"),
+      dict(series=[("DGS10", "US"), ("IRLTLT01DEM156N", "Germany"), ("IRLTLT01GBM156N", "UK"),
+                   ("IRLTLT01JPM156N", "Japan"), ("IRLTLT01CAM156N", "Canada")], years=8)),
+    # ---------------------------------------------- Liquidity & financial conditions
+    C("nfci", "Liquidity & financial conditions", "Financial conditions: Chicago Fed NFCI", "lines",
+      "Chicago Fed National Financial Conditions Index. Above zero is tighter than average, below zero looser.",
+      ("NFCI",), dict(series=[("NFCI", "NFCI")], years=8, unit="", zero=True)),
+    C("hyoas", "Liquidity & financial conditions", "Credit stress: US high-yield spread (OAS)", "lines",
+      "ICE BofA US High Yield option-adjusted spread over Treasuries, in percentage points "
+      "(FRED carries only the last three years of this series).",
+      ("BAMLH0A0HYM2",), dict(series=[("BAMLH0A0HYM2", "HY OAS")], years=3, unit=" pp")),
+)
+
+
+def sections() -> list[tuple[str, list[Chart]]]:
+    return [(s, [c for c in CHARTS if c.section == s]) for s in SECTIONS if any(c.section == s for c in CHARTS)]
+
+
+def anchor(*parts) -> str:
+    return "mv-" + "-".join(re.sub(r"[^a-z0-9]+", "-", str(p).lower()).strip("-") for p in parts)
+
+
+def fred_ids() -> list[str]:
+    """Every FRED id the page reads, in chart order, no duplicates."""
+    return list(dict.fromkeys(i for c in CHARTS for i in c.ids))
+
+
+# --------------------------------------------------------------------- maths
+def window(s: pd.Series, years: float) -> pd.Series:
+    s = s.dropna()
+    if s.empty:
+        return s
+    return s[s.index > s.index[-1] - pd.DateOffset(days=int(round(365.25 * years)))]
+
+
+def yoy(s: pd.Series) -> pd.Series:
+    """% change on the same date a year earlier (monthly series); a missing base month stays missing."""
+    s = s.dropna()
+    prev = s.reindex(s.index - pd.DateOffset(years=1))
+    return pd.Series((s.values / prev.values - 1) * 100, index=s.index).dropna()
+
+
+def monthly_change(s: pd.Series) -> pd.Series:
+    """Level change from the previous month; a gap in the data gives no value for the month after it."""
+    s = s.dropna()
+    prev = s.reindex(s.index - pd.DateOffset(months=1))
+    return pd.Series(s.values - prev.values, index=s.index).dropna()
+
+
+def rolling_mean_dated(s: pd.Series, n: int) -> pd.Series:
+    return s.dropna().rolling(n).mean().dropna()
+
+
+def month_average(s: pd.Series) -> pd.Series:
+    """Daily -> monthly mean, stamped on the first of the month (the OECD series' convention)."""
+    s = s.dropna()
+    out = s.groupby(s.index.to_period("M")).mean()
+    out.index = out.index.to_timestamp()
+    return out
+
+
+# --------------------------------------------------------------------- Kalshi
+_MONTHS = {m: i + 1 for i, m in enumerate(["JAN", "FEB", "MAR", "APR", "MAY", "JUN",
+                                           "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"])}
+
+
+def meeting_label(event_ticker: str) -> str:
+    """'KXFED-26DEC' -> 'Dec 2026'."""
+    m = re.search(r"-(\d{2})([A-Z]{3})", event_ticker or "")
+    if not m or m.group(2) not in _MONTHS:
+        return event_ticker or "?"
+    return f"{m.group(2).title()} 20{m.group(1)}"
+
+
+def market_probability(m: dict) -> float | None:
+    """P(yes) in 0-1 from a Kalshi market: bid/ask mid when quoted, else the last trade."""
+    def f(k):
+        try:
+            return float(m.get(k))
+        except (TypeError, ValueError):
+            return None
+    bid, ask, last = f("yes_bid_dollars"), f("yes_ask_dollars"), f("last_price_dollars")
+    if bid is not None and ask is not None and ask > 0 and ask >= bid:
+        return (bid + ask) / 2
+    return last if last is not None else None
+
+
+def parse_meetings(events: list[dict], center: float | None = None, band: float = 1.5) -> list[dict]:
+    """Kalshi KXFED events -> meetings sorted by date, each with the rate-bound distribution.
+
+    A market "Above X%" is P(upper bound of the range after the meeting > X).
+    ``dist`` is [(bound, probability)] built from those cumulative odds (made
+    monotone so thin, stale quotes cannot give a negative probability): the
+    first bucket is "at or below the lowest strike", the last is "above the
+    highest strike" (one 0.25 step higher).  ``expected`` is the probability-
+    weighted bound, a market-implied rate.
+
+    Far-dated meetings quote a few scattered strikes with wide spreads. With
+    ``center`` (today's upper bound) only strikes within +/- ``band`` points of it
+    are used, so the first and last buckets absorb the tails.
+    """
+    meetings = []
+    for e in events:
+        pts = []
+        for m in e.get("markets") or []:
+            if m.get("strike_type") != "greater" or m.get("floor_strike") is None:
+                continue
+            p = market_probability(m)
+            if center is not None and abs(float(m["floor_strike"]) - center) > band:
+                continue
+            if p is not None:
+                pts.append((float(m["floor_strike"]), min(max(p, 0.0), 1.0)))
+        pts.sort()
+        if len(pts) < 2:
+            continue
+        strikes = [s for s, _ in pts]
+        p = np.minimum.accumulate([q for _, q in pts])      # P(>s) must not rise with s
+        step = float(np.median(np.diff(strikes)))
+        dist = [(strikes[0], float(1 - p[0]))]
+        dist += [(strikes[i + 1], float(p[i] - p[i + 1])) for i in range(len(strikes) - 1)]
+        dist.append((strikes[-1] + step, float(p[-1])))
+        total = sum(q for _, q in dist)
+        dist = [(b, q / total) for b, q in dist]
+        expected = sum(b * q for b, q in dist)
+        close = pd.to_datetime((e.get("markets") or [{}])[0].get("close_time"), errors="coerce", utc=True)
+        meetings.append(dict(ticker=e.get("event_ticker", ""), label=meeting_label(e.get("event_ticker", "")),
+                             close=close, dist=dist, expected=float(expected)))
+    meetings.sort(key=lambda m: (pd.isna(m["close"]), m["close"]))
+    return meetings
