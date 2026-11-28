@@ -242,6 +242,55 @@ def test_secrets_from_streamlit_top_level_keys(monkeypatch):
     assert rec.data_calls()[0]["headers"]["Authorization"] == f"Bearer {ACCESS_A}"
 
 
+def test_secrets_from_deribit_section(monkeypatch):
+    """The Streamlit Cloud format: a [deribit] table next to [telegram]."""
+    class _Secrets(dict):
+        pass
+
+    secrets = _Secrets()
+    secrets["telegram"] = {"bot_token": "tg", "chat_id": "1"}
+    secrets["deribit"] = {"client_id": CLIENT_ID, "client_secret": CLIENT_SECRET}
+    monkeypatch.setattr(deribit, "_streamlit_secrets", lambda: secrets)
+    rec = _Recorder([
+        _Resp(body=_auth_result()),
+        _Resp(body=_data_result()),
+    ])
+    _install(monkeypatch, rec)
+
+    assert deribit.credentials_configured() is True
+    got = deribit._request("get_index_price", {"index_name": "btc_usd"}, ttl=30)
+    assert got == {"index_price": 61000.0}
+    assert rec.auth_calls()[0]["params"]["client_id"] == CLIENT_ID
+    assert rec.data_calls()[0]["headers"]["Authorization"] == f"Bearer {ACCESS_A}"
+
+
+def test_deribit_section_preferred_over_toplevel_and_env(monkeypatch):
+    """[deribit] client_id/client_secret wins over top-level keys and env vars."""
+    class _Secrets(dict):
+        pass
+
+    section_id, section_secret = "section-client-id", "section-client-secret"
+    secrets = _Secrets(
+        DERIBIT_CLIENT_ID="toplevel-id",
+        DERIBIT_CLIENT_SECRET="toplevel-secret",
+    )
+    secrets["deribit"] = {"client_id": section_id, "client_secret": section_secret}
+    monkeypatch.setattr(deribit, "_streamlit_secrets", lambda: secrets)
+    monkeypatch.setenv("DERIBIT_CLIENT_ID", "env-id")
+    monkeypatch.setenv("DERIBIT_CLIENT_SECRET", "env-secret")
+    rec = _Recorder([
+        _Resp(body=_auth_result()),
+        _Resp(body=_data_result()),
+    ])
+    _install(monkeypatch, rec)
+
+    assert deribit._credentials() == (section_id, section_secret)
+    deribit._request("get_index_price", {"index_name": "btc_usd"}, ttl=30)
+    params = rec.auth_calls()[0]["params"]
+    assert params["client_id"] == section_id
+    assert params["client_secret"] == section_secret
+
+
 def test_placeholder_secrets_are_ignored(monkeypatch):
     monkeypatch.setenv("DERIBIT_CLIENT_ID", "YOUR_DERIBIT_CLIENT_ID")
     monkeypatch.setenv("DERIBIT_CLIENT_SECRET", "YOUR_DERIBIT_CLIENT_SECRET")
