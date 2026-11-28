@@ -62,6 +62,12 @@ def clear_all_caches() -> None:
         eco_refresh.clear_cache()
     except Exception:
         pass
+    # Shared Yahoo / FRED / Treasury / DVOL store and the background top-up jobs.
+    try:
+        from lib import data_hub
+        data_hub.clear_cache()
+    except Exception:
+        pass
 
 
 

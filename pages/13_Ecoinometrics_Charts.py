@@ -46,6 +46,7 @@ from lib import eco_more_charts
 from lib import fx_style
 from lib import strategy_8k
 from lib import blast, freshness
+from lib import data_hub
 
 
 def _fresh_lib_modules():
@@ -167,26 +168,32 @@ def show(fig):
     st.plotly_chart(fig, theme=None, width="stretch", config={"displaylogo": False})
 
 
-@st.cache_data(ttl=TTL_DAILY_EXTERNAL, show_spinner="Fetching ETF flows…")
+# CSV first, live in the background (lib.data_hub.topup): the _xxx_cached
+# loaders below read only the committed CSVs (no network), so the page draws at
+# once; _eco_live_all fetches every live source in parallel in a plain thread and
+# the page reruns itself when it lands. Live results win over the CSVs.
+_ECO_JOB = "eco_live"
+
+
+@st.cache_data(ttl=600, show_spinner=False)
 def _etf_cached():
-    return eco.fetch_etf_flows_result()
+    return eco.fetch_etf_flows_result(live=False)
 
 
-@st.cache_data(ttl=TTL_SLOW, show_spinner="Fetching BTC-PERP daily closes…")
+@st.cache_data(ttl=600, show_spinner=False)
 def _btc_cached():
-    return eco.fetch_deribit_btc_daily(get_tradingview_ohlc)
+    return eco.fetch_deribit_btc_daily(get_tradingview_ohlc, live=False)
 
 
-@st.cache_data(ttl=TTL_DAILY_EXTERNAL, show_spinner="Fetching pre-2018 BTC closes…")
+@st.cache_data(ttl=TTL_DAILY_EXTERNAL, show_spinner="Reading pre-2018 BTC closes…")
 def _bitstamp_cached(start: str = "2013-01-01"):
-    # The start is part of the cache key: entries cached before 16 Nov 2026
-    # began in Dec 2014, too late for the drawdown and Nasdaq down-day tabs.
-    return eco.fetch_bitstamp_daily_result(start=start)
+    # Committed data/bitstamp_btc_daily.csv (closed 2013-2018 history), else live Bitstamp.
+    return eco.load_bitstamp_daily_result()
 
 
-@st.cache_data(ttl=TTL_DAILY_EXTERNAL, show_spinner="Fetching FRED…")
+@st.cache_data(ttl=600, show_spinner=False)
 def _fred_cached(sid):
-    return eco.fred_series_result(sid)
+    return eco.fred_series_result(sid, live=False)
 
 
 @st.cache_data(ttl=TTL_DAILY_EXTERNAL, show_spinner=False)
@@ -199,19 +206,65 @@ def _hacks_cached():
     return eco.load_hacks_result()
 
 
-@st.cache_data(ttl=TTL_DAILY_EXTERNAL, show_spinner="Reading Strategy's latest 8-K from SEC EDGAR…")
+@st.cache_data(ttl=600, show_spinner=False)
 def _strategy_cached():
-    return strategy_8k.load_result()
+    return strategy_8k.load_result(live=False)
 
 
-@st.cache_data(ttl=TTL_DAILY_EXTERNAL, show_spinner="Fetching Treasury yields (FRED, then home.treasury.gov)…")
+@st.cache_data(ttl=600, show_spinner=False)
 def _yield_cached():
-    return eco_more.fetch_yield_curve_result()
+    return eco_more.fetch_yield_curve_result(live=False)
 
 
-@st.cache_data(ttl=TTL_DAILY_EXTERNAL, show_spinner="Fetching the SPDR GLD historical archive…")
 def _gld_cached():
-    return eco_more.fetch_gld_result()
+    # Live only (the archive says redistribution is not allowed, so no copy is committed).
+    return eco.FetchResult(pd.DataFrame(), "none", "SPDR GLD archive", pd.Timestamp.now(tz="UTC"), None, False,
+                           "Loading the SPDR GLD archive live; this chart appears when it is in.")
+
+
+def _fail_result(ex) -> "eco.FetchResult":
+    return eco.FetchResult(pd.DataFrame(), "none", "", pd.Timestamp.now(tz="UTC"), None, False,
+                           f"{type(ex).__name__}: {ex}")
+
+
+def _eco_live_all() -> dict:
+    """Every live source at once (6 workers). Plain functions: no Streamlit here."""
+    import concurrent.futures as _cf
+    jobs = {
+        "etf_flows": eco.fetch_etf_flows_result,
+        "deribit_btc": lambda: eco.fetch_deribit_btc_daily_topup(get_tradingview_ohlc),
+        "fred": lambda: eco.fred_results_many(eco.FRED_SERIES),
+        "strategy": strategy_8k.load_result,
+        "yield_curve": eco_more.fetch_yield_curve_result,
+        "gld": eco_more.fetch_gld_result,
+    }
+    out = {}
+    with _cf.ThreadPoolExecutor(max_workers=6) as ex:
+        futs = {k: ex.submit(fn) for k, fn in jobs.items()}
+        for k, f in futs.items():
+            try:
+                out[k] = f.result()
+            except Exception as e:   # noqa: BLE001 - shown in the status panel
+                out[k] = _fail_result(e)
+    fred = out.pop("fred")
+    if isinstance(fred, dict):
+        out.update({f"fred:{sid}": r for sid, r in fred.items()})
+    return out
+
+
+_LIVE, _LIVE_STATE = data_hub.topup(_ECO_JOB, _eco_live_all, ttl=TTL_DAILY_EXTERNAL,
+                                    wait=_blast_step is not None)
+_LIVE = _LIVE or {}
+
+
+def _pick(key, csv_loader):
+    """The live result when it is in and good, else the committed-CSV loader's."""
+    live = _LIVE.get(key)
+    if live is not None and getattr(live, "ok", False):
+        return live
+    if key == "gld" and live is not None:
+        return live          # live-only source that failed: show why
+    return csv_loader()
 
 
 @st.cache_data(ttl=TTL_DAILY_EXTERNAL, show_spinner="Simulating ETF flow scenarios…", max_entries=4)
@@ -263,15 +316,15 @@ def _use(key, loader, required=True):
 
 
 def _load_etf():
-    return _use("etf_flows", _etf_cached)
+    return _use("etf_flows", lambda: _pick("etf_flows", _etf_cached))
 
 
 def _load_fred(sid):
-    return _use(f"fred:{sid}", lambda: _fred_cached(sid))
+    return _use(f"fred:{sid}", lambda: _pick(f"fred:{sid}", lambda: _fred_cached(sid)))
 
 
 def _load_btc():
-    return _use("deribit_btc", _btc_cached, required=False)
+    return _use("deribit_btc", lambda: _pick("deribit_btc", _btc_cached), required=False)
 
 
 def _load_bitstamp():
@@ -287,15 +340,15 @@ def _load_hacks():
 
 
 def _load_strategy():
-    return _use("strategy", _strategy_cached)
+    return _use("strategy", lambda: _pick("strategy", _strategy_cached))
 
 
 def _load_yield_curve():
-    return _use("yield_curve", _yield_cached)
+    return _use("yield_curve", lambda: _pick("yield_curve", _yield_cached))
 
 
 def _load_gld():
-    return _use("gld", _gld_cached)
+    return _use("gld", lambda: _pick("gld", _gld_cached))
 
 
 def _clear_loader(key):
@@ -317,7 +370,7 @@ def _clear_loader(key):
         elif key == "yield_curve":
             _yield_cached.clear()
         elif key == "gld":
-            _gld_cached.clear()
+            pass   # live only, not cached here
     except Exception:
         pass
 
@@ -494,13 +547,21 @@ def _btc_closes_since_2013():
             )
     return eco.daily_closes(early, px)
 
+if _LIVE_STATE in ("started", "running"):
+    st.caption("Charts are drawn from the committed CSVs of real earlier data; live sources (Farside, "
+               "Deribit, FRED, Treasury, SEC, GLD) are loading in the background and the page updates by itself.")
+    data_hub.autorefresh_when_ready(_ECO_JOB, label="Fetching live data…")
+elif _LIVE:
+    _ok_at = data_hub.job_info(_ECO_JOB).get("ok_at")
+    if _ok_at:
+        st.caption(f"Live data fetched {pd.Timestamp(_ok_at, unit='s', tz='UTC').tz_convert('Asia/Singapore'):%d %b %Y %H:%M} SGT.")
 _summary_slot = st.empty()
 with st.expander("Refresh data", expanded=False):
     _detail_slot = st.empty()
     st.caption(
         "Buttons re-fetch that dataset and redraw the charts for this session. "
         "A click while a refresh is already running is ignored. "
-        "Nothing is downloaded until you click. "
+        "The page itself draws the committed CSVs first and tops them up live in the background. "
         "Streamlit Cloud's disk is wiped on redeploy, and this app cannot commit to git, "
         "so a CSV written here lasts only until the next deploy. "
         "Rebuild committed CSVs queues `.github/workflows/update_ecoinometrics_data.yml` "
@@ -1041,7 +1102,7 @@ def _chart_yield_curve():
                 "data/yield_curve.csv. The average change is the plain mean of the ten tenor changes."
             )
             try:
-                ycr = _yield_cached()
+                ycr = _pick("yield_curve", _yield_cached)
             except Exception as ex:
                 ycr = None
                 st.error(f"Treasury yields unavailable: {ex}")

@@ -9,14 +9,14 @@ window that ends at the latest data point.
 
 Data (all real, nothing filled or invented; a missing day stays missing)
 ----
-* Yahoo Finance daily closes, fetched in parallel (one request per symbol,
-  short timeout), with ``data/dailyshot_prices.csv`` (real Yahoo closes) for
-  any symbol or date live does not return.
-* FRED series, fetched in parallel with a short timeout (FRED times out from
-  Streamlit Cloud), with ``data/dailyshot_fred.csv`` (real FRED values).
-* US Treasury daily par yields from home.treasury.gov, with
-  ``data/dailyshot_yields.csv``.
-* Deribit DVOL (BTC, ETH) daily, with ``data/vl_dvol.csv``.
+* Yahoo Finance daily closes, FRED series, US Treasury daily par yields and
+  Deribit DVOL (BTC, ETH), all through ``lib.data_hub`` (one shared, cached
+  client for the app: FRED in batches of 12 ids, Yahoo / Treasury in
+  parallel, DVOL via ``lib.deribit``).
+* Committed CSVs of real earlier values: ``data/dailyshot_prices.csv``,
+  ``data/dailyshot_fred.csv``, ``data/dailyshot_yields.csv``, ``data/vl_dvol.csv``.
+  The page draws these first and tops them up live in the background
+  (``lib.data_hub.topup``); a daily GitHub Action refreshes them.
 
 Refresh the committed fallbacks:
 ``python3 -c "from lib import dailyshot as d; d.write_fallbacks()"``
@@ -37,9 +37,7 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
-import requests
-
-from lib.deribit import deribit_get
+from lib import data_hub
 
 DATA_DIR = Path(__file__).resolve().parent.parent / "data"
 PRICES_CSV, FRED_CSV, YIELDS_CSV, DVOL_CSV = ("dailyshot_prices.csv", "dailyshot_fred.csv",
@@ -276,46 +274,28 @@ class Dataset:
 
 
 def parse_yahoo_chart(payload: dict, name: str) -> pd.Series:
-    """Yahoo v8 chart JSON -> Series of daily closes on the exchange's calendar date."""
-    res = (payload.get("chart") or {}).get("result") or []
-    if not res:
-        raise ValueError(f"Yahoo {name}: empty result")
-    res = res[0]
-    ts = res.get("timestamp") or []
-    closes = ((res.get("indicators") or {}).get("quote") or [{}])[0].get("close") or []
-    if len(ts) != len(closes):
-        raise ValueError(f"Yahoo {name}: {len(ts)} timestamps vs {len(closes)} closes")
-    tz = (res.get("meta") or {}).get("exchangeTimezoneName") or "America/New_York"
-    idx = pd.to_datetime(ts, unit="s", utc=True).tz_convert(tz).tz_localize(None).normalize()
-    s = pd.Series(pd.to_numeric(pd.Series(closes, dtype="float64"), errors="coerce").values, index=idx, name=name)
-    s = s[np.isfinite(s.to_numpy()) & (s.to_numpy() > 0)]
-    s = s[~s.index.duplicated(keep="last")]
-    s.index.name = "date"
-    return s.sort_index()
+    """Yahoo v8 chart JSON -> Series of daily closes (the one parser in lib.data_hub)."""
+    return data_hub.parse_yahoo_chart(payload, name)
 
 
 def parse_fred_csv(text: str) -> dict[str, pd.Series]:
     """fredgraph.csv -> {id: Series}; '.' and blanks dropped."""
-    df = pd.read_csv(io.StringIO(text))
-    dcol = df.columns[0]
-    idx = pd.to_datetime(df[dcol])
-    out = {}
-    for c in df.columns[1:]:
-        s = pd.Series(pd.to_numeric(df[c], errors="coerce").values, index=idx, name=c).dropna()
-        s.index.name = "date"
-        out[c] = s
-    return out
+    df = data_hub.parse_fred_csv(text)
+    return {c: df[c].dropna().rename(c) for c in df.columns}
+
+
+def _treasury_tenors(raw: pd.DataFrame) -> pd.DataFrame:
+    """lib.data_hub raw Treasury frame ("1 Mo" .. "30 Yr") -> our tenor labels."""
+    out = pd.DataFrame(index=raw.index)
+    for src, lab in TENORS.items():
+        if src in raw.columns:
+            out[lab] = pd.to_numeric(raw[src], errors="coerce")
+    out.index.name = "date"
+    return out.sort_index()
 
 
 def parse_treasury_csv(text: str) -> pd.DataFrame:
-    df = pd.read_csv(io.StringIO(text))
-    if "Date" not in df.columns:
-        raise ValueError("Treasury CSV has no Date column")
-    out = pd.DataFrame({"date": pd.to_datetime(df["Date"], format="%m/%d/%Y", errors="coerce")})
-    for src, lab in TENORS.items():
-        if src in df.columns:
-            out[lab] = pd.to_numeric(df[src], errors="coerce")
-    return out.dropna(subset=["date"]).set_index("date").sort_index()
+    return _treasury_tenors(data_hub.parse_treasury_raw(text))
 
 
 def parse_dvol(payload: dict, name: str) -> pd.Series:
@@ -329,37 +309,18 @@ def parse_dvol(payload: dict, name: str) -> pd.Series:
 
 
 def _read_csv(name: str, data_dir: Path | None) -> pd.DataFrame:
-    p = (data_dir or DATA_DIR) / name
-    if not p.exists():
-        return pd.DataFrame().rename_axis("date")
-    df = pd.read_csv(p, parse_dates=["date"]).set_index("date").sort_index()
-    return df.apply(pd.to_numeric, errors="coerce")
+    return data_hub.read_csv(name, data_dir or DATA_DIR)
 
 
 def merge_live_csv(live: dict, csv: pd.DataFrame, names) -> tuple[pd.DataFrame, dict]:
     """Live values win on a shared date; the CSV supplies dates live did not return."""
-    cols, source = {}, {}
-    for name in names:
-        lv = live.get(name)
-        cv = csv[name].dropna() if name in csv.columns else pd.Series(dtype=float)
-        if lv is not None and len(lv):
-            extra = cv[~cv.index.isin(lv.index)]
-            s = pd.concat([lv, extra]).sort_index()
-            source[name] = "live+csv" if len(extra) else "live"
-        elif len(cv):
-            s, source[name] = cv, "csv"
-        else:
-            s, source[name] = pd.Series(dtype=float), "none"
-        cols[name] = s
-    df = pd.DataFrame(cols).sort_index()
-    df.index.name = "date"
-    return df, source
+    return data_hub.merge_live_csv(live, csv, names)
 
 
 def _parallel(fn, keys, workers=12):
     """{key: result} for keys whose fn(key) succeeded; errors as 'key: ExcType'."""
     got, errors = {}, []
-    with cf.ThreadPoolExecutor(max_workers=workers) as ex:
+    with cf.ThreadPoolExecutor(max_workers=max(1, min(workers, len(keys) or 1))) as ex:
         futs = {ex.submit(fn, k): k for k in keys}
         for f in cf.as_completed(futs):
             k = futs[f]
@@ -370,44 +331,22 @@ def _parallel(fn, keys, workers=12):
     return got, sorted(errors)
 
 
+# Loaders: committed CSV of real values, plus live through lib.data_hub when
+# ``live`` (shared process-wide store, so a symbol / FRED id / Treasury year
+# another page already fetched this hour is not requested again).
 def load_prices(get=None, data_dir=None, live=True, symbols=None) -> Dataset:
     syms = symbols or yahoo_symbols()
-    get = get or requests.get
-
-    def one(sym):
-        r = get(YAHOO_URL.format(sym=sym), params={"range": YAHOO_RANGE, "interval": "1d"}, headers=UA,
-                timeout=TIMEOUT)
-        r.raise_for_status()
-        return parse_yahoo_chart(r.json(), sym)
-
-    live_cols, errors = _parallel(one, syms) if live else ({}, [])
+    live_cols, errors = (data_hub.yahoo_many(syms, range_=YAHOO_RANGE, get=get, timeout=TIMEOUT)
+                         if live else ({}, []))
     df, src = merge_live_csv(live_cols, _read_csv(PRICES_CSV, data_dir), syms)
     return Dataset(df, src, [f"Yahoo {e}" for e in errors])
 
 
 def load_fred(get=None, data_dir=None, live=True, timeout=FRED_TIMEOUT) -> Dataset:
+    """One combined FRED request per 12 ids (lib.data_hub); if FRED does not answer
+    at all (as from Streamlit Cloud), no per-id retries: the committed CSV fills in."""
     ids = fred_ids()
-    get = get or requests.get
-
-    def one(sid):
-        r = get(FRED_URL, params={"id": sid}, headers=FRED_UA, timeout=timeout)
-        r.raise_for_status()
-        s = parse_fred_csv(r.text).get(sid)
-        if s is None or s.empty:
-            raise ValueError("no rows")
-        return s
-
-    live_cols, errors = {}, []
-    if live:
-        # Probe one id first: from Streamlit Cloud FRED times out on every request, so a
-        # failed probe skips the rest instead of waiting out a timeout per batch.
-        try:
-            live_cols[ids[0]] = one(ids[0])
-        except Exception as e:
-            errors.append(f"{ids[0]}: {type(e).__name__}")
-        if live_cols:
-            more, errors = _parallel(one, ids[1:], workers=len(ids))
-            live_cols.update(more)
+    live_cols, errors = data_hub.fred_many(ids, get=get, timeout=timeout) if live else ({}, [])
     df, src = merge_live_csv(live_cols, _read_csv(FRED_CSV, data_dir), ids)
     if not errors:
         err = []
@@ -419,19 +358,13 @@ def load_fred(get=None, data_dir=None, live=True, timeout=FRED_TIMEOUT) -> Datas
 
 
 def load_yields(get=None, data_dir=None, live=True, years=5, now=None) -> Dataset:
-    get = get or requests.get
     y0 = (pd.Timestamp(now) if now is not None else pd.Timestamp.now()).year
-
-    def one(year):
-        r = get(TREASURY_URL.format(year=year), headers=UA, timeout=TIMEOUT)
-        r.raise_for_status()
-        return parse_treasury_csv(r.text)
-
-    got, errors = _parallel(one, list(range(y0 - years, y0 + 1)), workers=6) if live else ({}, [])
+    got, errors = (data_hub.treasury_years(range(y0 - years, y0 + 1), get=get, timeout=TIMEOUT)
+                   if live else ({}, []))
     names = list(TENORS.values())
     live_cols = {}
     if got:
-        ldf = pd.concat(got.values()).sort_index()
+        ldf = pd.concat([_treasury_tenors(v) for v in got.values()]).sort_index()
         ldf = ldf[~ldf.index.duplicated(keep="last")]
         live_cols = {n: ldf[n].dropna() for n in names if n in ldf}
     df, src = merge_live_csv(live_cols, _read_csv(YIELDS_CSV, data_dir), names)
@@ -439,19 +372,36 @@ def load_yields(get=None, data_dir=None, live=True, years=5, now=None) -> Datase
 
 
 def load_dvol(get=None, data_dir=None, live=True) -> Dataset:
-    get = get or deribit_get
-    end = int(time.time() * 1000)
+    """Deribit DVOL daily. Live goes through lib.deribit (shared cache, limiter, auth)
+    unless a ``get`` is injected (tests)."""
+    if get is None:
+        def one(coin):
+            return data_hub.dvol_daily(coin, days=800)
+    else:
+        end = int(time.time() * 1000)
 
-    def one(coin):
-        r = get(DERIBIT_DVOL, params={"currency": coin, "start_timestamp": end - 800 * 86_400_000,
-                                      "end_timestamp": end, "resolution": "1D"}, timeout=5)
-        r.raise_for_status()
-        return parse_dvol(r.json(), coin)
+        def one(coin):
+            r = get(DERIBIT_DVOL, params={"currency": coin, "start_timestamp": end - 800 * 86_400_000,
+                                          "end_timestamp": end, "resolution": "1D"}, timeout=5)
+            r.raise_for_status()
+            return parse_dvol(r.json(), coin)
 
     got, errors = _parallel(one, ["BTC", "ETH"], workers=2) if live else ({}, [])
     csv = _read_csv(DVOL_CSV, data_dir).rename(columns={"DVOL_BTC": "BTC", "DVOL_ETH": "ETH"})
     df, src = merge_live_csv(got, csv, ["BTC", "ETH"])
     return Dataset(df, src, [f"Deribit {e}" for e in errors])
+
+
+def load_all(live: bool = True, data_dir=None) -> dict:
+    """{"prices"|"fred"|"yields"|"dvol": Dataset}, the four sources in parallel.
+
+    No Streamlit calls, so the page can run it in a background thread."""
+    loaders = {"prices": load_prices, "fred": load_fred, "yields": load_yields, "dvol": load_dvol}
+    if not live:
+        return {k: fn(data_dir=data_dir, live=False) for k, fn in loaders.items()}
+    with cf.ThreadPoolExecutor(max_workers=4) as ex:
+        futs = {k: ex.submit(fn, data_dir=data_dir) for k, fn in loaders.items()}
+        return {k: f.result() for k, f in futs.items()}
 
 
 def write_fallbacks(data_dir: Path | None = None) -> dict:

@@ -8,6 +8,9 @@ Every series is free and public, and none needs a token:
   observed at the same moment. The 00:00 UTC daily close is kept too.
 * VIX, VVIX, VIX9D, VIX3M: Cboe daily-price CSVs (cdn.cboe.com). Cboe's
   Cloudflare front wants a cboe.com Referer, like lib/ibit.fetch_raw.
+Live fetches go through the shared clients: Yahoo / FRED via ``lib.data_hub``,
+Deribit via ``lib.deribit`` (its cache, 10 req/s limiter and pooled session).
+
 * MOVE, DXY (ICE dollar index) and the Nasdaq-100 index: Yahoo Finance chart
   API (^MOVE, DX-Y.NYB, ^NDX). The NDX falls back to data/fred_NASDAQ100.csv.
 * US high-yield OAS: FRED BAMLH0A0HYM2 (public CSV, no key). FRED only
@@ -29,6 +32,8 @@ import numpy as np
 import pandas as pd
 import requests
 
+from lib import data_hub
+from lib import deribit
 from lib.deribit import deribit_get
 
 DATA_DIR = Path(__file__).resolve().parent.parent / "data"
@@ -101,9 +106,13 @@ def snap_to_ny_close(hourly: pd.DataFrame, hour: int = 16) -> pd.Series:
 
 def fetch_dvol_hourly(currency: str, start: str = DVOL_START, get=None,
                       max_pages: int = 120, pause: float = 0.12) -> pd.DataFrame:
-    get = get or deribit_get
     start_ms = int(pd.Timestamp(start, tz="UTC").timestamp() * 1000)
     end_ms = int(time.time() * 1000)
+    if get is None:   # lib.deribit: shared cache, 10 req/s limiter, pooled session, auth
+        df = deribit.dvol_history(currency, "3600", start_ms, end_ms, max_pages=max_pages)
+        if df.empty:
+            raise RuntimeError(f"Deribit returned no {currency} DVOL rows")
+        return df
     rows: list = []
     for _ in range(max_pages):
         r = get(DERIBIT_URL, params={
@@ -128,11 +137,12 @@ def fetch_dvol_hourly(currency: str, start: str = DVOL_START, get=None,
 
 def fetch_dvol_daily(currency: str, start: str = DVOL_START, get=None) -> pd.Series:
     """Deribit 1D candles; close = 00:00 UTC of the next day. Index = UTC date."""
-    get = get or deribit_get
     start_ms = int(pd.Timestamp(start, tz="UTC").timestamp() * 1000)
     end_ms = int(time.time() * 1000)
     rows: list = []
-    for _ in range(10):
+    if get is None:   # lib.deribit: shared cache, limiter, pooled session, auth
+        rows = deribit.dvol_history(currency, "1D", start_ms, end_ms, max_pages=10).values.tolist()
+    for _ in range(10 if get is not None else 0):
         r = get(DERIBIT_URL, params={"currency": currency, "resolution": "1D",
                                      "start_timestamp": start_ms, "end_timestamp": end_ms}, timeout=20)
         r.raise_for_status()
@@ -197,34 +207,21 @@ def build_cboe_frame(get=None, start: str = START) -> pd.DataFrame:
 
 # ---------------------------------------------------------------- Yahoo
 def parse_yahoo_chart(payload: dict, name: str) -> pd.Series:
-    res = (payload.get("chart") or {}).get("result") or []
-    if not res:
-        raise ValueError(f"Yahoo {name}: empty result")
-    res = res[0]
-    ts = res.get("timestamp") or []
-    closes = ((res.get("indicators") or {}).get("quote") or [{}])[0].get("close") or []
-    tz = (res.get("meta") or {}).get("exchangeTimezoneName") or "America/New_York"
-    idx = pd.to_datetime(ts, unit="s", utc=True).tz_convert(tz).tz_localize(None).normalize()
-    s = pd.Series(pd.to_numeric(pd.Series(closes), errors="coerce").values, index=idx, name=name)
-    s = s.dropna()
-    s = s[~s.index.duplicated(keep="last")]
-    s.index.name = "date"
-    return s.sort_index()
+    """Yahoo v8 chart JSON -> daily closes (the one parser in lib.data_hub)."""
+    return data_hub.parse_yahoo_chart(payload, name)
 
 
 def build_yahoo_frame(get=None, start: str = START) -> pd.DataFrame:
-    get = get or requests.get
-    p1 = int(pd.Timestamp(start, tz="UTC").timestamp())
-    p2 = int(time.time()) + 86400
+    """MOVE / DXY / NDX daily closes from ``start``, in parallel (lib.data_hub)."""
     cols, errors = {}, []
-    for name, sym in YAHOO_SERIES.items():
-        try:
-            r = get(YAHOO_URL.format(sym=sym), params={"period1": p1, "period2": p2, "interval": "1d"},
-                    headers={"User-Agent": CBOE_HEADERS["User-Agent"]}, timeout=25)
-            r.raise_for_status()
-            cols[name] = parse_yahoo_chart(r.json(), name)
-        except Exception as ex:
-            errors.append(f"{name}: {ex}")
+    got = data_hub.run_parallel({name: (data_hub.fetch_yahoo_close, (sym, get, "5y", 25, start))
+                                 for name, sym in YAHOO_SERIES.items()}, workers=len(YAHOO_SERIES))
+    for name in YAHOO_SERIES:
+        v = got.get(name)
+        if isinstance(v, Exception) or v is None:
+            errors.append(f"{name}: {v}")
+        else:
+            cols[name] = v.rename(name)
     if not cols:
         raise RuntimeError("Yahoo unavailable (" + "; ".join(errors) + ")")
     df = pd.DataFrame(cols).sort_index()
@@ -236,22 +233,12 @@ def build_yahoo_frame(get=None, start: str = START) -> pd.DataFrame:
 
 # ---------------------------------------------------------------- FRED
 def build_fred_frame(get=None, start: str = START) -> pd.DataFrame:
-    get = get or requests.get
-    cols, errors = {}, []
-    for name, sid in FRED_SERIES.items():
-        try:
-            r = get(FRED_URL, params={"id": sid, "cosd": start}, headers=UA, timeout=30)
-            r.raise_for_status()
-            df = pd.read_csv(io.StringIO(r.text))
-            df.columns = ["date", "value"]
-            s = pd.Series(pd.to_numeric(df["value"], errors="coerce").values,
-                          index=pd.to_datetime(df["date"]), name=name).dropna()
-            s.index.name = "date"
-            cols[name] = s
-        except Exception as ex:
-            errors.append(f"{name}: {ex}")
+    """FRED series from ``start`` (one batched request, lib.data_hub)."""
+    got, errs = data_hub.fetch_fred_many(list(FRED_SERIES.values()), get=get, timeout=30, start=start)
+    cols = {name: got[sid].rename(name) for name, sid in FRED_SERIES.items() if sid in got}
+    errors = [f"{name}: {e}" for name, sid in FRED_SERIES.items() for e in errs if e.startswith(sid)]
     if not cols:
-        raise RuntimeError("FRED unavailable (" + "; ".join(errors) + ")")
+        raise RuntimeError("FRED unavailable (" + "; ".join(errors or errs) + ")")
     df = pd.DataFrame(cols).sort_index()
     df.index.name = "date"
     out = df.reset_index()
@@ -391,7 +378,8 @@ def fetch_yahoo_intraday(sym: str, interval: str, rng: str, get=None, timeout: i
 
 def _deribit_candles(currency: str, resolution: str, start_ms: int, end_ms: int, get=None,
                      max_pages: int = 40, timeout: int = 12) -> pd.DataFrame:
-    get = get or deribit_get
+    if get is None:   # lib.deribit: shared cache, limiter, pooled session, auth
+        return deribit.dvol_history(currency, resolution, start_ms, end_ms, max_pages=max_pages)
     rows: list = []
     for _ in range(max_pages):
         r = get(DERIBIT_URL, params={"currency": currency, "resolution": resolution,

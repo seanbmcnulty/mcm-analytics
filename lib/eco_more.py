@@ -95,12 +95,47 @@ def fetch_yield_curve_result(*, get=None, now=None, timeout: int = 20, allow_csv
     One attempt per source with a hard timeout, so a dead FRED costs about
     ``timeout`` seconds, not ten series x retries.
     """
-    get = get or requests.get
     fetched_at = eco._now(now)
     start = (fetched_at.tz_convert(None) - pd.DateOffset(years=2)).normalize()
     cols = ["date", *YIELD_LABELS]
     errors = []
-    if live:
+    if live and get is None:
+        # Shared clients (lib.data_hub): the FRED DGS* batch and the Treasury
+        # years are the same store entries Daily Shot / Macro Vitals use.
+        from lib import data_hub
+        got, errs = data_hub.fred_many(YIELD_IDS)
+        try:
+            if any(sid not in got for sid in YIELD_IDS):
+                raise ValueError("missing " + ", ".join(sid for sid in YIELD_IDS if sid not in got))
+            df = pd.DataFrame({label: got[sid] for sid, label, _, _ in YIELD_TENORS})
+            df = df[df.index >= start].dropna(how="all").rename_axis("date").reset_index()
+            if df.empty:
+                raise ValueError("no rows")
+            return eco.FetchResult(df, "live", f"{eco.FRED_URL}?id={','.join(YIELD_IDS)}", fetched_at,
+                                   eco._as_of(df, "date"), True, f"FRED DGS* {len(df)} rows.")
+        except Exception as ex:
+            errors.append(f"FRED: {ex}")
+        try:
+            year = fetched_at.year
+            frames, terrs = data_hub.treasury_years((year - 2, year - 1, year), timeout=timeout)
+            if terrs:
+                raise RuntimeError("; ".join(terrs))
+            raw = pd.concat([frames[y] for y in sorted(frames)])
+            df = pd.DataFrame({label: pd.to_numeric(raw[tcol], errors="coerce")
+                               for _, label, _, tcol in YIELD_TENORS if tcol in raw.columns})
+            missing = [lab for lab in YIELD_LABELS if lab not in df.columns]
+            if missing:
+                raise ValueError("Treasury CSV has no " + ", ".join(missing))
+            df = df[~df.index.duplicated(keep="last")].dropna(how="all").sort_index()
+            df = df[df.index >= start].rename_axis("date").reset_index()
+            if df.empty:
+                raise ValueError("no rows")
+            return eco.FetchResult(df, "live", "home.treasury.gov daily par yield curve", fetched_at,
+                                   eco._as_of(df, "date"), True,
+                                   f"FRED unavailable ({errors[0]}); using US Treasury par yields, {len(df)} rows.")
+        except Exception as ex:
+            errors.append(f"Treasury: {ex}")
+    elif live:
         try:
             r = get(eco.FRED_URL, params={"id": ",".join(YIELD_IDS)}, headers=UA, timeout=timeout)
             r.raise_for_status()

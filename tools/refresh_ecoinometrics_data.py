@@ -1,7 +1,7 @@
 """Rebuild the Ecoinometrics CSVs that the page falls back to.
 
 Usage:
-  python tools/refresh_ecoinometrics_data.py [--datasets all|etf_flows|fred|fed_tone|strategy]
+  python tools/refresh_ecoinometrics_data.py [--datasets all|etf_flows|fred|fed_tone|strategy|deribit_btc]
 
 Used by ``.github/workflows/update_ecoinometrics_data.yml``. Exit 0 when at
 least one requested dataset succeeds, 1 when every requested dataset fails.
@@ -17,8 +17,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from lib import ecoinometrics as eco
 from lib import eco_more
-from lib.eco_refresh import (DISPATCH_DATASETS, build_etf_flows, build_fed_tone, build_fred_cache,
-                             build_strategy_funding)
+from lib.eco_refresh import (DISPATCH_DATASETS, build_deribit_btc, build_etf_flows, build_fed_tone,
+                             build_fred_cache, build_strategy_funding)
 
 
 def main(argv=None) -> int:
@@ -30,7 +30,7 @@ def main(argv=None) -> int:
     )
     parser.add_argument("--fed-from", type=int, default=eco.FED_TONE_START_YEAR)
     args = parser.parse_args(argv)
-    selected = ["etf_flows", "fred", "fed_tone", "strategy"] if args.datasets == "all" else [args.datasets]
+    selected = ["etf_flows", "fred", "fed_tone", "strategy", "deribit_btc"] if args.datasets == "all" else [args.datasets]
     failed = 0
     for name in selected:
         if name == "etf_flows":
@@ -46,6 +46,10 @@ def main(argv=None) -> int:
             ok = ok or curve.ok
         elif name == "strategy":
             result = build_strategy_funding(log=print)
+            ok = result.ok
+        elif name == "deribit_btc":
+            # data/deribit_btc_daily.csv: the page draws it first, then tops up live.
+            result = build_deribit_btc(log=print)
             ok = result.ok
         else:
             result = build_fed_tone(args.fed_from, log=print)

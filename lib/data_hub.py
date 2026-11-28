@@ -1,8 +1,36 @@
-"""Shared, cached fetchers for free public data (FRED, Yahoo Finance, Kalshi).
+"""Shared, cached fetchers for free public data (FRED, Yahoo Finance, US Treasury,
+Deribit DVOL, Kalshi), used by Macro Vitals, Daily Shot, Ecoinometrics, 10x
+Research and the VIX vs DVOL page.
 
-Started with the Macro Vitals page (29 Nov 2026) so the next page that needs
-FRED / Yahoo / Kalshi data reads through one client instead of growing another
-page-local one. Other pages are not migrated yet.
+Started with the Macro Vitals page (29 Nov 2026); the other pages moved onto it
+the same day so one series is fetched once per hour for the whole app, not once
+per page.
+
+Process-wide store
+------------------
+``fred_many`` / ``yahoo_many`` / ``treasury_years`` keep each series (FRED id,
+Yahoo symbol + range, Treasury year) in one in-process store with a TTL, so a
+series Daily Shot fetched is reused by Ecoinometrics, 10x or Macro Vitals, and
+the store also works from background threads (no Streamlit context needed).
+An injected ``get`` (tests) bypasses the store.
+
+FRED batching
+-------------
+``fredgraph.csv?id=A,B,C`` answers up to ``FRED_MAX_IDS`` (12) ids per request;
+ids past the 12th are silently dropped. Mixed frequencies come back as a ZIP
+with one CSV per frequency (monthly.csv, daily.csv, ...). ``fetch_fred_many``
+splits ids into chunks of 12, sends the chunks in parallel, reads CSV or ZIP,
+then retries only the ids a successful answer left out. If every chunk failed
+outright (FRED unreachable, as often from Streamlit Cloud) it does not retry id
+by id; the committed CSVs fill in.
+
+CSV first, live top-up
+----------------------
+``topup(name, fn)`` runs ``fn`` (the page's live fetch) once in a background
+thread and keeps the result for the TTL. Pages draw their committed CSVs of
+real earlier values straight away, then ``autorefresh_when_ready(name)`` reruns
+the page once the live data is in. ``wait=True`` (the Telegram chart run) runs
+it in the foreground instead.
 
 * ``fred_series(id)`` / ``fred_series_many(ids)``: keyless
   ``fredgraph.csv``. ``fred_series_many`` makes ONE comma-separated request
@@ -24,24 +52,77 @@ from __future__ import annotations
 
 import concurrent.futures as cf
 import io
+import threading
+import time
+import zipfile
 from pathlib import Path
 
 import pandas as pd
 import requests
-import streamlit as st
+
+try:   # the GitHub Actions refresh jobs install only requests / pandas
+    import streamlit as st
+except ImportError:  # pragma: no cover - exercised in the lean CI env
+    class _NoStreamlit:
+        """Stand-in so the plain fetchers import without Streamlit."""
+
+        @staticmethod
+        def cache_data(*_a, **_k):
+            def wrap(fn):
+                fn.clear = lambda *a, **k: None
+                return fn
+            return wrap
+
+        def __getattr__(self, name):
+            raise RuntimeError(f"streamlit is not installed (st.{name})")
+
+    st = _NoStreamlit()
+
+from lib.constants import TTL_DAILY_EXTERNAL, TTL_SLOW
 
 DATA_DIR = Path(__file__).resolve().parent.parent / "data"
-TTL = 3600
+TTL = TTL_DAILY_EXTERNAL          # FRED, Yahoo daily closes, Treasury, Kalshi
+DVOL_TTL = TTL_SLOW               # Deribit DVOL (today's bar moves)
 FRED_URL = "https://fred.stlouisfed.org/graph/fredgraph.csv"
 FRED_UA = {"User-Agent": "Mozilla/5.0 (compatible; mcm-analytics)"}
 FRED_TIMEOUT = 12
-PROBE_TIMEOUT = 6
+PROBE_TIMEOUT = 6                 # one short single-id probe when every batch timed out
+FRED_MAX_IDS = 12                 # fredgraph.csv drops ids past the 12th
 YAHOO_URL = "https://query1.finance.yahoo.com/v8/finance/chart/{sym}"
 YAHOO_UA = {"User-Agent": ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
                            "(KHTML, like Gecko) Chrome/124.0 Safari/537.36")}
+TREASURY_URL = ("https://home.treasury.gov/resource-center/data-chart-center/interest-rates/"
+                "daily-treasury-rates.csv/{year}/all?type=daily_treasury_yield_curve"
+                "&field_tdr_date_value={year}&page&_format=csv")
 KALSHI_URL = "https://api.elections.kalshi.com/trade-api/v2/events"
 KALSHI_SERIES = "KXFED"
 MAX_WORKERS = 6
+YAHOO_WORKERS = 8
+
+
+# ------------------------------------------------- process-wide series store
+# Module globals survive importlib.reload (pages reload lib modules after a
+# deploy), so setdefault keeps the store and running jobs across reloads.
+_STORE: dict = globals().setdefault("_STORE", {})
+_STORE_LOCK: threading.Lock = globals().setdefault("_STORE_LOCK", threading.Lock())
+
+
+def _store_get(key, ttl: float):
+    with _STORE_LOCK:
+        hit = _STORE.get(key)
+    if hit and time.time() - hit[0] < ttl:
+        return hit[1]
+    return None
+
+
+def _store_put(key, value) -> None:
+    with _STORE_LOCK:
+        _STORE[key] = (time.time(), value)
+
+
+def store_clear() -> None:
+    with _STORE_LOCK:
+        _STORE.clear()
 
 
 # ----------------------------------------------------------------- parsing
@@ -59,6 +140,24 @@ def parse_fred_csv(text: str) -> pd.DataFrame:
     out = df.apply(pd.to_numeric, errors="coerce")
     out.index.name = "date"
     return out
+
+
+def parse_fred_response(content: bytes) -> pd.DataFrame:
+    """fredgraph answer -> one wide DataFrame. Plain CSV, or a ZIP of one CSV per
+    frequency (FRED's answer when a request mixes monthly / daily / ... ids)."""
+    if content[:2] == b"PK":
+        frames = []
+        with zipfile.ZipFile(io.BytesIO(content)) as z:
+            for name in z.namelist():
+                if name.lower().endswith(".csv"):
+                    frames.append(parse_fred_csv(z.read(name).decode("utf-8", errors="replace")))
+        if not frames:
+            raise ValueError("FRED: ZIP without CSV")
+        out = pd.concat(frames, axis=1).sort_index()
+        out = out.loc[:, ~out.columns.duplicated()]
+        out.index.name = "date"
+        return out
+    return parse_fred_csv(content.decode("utf-8", errors="replace"))
 
 
 def parse_yahoo_chart(payload: dict, name: str) -> pd.Series:
@@ -113,63 +212,223 @@ def read_csv(name: str, data_dir: Path | None = None) -> pd.DataFrame:
 
 
 # ----------------------------------------------------------- plain fetchers
-def fetch_fred_one(sid: str, get=None, timeout: float = FRED_TIMEOUT) -> pd.Series:
+def _fred_params(ids: str, start: str | None) -> dict:
+    p = {"id": ids}
+    if start:
+        p["cosd"] = str(start)
+    return p
+
+
+def _content(r) -> bytes:
+    c = getattr(r, "content", None)
+    if isinstance(c, (bytes, bytearray)):
+        return bytes(c)
+    return str(getattr(r, "text", "")).encode()
+
+
+def fetch_fred_one(sid: str, get=None, timeout: float = FRED_TIMEOUT, start: str | None = None) -> pd.Series:
     get = get or requests.get
-    r = get(FRED_URL, params={"id": sid}, headers=FRED_UA, timeout=timeout)
+    r = get(FRED_URL, params=_fred_params(sid, start), headers=FRED_UA, timeout=timeout)
     r.raise_for_status()
-    df = parse_fred_csv(r.text)
+    df = parse_fred_response(_content(r))
     if sid not in df.columns or df[sid].dropna().empty:
         raise ValueError(f"FRED {sid}: no rows")
     return df[sid].dropna()
 
 
-def fetch_fred_many(ids, get=None, timeout: float = FRED_TIMEOUT, workers: int = MAX_WORKERS):
-    """({id: Series}, [errors]). One combined request first; per-id retries only for what it missed.
+def _chunks(ids: list, n: int = FRED_MAX_IDS) -> list[list]:
+    """Fewest chunks of at most ``n``, balanced (13 ids -> 7 + 6, not 12 + 1)."""
+    if not ids:
+        return []
+    k = -(-len(ids) // n)
+    size = -(-len(ids) // k)
+    return [ids[i:i + size] for i in range(0, len(ids), size)]
 
-    A combined request merges every series onto one date index, so each column is
-    ``dropna``-ed back to that series' own observations.
+
+def fetch_fred_many(ids, get=None, timeout: float = FRED_TIMEOUT, workers: int = MAX_WORKERS,
+                    start: str | None = None):
+    """({id: Series}, [errors]) with as few requests as FRED allows.
+
+    Ids go in chunks of ``FRED_MAX_IDS``, chunks in parallel. A combined request
+    merges series onto one date index, so each column is ``dropna``-ed back to
+    that series' own observations. Ids a successful answer left out are retried
+    one by one; if every chunk failed outright, nothing is retried (FRED is down).
     """
     get = get or requests.get
     ids = list(dict.fromkeys(ids))
     got: dict[str, pd.Series] = {}
-    unreachable = False
-    try:
-        r = get(FRED_URL, params={"id": ",".join(ids)}, headers=FRED_UA, timeout=timeout)
+    if not ids:
+        return got, []
+    chunks = _chunks(ids)
+    answered = 0      # chunks FRED answered (even with an HTTP error or a bad body)
+
+    def one_chunk(chunk):
+        r = get(FRED_URL, params=_fred_params(",".join(chunk), start), headers=FRED_UA, timeout=timeout)
         r.raise_for_status()
-        df = parse_fred_csv(r.text)
-        for sid in ids:
-            if sid in df.columns and df[sid].notna().any():
-                got[sid] = df[sid].dropna()
-    except Exception as e:
-        unreachable = isinstance(e, (requests.ConnectionError, requests.Timeout, TimeoutError, ConnectionError))
+        return parse_fred_response(_content(r))
+
+    with cf.ThreadPoolExecutor(max_workers=max(1, min(workers, len(chunks)))) as ex:
+        futs = {ex.submit(one_chunk, c): c for c in chunks}
+        for f in cf.as_completed(futs):
+            try:
+                df = f.result()
+            except (requests.HTTPError, ValueError, KeyError):
+                answered += 1     # FRED is up; the batch itself was refused / unreadable
+                continue
+            except Exception:
+                continue          # timeout / connection error: FRED unreachable
+            answered += 1
+            for sid in futs[f]:
+                if sid in df.columns and df[sid].notna().any():
+                    got[sid] = df[sid].dropna().rename(sid)
     todo = [i for i in ids if i not in got]
     errors: list[str] = []
-    if todo and unreachable:
-        # FRED often times out from Streamlit Cloud. One short probe decides whether per-id
-        # retries are worth their timeouts; if it fails too, give up at once (the caller
-        # falls back to the committed CSV) instead of waiting out a timeout per batch.
+    if todo and not answered:
+        # Every batch timed out / could not connect (FRED often does from Streamlit
+        # Cloud). One short probe decides whether per-id retries are worth their
+        # timeouts; if it fails too, give up at once so the caller uses the CSV.
         try:
-            got[todo[0]] = fetch_fred_one(todo[0], get, min(timeout, PROBE_TIMEOUT))
+            got[todo[0]] = fetch_fred_one(todo[0], get, min(timeout, PROBE_TIMEOUT), start)
             todo = todo[1:]
         except Exception as e:
-            return got, sorted(f"{i}: {type(e).__name__}" for i in todo)
+            return {i: got[i] for i in ids if i in got}, sorted(f"{i}: {type(e).__name__}" for i in todo)
     if todo:
         with cf.ThreadPoolExecutor(max_workers=max(1, min(workers, len(todo)))) as ex:
-            futs = {ex.submit(fetch_fred_one, i, get, timeout): i for i in todo}
+            futs = {ex.submit(fetch_fred_one, i, get, timeout, start): i for i in todo}
             for f in cf.as_completed(futs):
                 try:
                     got[futs[f]] = f.result()
                 except Exception as e:
                     errors.append(f"{futs[f]}: {type(e).__name__}")
+    return {i: got[i] for i in ids if i in got}, sorted(errors)   # in the order asked
+
+
+def fred_many(ids, get=None, timeout: float = FRED_TIMEOUT, ttl: float = TTL):
+    """``fetch_fred_many`` through the process-wide store: ids fetched by any page in
+    the last ``ttl`` seconds are not requested again. -> ({id: Series}, [errors])."""
+    ids = list(dict.fromkeys(ids))
+    if get is not None:
+        return fetch_fred_many(ids, get=get, timeout=timeout)
+    got = {}
+    for sid in ids:
+        hit = _store_get(("fred", sid), ttl)
+        if hit is not None:
+            got[sid] = hit
+    todo = [i for i in ids if i not in got]
+    errors: list[str] = []
+    if todo:
+        live, errors = fetch_fred_many(todo, timeout=timeout)
+        for sid, ser in live.items():
+            _store_put(("fred", sid), ser)
+        got.update(live)
+    return got, errors
+
+
+def fetch_yahoo_close(symbol: str, get=None, range_: str = "5y", timeout: float = 8,
+                      start: str | None = None) -> pd.Series:
+    """Daily closes. ``range_`` ("5y", "10y", ...) unless ``start`` (YYYY-MM-DD) is given."""
+    get = get or requests.get
+    if start:
+        params = {"period1": int(pd.Timestamp(start, tz="UTC").timestamp()),
+                  "period2": int(time.time()) + 86400, "interval": "1d"}
+    else:
+        params = {"range": range_, "interval": "1d"}
+    r = get(YAHOO_URL.format(sym=symbol), params=params, headers=YAHOO_UA, timeout=timeout)
+    r.raise_for_status()
+    return parse_yahoo_chart(r.json(), symbol)
+
+
+def yahoo_many(symbols, range_: str = "5y", get=None, timeout: float = 8, workers: int = YAHOO_WORKERS,
+               ttl: float = TTL):
+    """({symbol: Series}, [errors]) for many symbols, in parallel, through the store.
+
+    Every page asks for the same ``range_`` ("5y") so a symbol is fetched once for
+    the whole app (BTC-USD and GC=F are on Daily Shot and 10x)."""
+    syms = list(dict.fromkeys(symbols))
+    got, errors = {}, []
+    use_store = get is None
+    if use_store:
+        for sym in syms:
+            hit = _store_get(("yahoo", sym, range_), ttl)
+            if hit is not None:
+                got[sym] = hit
+    todo = [x for x in syms if x not in got]
+    if todo:
+        with cf.ThreadPoolExecutor(max_workers=max(1, min(workers, len(todo)))) as ex:
+            futs = {ex.submit(fetch_yahoo_close, x, get, range_, timeout): x for x in todo}
+            for f in cf.as_completed(futs):
+                x = futs[f]
+                try:
+                    got[x] = f.result()
+                    if use_store:
+                        _store_put(("yahoo", x, range_), got[x])
+                except Exception as e:
+                    errors.append(f"{x}: {type(e).__name__}")
     return got, sorted(errors)
 
 
-def fetch_yahoo_close(symbol: str, get=None, range_: str = "5y", timeout: float = 8) -> pd.Series:
+def parse_treasury_raw(text: str) -> pd.DataFrame:
+    """home.treasury.gov daily par yield curve CSV -> DataFrame indexed by date,
+    one float column per Treasury tenor label ("1 Mo", "3 Mo", ... "30 Yr")."""
+    df = pd.read_csv(io.StringIO(text))
+    df.columns = [str(c).strip() for c in df.columns]
+    if "Date" not in df.columns:
+        raise ValueError("Treasury CSV has no Date column")
+    idx = pd.to_datetime(df["Date"], format="%m/%d/%Y", errors="coerce")
+    out = df.drop(columns=["Date"]).apply(pd.to_numeric, errors="coerce")
+    out.index = idx
+    out = out[out.index.notna()].sort_index()
+    out.index.name = "date"
+    return out
+
+
+def fetch_treasury_year(year: int, get=None, timeout: float = 8) -> pd.DataFrame:
     get = get or requests.get
-    r = get(YAHOO_URL.format(sym=symbol), params={"range": range_, "interval": "1d"}, headers=YAHOO_UA,
-            timeout=timeout)
+    r = get(TREASURY_URL.format(year=int(year)), headers=YAHOO_UA, timeout=timeout)
     r.raise_for_status()
-    return parse_yahoo_chart(r.json(), symbol)
+    return parse_treasury_raw(r.text)
+
+
+def treasury_years(years, get=None, timeout: float = 8, workers: int = MAX_WORKERS, ttl: float = TTL):
+    """({year: raw DataFrame}, [errors]) through the store (Daily Shot and the
+    Ecoinometrics yield-curve fallback share the same yearly files)."""
+    years = [int(y) for y in dict.fromkeys(years)]
+    got, errors = {}, []
+    use_store = get is None
+    if use_store:
+        for y in years:
+            hit = _store_get(("treasury", y), ttl)
+            if hit is not None:
+                got[y] = hit
+    todo = [y for y in years if y not in got]
+    if todo:
+        with cf.ThreadPoolExecutor(max_workers=max(1, min(workers, len(todo)))) as ex:
+            futs = {ex.submit(fetch_treasury_year, y, get, timeout): y for y in todo}
+            for f in cf.as_completed(futs):
+                y = futs[f]
+                try:
+                    got[y] = f.result()
+                    if use_store:
+                        _store_put(("treasury", y), got[y])
+                except Exception as e:
+                    errors.append(f"{y}: {type(e).__name__}")
+    return got, sorted(errors)
+
+
+def dvol_daily(currency: str, days: int = 800) -> pd.Series:
+    """Deribit DVOL daily closes (index = UTC date of the candle open), through
+    ``lib.deribit`` (shared cache, rate limiter, pooled session, read-only auth).
+    Raises when Deribit returns nothing."""
+    from lib import deribit
+    end = int(time.time() * 1000)
+    df = deribit.dvol_history(currency, "1D", end - int(days) * 86_400_000, end, ttl=DVOL_TTL)
+    if df is None or df.empty:
+        raise RuntimeError(f"Deribit DVOL {currency}: no rows")
+    idx = pd.to_datetime(df["ts"], unit="ms").dt.normalize()
+    s = pd.Series(df["close"].astype(float).values, index=idx.values, name=currency)
+    s = s[~s.index.duplicated(keep="last")].sort_index()
+    s.index.name = "date"
+    return s
 
 
 def fetch_kalshi_fed_events(get=None, timeout: float = 15, limit: int = 20) -> list[dict]:
@@ -188,30 +447,43 @@ def fetch_kalshi_fed_events(get=None, timeout: float = 15, limit: int = 20) -> l
 @st.cache_data(ttl=TTL, show_spinner=False)
 def fred_series(sid: str) -> pd.Series:
     """One FRED series (live only; raises on failure)."""
-    return fetch_fred_one(sid)
+    got, errors = fred_many([sid])
+    if sid not in got:
+        raise RuntimeError(f"FRED {sid}: {'; '.join(errors) or 'no rows'}")
+    return got[sid]
 
 
 @st.cache_data(ttl=TTL, show_spinner=False)
-def fred_series_many(ids: tuple, fallback_csv: str | None = None):
-    """(DataFrame, {id: source}, [errors]) for ``ids`` (a tuple, so it hashes).
-
-    ``fallback_csv`` names a wide CSV under ``data/`` (date + one column per id) of
-    real earlier FRED values for whatever live does not return.
-    """
+def fred_frame(ids, fallback_csv: str | None = None, live: bool = True):
+    """(DataFrame, {id: source}, [errors]) for ``ids``: live FRED (batched, shared
+    store) when ``live``, with ``fallback_csv`` (a wide CSV under ``data/`` of real
+    earlier FRED values) filling whatever live does not return. No Streamlit calls."""
     ids = tuple(ids)
-    live, errors = fetch_fred_many(ids)
+    live_cols, errors = fred_many(ids) if live else ({}, [])
     csv = read_csv(fallback_csv) if fallback_csv else pd.DataFrame().rename_axis("date")
-    df, source = merge_live_csv(live, csv, ids)
-    if not live and errors:
+    df, source = merge_live_csv(live_cols, csv, ids)
+    if not live_cols and errors:
         errors = ["FRED unreachable (charts use the committed CSV)"]
     elif errors:
         errors = [f"FRED: {len(errors)} of {len(ids)} series failed live"]
     return df, source, errors
 
 
+def fred_series_many(ids: tuple, fallback_csv: str | None = None):
+    """(DataFrame, {id: source}, [errors]) for ``ids`` (a tuple, so it hashes).
+
+    ``fallback_csv`` names a wide CSV under ``data/`` (date + one column per id) of
+    real earlier FRED values for whatever live does not return.
+    """
+    return fred_frame(ids, fallback_csv)
+
+
 @st.cache_data(ttl=TTL, show_spinner=False)
 def yahoo_close(symbol: str) -> pd.Series:
-    return fetch_yahoo_close(symbol)
+    got, errors = yahoo_many([symbol])
+    if symbol not in got:
+        raise RuntimeError(f"Yahoo {symbol}: {'; '.join(errors) or 'no rows'}")
+    return got[symbol]
 
 
 @st.cache_data(ttl=TTL, show_spinner=False)
@@ -220,8 +492,15 @@ def kalshi_fed_events() -> list[dict]:
 
 
 def clear_cache() -> None:
+    """Drop every hub cache: the Streamlit wrappers, the series store and finished
+    top-up jobs (a running job's result is discarded when it lands)."""
     for fn in (fred_series, fred_series_many, yahoo_close, kalshi_fed_events):
-        fn.clear()
+        try:
+            fn.clear()
+        except Exception:
+            pass
+    store_clear()
+    clear_jobs()
 
 
 def run_parallel(calls: dict, workers: int = MAX_WORKERS) -> dict:
@@ -250,3 +529,107 @@ def run_parallel(calls: dict, workers: int = MAX_WORKERS) -> dict:
             except Exception as e:
                 out[futs[f]] = e
     return out
+
+
+# ------------------------------------------------ background live top-up jobs
+FAIL_RETRY_S = 300.0      # after a failed job, wait before trying live again
+_JOBS: dict = globals().setdefault("_JOBS", {})
+_JOBS_LOCK: threading.Lock = globals().setdefault("_JOBS_LOCK", threading.Lock())
+_JOB_GEN: list = globals().setdefault("_JOB_GEN", [0])
+
+
+def clear_jobs(names=None) -> None:
+    with _JOBS_LOCK:
+        if names is None:
+            _JOBS.clear()
+            _JOB_GEN[0] += 1
+        else:
+            for n in names:
+                _JOBS.pop(n, None)
+
+
+def job_info(name: str) -> dict:
+    with _JOBS_LOCK:
+        return dict(_JOBS.get(name) or {})
+
+
+def job_running(name: str) -> bool:
+    return bool(job_info(name).get("running"))
+
+
+def _run_job(name: str, fn, gen: int) -> None:
+    t0 = time.time()
+    try:
+        value, error = fn(), None
+    except Exception as e:   # noqa: BLE001 - recorded and shown, never raised into a page
+        value, error = None, f"{type(e).__name__}: {e}"
+    with _JOBS_LOCK:
+        if _JOB_GEN[0] != gen:
+            return            # caches were cleared while this ran; drop it
+        job = _JOBS.setdefault(name, {})
+        job.update(running=False, finished=time.time(), seconds=time.time() - t0, error=error)
+        if error is None:
+            job["value"], job["ok_at"] = value, time.time()
+
+
+def topup(name: str, fn, ttl: float = TTL, wait: bool = False):
+    """CSV-first live top-up. -> (value or None, state).
+
+    state: "fresh" (live value younger than ``ttl``), "running" / "started"
+    (a background fetch is in flight; ``value`` is the previous live value or
+    None), "failed" (last attempt failed less than ``FAIL_RETRY_S`` ago).
+    ``fn`` must not call Streamlit (it runs in a plain thread). ``wait=True``
+    runs it in the foreground and returns its result ("fresh" or "failed").
+    """
+    now = time.time()
+    with _JOBS_LOCK:
+        job = _JOBS.get(name) or {}
+        value = job.get("value")
+        if value is not None and now - job.get("ok_at", 0) < ttl:
+            return value, "fresh"
+        if job.get("running") and not wait:
+            return value, "running"
+        if (not wait and job.get("error") and job.get("finished")
+                and now - job["finished"] < FAIL_RETRY_S):
+            return value, "failed"
+        gen = _JOB_GEN[0]
+        if not job.get("running"):
+            _JOBS[name] = {**job, "running": True, "started": now}
+            start_thread = True
+        else:
+            start_thread = False
+    if wait:
+        if start_thread:
+            _run_job(name, fn, gen)
+        else:
+            while job_running(name):
+                time.sleep(0.2)
+        job = job_info(name)
+        return job.get("value"), ("fresh" if job.get("error") is None and job.get("value") is not None else "failed")
+    if start_thread:
+        threading.Thread(target=_run_job, args=(name, fn, gen), daemon=True, name=f"topup-{name}").start()
+    return value, "started"
+
+
+def autorefresh_when_ready(name: str, every: float = 2.0,
+                           label: str = "Fetching live data in the background; the page updates by itself "
+                                        "when it is in.") -> None:
+    """Small fragment that reruns the whole page once job ``name`` finishes."""
+    @st.fragment(run_every=every)
+    def _watch():
+        if job_running(name):
+            st.caption(f"⏳ {label}")
+        else:
+            st.rerun()
+
+    _watch()
+
+
+def as_of_text(df_or_series) -> str | None:
+    """Latest date with data in a frame / series, as '28 Nov 2026', for captions."""
+    try:
+        idx = df_or_series.dropna(how="all").index if isinstance(df_or_series, pd.DataFrame) \
+            else df_or_series.dropna().index
+        return f"{pd.Timestamp(idx.max()):%d %b %Y}" if len(idx) else None
+    except Exception:
+        return None

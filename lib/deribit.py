@@ -43,10 +43,17 @@ _cache_lock = threading.Lock()
 _inflight: dict[str, threading.Event] = {}
 _inflight_lock = threading.Lock()
 
-# One keep-alive HTTPS session per thread. A bare requests.get() opens a new
-# TCP + TLS connection (and rebuilds the SSL context) on every call, which
-# measured ~340 ms/call to Deribit vs ~175 ms on a reused connection.
-_tls = threading.local()
+# One process-wide keep-alive HTTPS session (per header set), shared by every
+# thread. A bare requests.get() opens a new TCP + TLS connection (and rebuilds
+# the SSL context) on every call, which measured ~340 ms/call to Deribit vs
+# ~175 ms on a reused connection. The connection pool is capped at
+# POOL_MAXSIZE and blocks when full, so however many worker threads a page
+# runs (TBRV uses 16) this process never holds more than POOL_MAXSIZE sockets
+# to Deribit -- well under Deribit's 32-connections-per-IP limit. Request
+# starts are still paced by ``_rate_limit`` (10 req/s).
+POOL_MAXSIZE = 8
+_sessions: dict[int, requests.Session] = {}
+_sessions_lock = threading.Lock()
 
 
 # A descriptive User-Agent instead of requests' default "python-requests/x.y"
@@ -66,12 +73,25 @@ _header_sets = [HEADERS, BROWSER_HEADERS]
 _header_idx = 0  # which set new sessions use; bumped by probe() on a 403
 
 
+def _new_session(idx: int) -> requests.Session:
+    from requests.adapters import HTTPAdapter
+    s = requests.Session()
+    s.headers.update(_header_sets[idx])
+    adapter = HTTPAdapter(pool_connections=2, pool_maxsize=POOL_MAXSIZE, pool_block=True)
+    s.mount("https://", adapter)
+    s.mount("http://", adapter)
+    return s
+
+
 def _session() -> requests.Session:
-    s = getattr(_tls, "session", None)
-    if s is None or getattr(_tls, "header_idx", None) != _header_idx:
-        s = requests.Session()
-        s.headers.update(_header_sets[_header_idx])
-        _tls.session, _tls.header_idx = s, _header_idx
+    """The shared pooled session for the current header set (created once)."""
+    idx = _header_idx
+    s = _sessions.get(idx)
+    if s is None:
+        with _sessions_lock:
+            s = _sessions.get(idx)
+            if s is None:
+                s = _sessions[idx] = _new_session(idx)
     return s
 
 # (connect, read) seconds. A short connect timeout so a blocked / black-holed
@@ -677,6 +697,47 @@ def get_dvol(currency: str, resolution: str | int = "1D",
     df = pd.DataFrame(rows, columns=["timestamp", "open", "high", "low", "close"])
     df["timestamp"] = pd.to_datetime(df["timestamp"], unit="ms")
     return df
+
+
+def get_dvol_page(currency: str, resolution: str | int, start_ms: int, end_ms: int,
+                  ttl: float = TTL_SLOW) -> dict:
+    """One raw ``get_volatility_index_data`` result (``data`` rows + ``continuation``).
+
+    Goes through ``_request`` so it shares the process cache, the 10 req/s
+    limiter, the pooled session and the read-only auth token. Raises
+    ``RuntimeError`` when Deribit gives nothing usable (callers paginate).
+    """
+    result = _request("get_volatility_index_data", {
+        "currency": currency,
+        "resolution": str(resolution),
+        "start_timestamp": int(start_ms),
+        "end_timestamp": int(end_ms),
+    }, ttl=ttl)
+    if not isinstance(result, dict) or "data" not in result:
+        err = (result or {}).get("error") if isinstance(result, dict) else None
+        raise RuntimeError(f"Deribit DVOL {currency} {resolution}: {err or last_status().get('reason') or 'no result'}")
+    return result
+
+
+def dvol_history(currency: str, resolution: str | int, start_ms: int, end_ms: int,
+                 max_pages: int = 120, ttl: float = TTL_SLOW) -> pd.DataFrame:
+    """Every DVOL candle in [start_ms, end_ms], following Deribit's ``continuation``
+    (newest page first). -> DataFrame[ts, open, high, low, close], de-duplicated."""
+    rows: list = []
+    end = int(end_ms)
+    seen: set = set()
+    for _ in range(max_pages):
+        res = get_dvol_page(currency, resolution, start_ms, end, ttl=ttl)
+        data = res.get("data") or []
+        rows.extend(data)
+        cont = res.get("continuation")
+        if not data or not cont or cont <= start_ms or cont >= end or cont in seen:
+            break
+        seen.add(cont)
+        end = int(cont)
+    df = pd.DataFrame(rows, columns=["ts", "open", "high", "low", "close"]).drop_duplicates("ts")
+    df = df[(df["ts"] >= int(start_ms)) & (df["ts"] <= int(end_ms))] if len(df) else df
+    return df.sort_values("ts").reset_index(drop=True)
 
 
 def get_last_trades_by_currency_and_time(

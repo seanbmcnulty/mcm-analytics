@@ -8,7 +8,6 @@ on a rolling window ending at the latest data point (Yahoo Finance, FRED, US
 Treasury, Deribit), with committed CSVs of real values as fallbacks.
 Chart list, loaders and maths: lib/dailyshot.py; figures: lib/dailyshot_charts.py.
 """
-import concurrent.futures as cf
 import importlib
 import sys
 import time
@@ -21,6 +20,7 @@ import streamlit as st
 
 from lib import fx_style
 from lib import dailyshot
+from lib import data_hub
 from lib import dailyshot_charts
 
 # Streamlit Cloud keeps lib modules in sys.modules across commits; reload so
@@ -31,17 +31,25 @@ importlib.reload(dailyshot_charts)
 st.set_page_config(page_title="Daily Shot", page_icon="📈", layout="wide", initial_sidebar_state="expanded")
 
 
-# Plain tuples in the cache, not dailyshot.Dataset: the module is reloaded every run
-# and pickling an instance of a just-replaced class fails.
-@st.cache_data(ttl=3600, show_spinner="Fetching market and macro data…")
-def _load_all():
+KEYS = ("prices", "fred", "yields", "dvol")
+
+
+# Plain tuples, not dailyshot.Dataset: the module is reloaded every run and
+# pickling an instance of a just-replaced class fails.
+def _tuples(datasets: dict) -> dict:
+    return {k: (v.df, dict(v.source), list(v.errors)) for k, v in datasets.items()}
+
+
+@st.cache_data(ttl=600, show_spinner=False)
+def _load_csv():
+    """The committed CSVs of real earlier values: drawn at once, no network."""
+    return _tuples(dailyshot.load_all(live=False))
+
+
+def _load_live():
+    """Live top-up (background thread, no Streamlit calls)."""
     t0 = time.time()
-    loaders = {"prices": dailyshot.load_prices, "fred": dailyshot.load_fred,
-               "yields": dailyshot.load_yields, "dvol": dailyshot.load_dvol}
-    with cf.ThreadPoolExecutor(max_workers=4) as ex:
-        futs = {k: ex.submit(fn) for k, fn in loaders.items()}
-        out = {k: (f.result().df, dict(f.result().source), list(f.result().errors)) for k, f in futs.items()}
-    return out, fx_style.local_now(), time.time() - t0
+    return _tuples(dailyshot.load_all(live=True)), fx_style.local_now(), time.time() - t0
 
 
 st.title("📈 Daily Shot charts")
@@ -52,15 +60,28 @@ st.caption("A standing chart book in the style of The Daily Shot, section by sec
 with st.sidebar:
     st.header("Daily Shot")
     if st.button("🔄 Refresh data", width="stretch", help="Re-fetch every source for this page and redraw."):
-        _load_all.clear()
+        data_hub.clear_jobs(["dailyshot"])
+        data_hub.store_clear()
+        _load_csv.clear()
         st.rerun()
 
-data, loaded_at, secs = _load_all()
-ctx = dailyshot_charts.Ctx(*(dailyshot.Dataset(*data[k]) for k in ("prices", "fred", "yields", "dvol")))
+live, state = data_hub.topup("dailyshot", _load_live, ttl=data_hub.TTL)
+if live is not None:
+    data, loaded_at, secs = live
+    st.caption(f"Live data as of **{loaded_at:%d %b %Y %H:%M} SGT** (fetch {secs:.1f}s).")
+else:
+    data = _load_csv()
+    as_of = data_hub.as_of_text(data["prices"][0])
+    st.caption(f"Showing the committed data (to **{as_of or 'n/a'}**) while live data loads.")
+if state in ("started", "running"):
+    data_hub.autorefresh_when_ready("dailyshot")
+elif state == "failed" and live is None:
+    st.info("Live sources did not answer; every chart uses the committed CSV of earlier real values. "
+            "Press Refresh to try again.")
+
+ctx = dailyshot_charts.Ctx(*(dailyshot.Dataset(*data[k]) for k in KEYS))
 groups = dailyshot.sections()
-st.sidebar.caption(f"Data last updated {loaded_at:%d %b %Y %H:%M} SGT (fetch {secs:.1f}s). "
-                   f"{len(dailyshot.CHARTS)} charts in {len(groups)} sections.")
-st.caption(f"Data last updated **{loaded_at:%d %b %Y %H:%M} SGT**.")
+st.sidebar.caption(f"{len(dailyshot.CHARTS)} charts in {len(groups)} sections.")
 notes = [e for k in ("prices", "fred", "yields", "dvol") for e in data[k][2]]
 if notes:
     st.info("Some live sources did not answer, so those charts use the committed CSV of earlier real values "
