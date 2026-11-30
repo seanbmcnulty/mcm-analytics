@@ -94,3 +94,62 @@ def test_deribit_expiry_grid():
     assert len(L.deribit_expiry_grid(mD, mI, kind=L.EXPIRY_FILTERS[1])) == 5
     assert len(L.deribit_expiry_grid(mD, mI, kind=L.EXPIRY_FILTERS[2])) == 4
     assert len(L.deribit_expiry_grid(mD, mI, max_dte=30)) == 2
+
+
+def test_vol_comparison_table_formats_two_decimals():
+    """The expiry comparison table must show 2 dp vols / 1 dp DTE in one format().
+
+    A second chained ``Styler.format`` (pandas 3) wipes earlier formatters and
+    leaves raw floats like 51.871811 — the bug on the live IBIT page.
+    """
+    import pandas as pd
+
+    df, _ = L.parse_cboe(_payload(), NOW)
+    mI = L.expiry_metrics(df)
+    exps = pd.to_datetime(["2026-11-27", "2026-12-25"], utc=True)
+    mD = pd.DataFrame(dict(
+        expiry=exps,
+        dte=[(e - pd.Timestamp(NOW)).total_seconds() / 86400 for e in exps],
+        atm=[0.51871811, 0.49], rr25=[-0.02123456, -0.03],
+        fly25=[0.01123456, 0.01], rr10=[-0.03, -0.04],
+        fly10=[0.02, 0.02], rr25_n=[-0.04, -0.06],
+    ))
+    g = L.deribit_expiry_grid(mD, mI)
+    tt = L.expiry_vol_comparison_table(g)
+    assert list(tt.columns) == [
+        "Expiry", "Type", "DTE",
+        "Deribit ATM", "IBIT ATM", "Δ ATM",
+        "Deribit RR25", "IBIT RR25", "Δ RR25",
+        "Deribit Fly25", "IBIT Fly25", "Δ Fly25",
+    ]
+    fmt = L.vol_table_formatters(tt.columns)
+    assert fmt["DTE"] == "{:.1f}"
+    assert fmt["Deribit ATM"] == "{:.2f}" and fmt["IBIT ATM"] == "{:.2f}"
+    assert fmt["Δ ATM"] == "{:+.2f}" and fmt["Δ RR25"] == "{:+.2f}"
+    assert L.styler_to_printf("{:.1f}") == "%.1f"
+    assert L.styler_to_printf("{:+.2f}") == "%+.2f"
+    assert L.styler_to_printf("${:,.0f}") == "$%,.0f"
+    assert L.styler_to_printf("{:.1f}%") == "%.1f%%"
+
+    styled = L.style_vol_comparison(tt)
+    html = styled.to_html()
+    assert "51.87" in html
+    assert "51.871811" not in html
+    assert "background" in html.lower()
+
+    # Chained format() is the pandas 3 trap this helper exists to avoid.
+    chained = (tt.style
+               .format({c: "{:.2f}" for c in tt.columns[3:]}, na_rep="–")
+               .format({"DTE": "{:.1f}"}))
+    assert "51.871811" in chained.to_html()
+
+
+def test_chain_display_formats_by_price_magnitude():
+    import pandas as pd
+    ibit = pd.DataFrame({"strike": [51.5], "fwd": [51.4], "spot": [51.2],
+                         "dte": [5.13], "oi": [12345], "iv": [0.5187]})
+    btc = pd.DataFrame({"strike": [95000.0], "fwd": [94800.0], "spot": [94750.0],
+                        "dte": [5.13], "oi": [12], "iv": [0.5187]})
+    fi, fb = L.chain_display_formats(ibit), L.chain_display_formats(btc)
+    assert fi["strike"] == "{:.2f}" and fb["strike"] == "{:,.0f}"
+    assert fi["dte"] == "{:.1f}" and fi["oi"] == "{:,.0f}"

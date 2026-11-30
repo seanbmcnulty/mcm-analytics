@@ -324,6 +324,111 @@ def deribit_expiry_grid(mD: pd.DataFrame, mI: pd.DataFrame, cols: list[str] = TS
     return out
 
 
+def expiry_vol_comparison_table(eg: pd.DataFrame) -> pd.DataFrame:
+    """Deribit listed expiries vs IBIT interpolated, values in vol points."""
+    if eg is None or eg.empty:
+        return pd.DataFrame()
+    tt = pd.DataFrame({
+        "Expiry": [f"{e:%d %b %y}" for e in eg["expiry"]],
+        "Type": eg["type"].values,
+        "DTE": eg["dte"].values,
+    })
+    for c, nm in (("atm", "ATM"), ("rr25", "RR25"), ("fly25", "Fly25")):
+        tt[f"Deribit {nm}"] = eg[f"D_{c}"].values * 100
+        tt[f"IBIT {nm}"] = eg[f"I_{c}"].values * 100
+        tt[f"Δ {nm}"] = eg[f"X_{c}"].values * 100
+    return tt
+
+
+def tenor_vol_comparison_table(tI: pd.DataFrame, tD: pd.DataFrame,
+                               tenors: list[float] | None = None) -> pd.DataFrame:
+    """Constant-maturity tenor table in vol points (IBIT, Deribit, Δ)."""
+    tenors = list(TENORS if tenors is None else tenors)
+    t = pd.DataFrame({"Tenor": [f"{x}d" for x in tenors]})
+    for c, lab in (("atm", "ATM"), ("rr25", "RR25"), ("fly25", "Fly25"),
+                   ("rr10", "RR10"), ("fly10", "Fly10")):
+        t[f"IBIT {lab}"] = tI[c].values * 100
+        t[f"Deribit {lab}"] = tD[c].values * 100
+        t[f"Δ {lab}"] = (tI[c].values - tD[c].values) * 100
+    return t
+
+
+def vol_table_formatters(columns) -> dict[str, str]:
+    """Styler format strings for vol-point comparison tables.
+
+    DTE is 1 decimal; ATM / RR / fly and their Δ columns are 2 decimals.
+    Apply them in a *single* ``Styler.format`` call — pandas 3 overwrites
+    every previous formatter when ``.format()`` is chained.
+    """
+    fmt: dict[str, str] = {}
+    for c in columns:
+        name = str(c)
+        if name in {"Expiry", "Type", "Tenor", "Venue"}:
+            continue
+        if name == "DTE":
+            fmt[name] = "{:.1f}"
+        elif name.startswith("Δ"):
+            fmt[name] = "{:+.2f}"
+        else:
+            fmt[name] = "{:.2f}"
+    return fmt
+
+
+def style_vol_comparison(df: pd.DataFrame):
+    """Format vol-point tables and colour the Δ columns (RdBu heatmap)."""
+    fmt = vol_table_formatters(df.columns)
+    sty = df.style.format(fmt, na_rep="–")
+    delta = [c for c in df.columns if str(c).startswith("Δ")]
+    if delta:
+        sty = sty.background_gradient(subset=delta, cmap="RdBu", vmin=-8, vmax=8)
+    return sty
+
+
+def styler_to_printf(fmt: str) -> str:
+    """Convert a pandas format string (``{:+.2f}``) to printf (``%+.2f``)."""
+    if "{:" not in fmt:
+        return fmt
+    pre, rest = fmt.split("{:", 1)
+    body, _, post = rest.partition("}")
+    out = f"{pre}%{body}"
+    return out + ("%%" if post == "%" else post)
+
+
+# Display formats for the raw normalised chain (Data & notes).  Strike / fwd /
+# spot are filled in by ``chain_display_formats`` from the number's magnitude.
+CHAIN_DISPLAY_BASE = {
+    "dte": "{:.1f}",
+    "T": "{:.4f}",
+    "iv": "{:.4f}",
+    "bid": "{:.2f}",
+    "ask": "{:.2f}",
+    "mid": "{:.2f}",
+    "volume": "{:,.0f}",
+    "oi": "{:,.0f}",
+    "mult": "{:.0f}",
+    "oi_usd": "${:,.0f}",
+    "vol_usd": "${:,.0f}",
+    "delta": "{:+.3f}",
+    "gamma": "{:.6f}",
+    "k": "{:.3f}",
+    "m": "{:.3f}",
+    "last": "{:.2f}",
+    "bid_size": "{:,.0f}",
+    "ask_size": "{:,.0f}",
+}
+
+
+def chain_display_formats(df: pd.DataFrame) -> dict[str, str]:
+    """Formats for the raw chain: IBIT prices to 2 dp, BTC-scale to 0 dp."""
+    fmt = dict(CHAIN_DISPLAY_BASE)
+    for col in ("strike", "fwd", "spot"):
+        if col not in df.columns:
+            continue
+        med = pd.to_numeric(df[col], errors="coerce").abs().median()
+        fmt[col] = "{:,.0f}" if pd.notna(med) and med >= 1000 else "{:.2f}"
+    return {c: f for c, f in fmt.items() if c in df.columns}
+
+
 def surface_grid(df: pd.DataFrame, kgrid: np.ndarray, min_dte: float = 2.0
                  ) -> pd.DataFrame:
     """Rows = expiry DTE, cols = log-moneyness; NaN outside the quoted range."""
