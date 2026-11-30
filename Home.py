@@ -357,6 +357,7 @@ page_info = [
     ("10 Macro Event Impact", "CPI/FOMC/NFP surprise z-scores + price reactions"),
     ("11 Fear & Greed Signal", "Contrarian delta-lean backtest vs alternative.me Fear & Greed Index"),
     ("12 IBIT", "IBIT (iShares Bitcoin ETF) options vs Deribit BTC: vol surface, skew, OI, gamma, implied distribution (Cboe delayed chain)"),
+    ("15 Base Effect", "How much of a DVOL move is the spot denominator: dollar vol, fitted beta, out-of-sample test, vol by spot level (BTC/ETH)"),
 ]
 
 grid_cols = st.columns(3)
