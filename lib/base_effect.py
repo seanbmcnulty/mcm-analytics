@@ -292,6 +292,17 @@ def view(base: dict, horizon: int = DEFAULT_HORIZON, model: str = "fitted", eval
 # Data (real only): committed DVOL history + live Deribit top-up; Deribit perp closes
 # ============================================================================
 
+PERP_DAY_OFFSET = pd.Timedelta(hours=8)   # Deribit perp 1D candles open (and close) at 08:00 UTC
+
+
+def closed_candles(spot: pd.Series, now: pd.Timestamp | None = None) -> pd.Series:
+    """Drop the still-open daily perp candle. Index = candle open date (UTC); a
+    candle labelled D closes at D+1 08:00 UTC."""
+    now = pd.Timestamp.now(tz="UTC").tz_localize(None) if now is None else now
+    closes_at = pd.DatetimeIndex(spot.index).normalize() + pd.Timedelta(days=1) + PERP_DAY_OFFSET
+    return spot[closes_at <= now]
+
+
 def _load_inputs(asset: str) -> tuple[pd.Series, pd.Series, str]:
     from lib import vol_regime as vr
     iv, source = vr._load_iv(asset)
@@ -299,7 +310,9 @@ def _load_inputs(asset: str) -> tuple[pd.Series, pd.Series, str]:
     spot = vr._load_close(asset, days)
     if spot is None or spot.empty:
         raise RuntimeError(f"no Deribit {asset} perpetual closes")
-    return iv, spot, f"{source}; spot = Deribit {vr.PERP_INSTRUMENT[asset]} daily close"
+    spot = closed_candles(spot)
+    return iv, spot, (f"{source}; spot = Deribit {vr.PERP_INSTRUMENT[asset]} daily close "
+                      "(perp day runs 08:00–08:00 UTC, 8 h after the DVOL close; the unfinished day is dropped)")
 
 
 try:
