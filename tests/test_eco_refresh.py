@@ -181,7 +181,7 @@ def test_fred_live_fallback_and_partial_cache_write():
         assert not live_only.ok and "live only" in live_only.message
 
         def fetcher(sid):
-            if sid == "DGS10":
+            if sid == "NASDAQCOM":
                 return eco.FetchResult(
                     pd.DataFrame(columns=["date", "value"]), "none", "x", NOW, None, False, "timeout",
                 )
@@ -194,14 +194,14 @@ def test_fred_live_fallback_and_partial_cache_write():
         results = eco_refresh.build_fred_cache(
             write=True, data_dir=folder, fetcher=fetcher, on_progress=rude,
         )
-        assert results["DFF"].ok and not results["DGS10"].ok
+        assert results["DFF"].ok and not results["NASDAQCOM"].ok
         assert (folder / "fred_DFF.csv").exists()
-        assert not (folder / "fred_DGS10.csv").exists()
+        assert not (folder / "fred_NASDAQCOM.csv").exists()
         back = pd.read_csv(folder / "fred_DFF.csv")
         assert len(back) == 1 and list(back["date"]) == ["2020-01-01"]
         assert "Wrote fred_DFF.csv (1 rows)" in results["DFF"].message
         level, text = eco_refresh.fred_banner(results)
-        assert level == "warning" and "DGS10" in text
+        assert level == "warning" and "NASDAQCOM" in text
 
 
 def test_fed_tone_merges_and_does_not_clobber_on_failure():
@@ -513,7 +513,7 @@ def test_tools_and_workflow_share_the_builders():
 
 
 def test_page_builders_run_only_from_the_refresh_handler():
-    tree = ast.parse((ROOT / "pages" / "13_Ecoinometrics_Charts.py").read_text(encoding="utf-8"))
+    tree = ast.parse((ROOT / "page_sections" / "ecoinometrics.py").read_text(encoding="utf-8"))
     banned = {"build_etf_flows", "build_fred_cache", "build_fed_tone", "dispatch_data_refresh"}
 
     class Builders(ast.NodeVisitor):
@@ -569,16 +569,18 @@ def test_import_does_not_start_a_refresh():
 def test_scroll_page_layout_and_anchors():
     assert eco.anchor("Bitcoin ETF flows") == "eco-bitcoin-etf-flows"
     assert eco.anchor("Bitcoin ETF flows", "ETF flow streaks") == "eco-bitcoin-etf-flows-etf-flow-streaks"
-    src = (ROOT / "pages" / "13_Ecoinometrics_Charts.py").read_text(encoding="utf-8")
+    src = (ROOT / "page_sections" / "ecoinometrics.py").read_text(encoding="utf-8")
     assert "st.tabs(" not in src
     assert 'with st.expander("Refresh data", expanded=False):' in src
     assert "#### Contents" in src
     assert "ECO_SECTIONS" in src
     keys = (
         "etf_streaks", "etf_regime", "etf_30d", "etf_dots", "btc_gold_flows", "etf_scenarios",
-        "btc_200dma", "ratio_200dma", "drawdowns", "hacks", "strategy",
-        "fed_tone", "nasdaq_corr", "nasdaq_down", "inflation", "yield_curve", "ytd_returns",
+        "etf_backtest", "btc_200dma", "ratio_200dma", "drawdowns", "hacks", "strategy",
+        "fed_tone", "nasdaq_corr", "nasdaq_down", "yield_curve", "ytd_returns",
     )
+    # 30 Nov 2026: the CPI / 10Y "Inflation & yields" chart moved to Macro Vitals (duplicate).
+    assert '"inflation"' not in src and "_chart_inflation" not in src
     for key in keys:
         assert f'"{key}"' in src, key
     # every blast key is drawn on the scrolling page

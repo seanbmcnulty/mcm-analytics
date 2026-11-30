@@ -22,7 +22,7 @@ assert not hasattr(sys.modules["lib.eco_charts"], "figure_nasdaq_sma"), "old mod
 
 from streamlit.testing.v1 import AppTest  # noqa: E402
 
-at = AppTest.from_file(str(ROOT / "pages" / "13_Ecoinometrics_Charts.py"), default_timeout=300)
+at = AppTest.from_file(str(ROOT / "pages" / "13_MCM_Macro_Charts.py"), default_timeout=300)
 at.run()
 print("exceptions:", [str(e.value)[:300] for e in at.exception])
 print("errors:", [str(e.value)[:200] for e in at.error])

@@ -75,9 +75,11 @@ def _fresh_lib_modules():
         eco_refresh: ("build_strategy_funding", "build_fred_cache", "build_deribit_btc", "summary_caption"),
         strategy_8k: ("load_result", "from_frame"),
         eco_more: ("fetch_yield_curve_result", "curve_compare", "flow_dots", "fetch_gld_result",
-                   "gld_flows_usd", "cumulative_flows", "ytd_returns", "simulate_flow_scenarios"),
+                   "gld_flows_usd", "cumulative_flows", "ytd_returns", "simulate_flow_scenarios",
+                   "flow_scenario_backtest"),
         eco_more_charts: ("figure_yield_curve", "figure_flow_dots", "figure_ytd_returns",
-                          "figure_btc_gold_flows", "figure_flow_scenarios"),
+                          "figure_btc_gold_flows", "figure_flow_scenarios",
+                          "figure_flow_scenario_backtest"),
     }
     reloaded = []
     stale = False
@@ -110,9 +112,8 @@ module_guard.ensure(module_guard.hub_spec() + [
 ])
 _RELOADED = _fresh_lib_modules() + freshness.reload_if_changed(blast)
 
-st.set_page_config(page_title="Ecoinometrics Charts", page_icon="📰",
-                   layout="wide", initial_sidebar_state="expanded")
-st.title("📰 Ecoinometrics-style charts")
+# Section of pages/13_MCM_Macro_Charts.py (30 Nov 2026): the combined page sets the page
+# config and draws the part heading.
 st.caption("Our own versions of recurring Ecoinometrics charts, plus extras, on one scrolling page. Sources: Farside, "
            "Deribit BTC-PERP (live, or a committed CSV of real daily closes if Deribit is blocked), "
            "Bitstamp (pre-2018), FRED, home.treasury.gov, SPDR Gold Shares (GLD), "
@@ -121,7 +122,7 @@ st.caption("Our own versions of recurring Ecoinometrics charts, plus extras, on 
            "Use Refresh data (collapsed below) to re-fetch a source.")
 
 with st.sidebar:
-    st.header("Parameters")
+    st.header("Ecoinometrics settings")
     lookback = st.selectbox("ETF / 200DMA / correlation window", ["6 months", "1 year", "2 years", "All"], index=1)
     min_streak = st.number_input("Min streak length (days)", 1, 10, 1)
     horizon = st.selectbox("Hack study horizon (days)", [1, 3, 5, 7, 14, 30], index=2)
@@ -129,6 +130,7 @@ with st.sidebar:
     dd_min = st.slider("Drawdown study: minimum depth (%)", 10, 50, 20, step=5) / 100
     st.divider()
     cache_lib.render_refresh_button(
+        key="eco_clear_all",
         help=(
             "Clears cached fetches across the app, including an in-session "
             "Ecoinometrics refresh, and reloads this page. "
@@ -152,9 +154,10 @@ st.sidebar.caption(
 
 # Home chart blast (lib/blast.py "eco.*"): while a step runs, each chart shown
 # is remembered under its chart key and the selected charts are sent at the bottom.
-ECO_TAB_KEYS = ("etf_streaks", "hacks", "fed_tone", "btc_200dma", "nasdaq_corr", "inflation",
+ECO_TAB_KEYS = ("etf_streaks", "hacks", "fed_tone", "btc_200dma", "nasdaq_corr",
                 "ratio_200dma", "etf_regime", "etf_30d", "nasdaq_down", "drawdowns", "strategy",
-                "yield_curve", "etf_dots", "ytd_returns", "btc_gold_flows", "etf_scenarios")
+                "yield_curve", "etf_dots", "ytd_returns", "btc_gold_flows", "etf_scenarios",
+                "etf_backtest")
 _blast_step = blast.active_step("eco")   # clears the flag if Telegram isn't configured
 _cur_tab = None
 _SHOWN: list = []
@@ -164,9 +167,9 @@ if _blast_step is not None:
     blast.banner(_blast_step, "drawing the charts and sending the selected charts to Telegram…")
 
 
-def _tab(i: int) -> None:
+def _tab(key: str) -> None:
     global _cur_tab
-    _cur_tab = ECO_TAB_KEYS[i]
+    _cur_tab = key
 
 
 def show(fig):
@@ -272,6 +275,12 @@ def _pick(key, csv_loader):
     if key == "gld" and live is not None:
         return live          # live-only source that failed: show why
     return csv_loader()
+
+
+@st.cache_data(ttl=TTL_DAILY_EXTERNAL, show_spinner="Re-running the month-start ETF flow scenarios…", max_entries=4)
+def _backtest_cached(flows_btc: pd.DataFrame, n_paths: int):
+    # Fitted on the sessions up to the month start only (eco_more.backtest_as_of).
+    return eco_more.flow_scenario_backtest(flows_btc, n_paths=n_paths)
 
 
 @st.cache_data(ttl=TTL_DAILY_EXTERNAL, show_spinner="Simulating ETF flow scenarios…", max_entries=4)
@@ -590,7 +599,7 @@ with st.expander("Refresh data", expanded=False):
         _on_refresh("etf_flows")
     if row1[1].button(
         "FRED", key="eco_refresh_fred", width="stretch",
-        help="Re-fetch DFF, NASDAQCOM, CPIAUCSL, DGS10, and NASDAQ100 from FRED.",
+        help="Re-fetch DFF, NASDAQCOM and NASDAQ100 from FRED.",
     ):
         _on_refresh("fred")
     if row1[2].button(
@@ -634,14 +643,14 @@ with st.expander("Refresh data", expanded=False):
 
 
 ECO_SECTIONS = [
-    ("Bitcoin ETF flows", ("etf_streaks", "etf_regime", "etf_30d", "etf_dots", "btc_gold_flows", "etf_scenarios")),
+    ("Bitcoin ETF flows", ("etf_streaks", "etf_regime", "etf_30d", "etf_dots", "btc_gold_flows", "etf_scenarios", "etf_backtest")),
     ("Bitcoin price", ("btc_200dma", "ratio_200dma", "drawdowns", "hacks", "strategy")),
-    ("Macro", ("fed_tone", "nasdaq_corr", "nasdaq_down", "inflation", "yield_curve", "ytd_returns")),
+    ("Bitcoin and macro", ("fed_tone", "nasdaq_corr", "nasdaq_down", "yield_curve", "ytd_returns")),
 ]
 
 
 def _chart_etf_streaks():
-    _tab(0)
+    _tab("etf_streaks")
     try:
         st.caption(
             "Cumulative US spot BTC ETF flows over consecutive same-sign trading days, "
@@ -689,7 +698,7 @@ def _chart_etf_streaks():
 
 
 def _chart_hacks():
-        _tab(1)
+        _tab("hacks")
         try:
             hacks = _load_hacks()
         except Exception as ex:
@@ -712,7 +721,7 @@ def _chart_hacks():
 
 
 def _chart_fed_tone():
-        _tab(2)
+        _tab("fed_tone")
         try:
             ft = _load_fed()
         except Exception as ex:
@@ -782,7 +791,7 @@ def _chart_fed_tone():
 
 
 def _chart_btc_200dma():
-        _tab(3)
+        _tab("btc_200dma")
         if px is not None:
             g = eco.sma_gap(px, 200)
             gw = g[g["date"] >= cutoff]
@@ -815,7 +824,7 @@ def _chart_btc_200dma():
 
 
 def _chart_nasdaq_corr():
-        _tab(4)
+        _tab("nasdaq_corr")
         nq = _safe(_load_fred, "NASDAQCOM")
         if nq is not None and px is not None:
             c = eco.rolling_corr(px, nq, int(corr_win))
@@ -833,33 +842,8 @@ def _chart_nasdaq_corr():
     # ------------------------------------------------------------- Inflation / yields
 
 
-def _chart_inflation():
-        _tab(5)
-        cpi, y10 = _safe(_load_fred, "CPIAUCSL"), _safe(_load_fred, "DGS10")
-        if cpi is not None:
-            cpi = cpi.assign(yoy=cpi["value"].pct_change(12) * 100).dropna()
-            cw = cpi[cpi["date"] >= cutoff - pd.Timedelta(days=365)]
-            fig = go.Figure(go.Bar(x=cw["date"], y=cw["yoy"], marker_color=[es.RED if v > 2 else es.TEAL for v in cw["yoy"]]))
-            fig.add_hline(y=2, line_dash="dash", line_color=es.MUTED)
-            es.style(fig, "US Inflation", "Inflation",
-                     f"Headline CPI is running at {cw['yoy'].iloc[-1]:.1f}% year on year versus the 2% target.",
-                     "Notes: CPIAUCSL, 12-month change. Source: FRED.", height=520)
-            fig.update_yaxes(ticksuffix="%")
-            show(fig)
-        if y10 is not None:
-            yw = y10[y10["date"] >= cutoff]
-            fig = go.Figure(go.Scatter(x=yw["date"], y=yw["value"], line=dict(color=es.RED, width=3)))
-            es.style(fig, "The 10-Year Treasury Yield", "10-Year",
-                     f"The 10-year yield is {yw['value'].iloc[-1]:.2f}%, a key competitor for capital.",
-                     "Notes: DGS10. Source: FRED.", height=520)
-            fig.update_yaxes(ticksuffix="%")
-            show(fig)
-
-    # ------------------------------------------------------- close / 200-day ratio
-
-
 def _chart_ratio_200dma():
-        _tab(6)
+        _tab("ratio_200dma")
         st.caption(
             "Bitcoin close divided by its 200-calendar-day average, coloured by the close. "
             "Inspired by the 6 Nov 2026 Ecoinometrics chart "
@@ -897,7 +881,7 @@ def _chart_ratio_200dma():
 
 
 def _chart_etf_regime():
-        _tab(7)
+        _tab("etf_regime")
         st.caption(
             "Daily US spot BTC ETF net flow in BTC, coloured by MCM's trailing-flow regime. "
             "Inspired by the 6 Nov 2026 Ecoinometrics chart "
@@ -970,7 +954,7 @@ def _chart_etf_regime():
 
 
 def _chart_etf_30d():
-        _tab(8)
+        _tab("etf_30d")
         try:
             st.caption(
                 "Rolling 30-session net flow into US spot BTC ETFs, in BTC, with the line coloured by the BTC price. "
@@ -999,7 +983,7 @@ def _chart_etf_30d():
 
 
 def _chart_nasdaq_down():
-        _tab(9)
+        _tab("nasdaq_down")
         try:
             st.caption(
                 "Bitcoin's same-day return on every Nasdaq-100 down day since 2014, grouped by how far the Nasdaq-100 fell. "
@@ -1032,7 +1016,7 @@ def _chart_nasdaq_down():
 
 
 def _chart_drawdowns():
-        _tab(10)
+        _tab("drawdowns")
         try:
             st.caption(
                 "Every Bitcoin drawdown since 2014, duration against depth. Inspired by the 13 Nov 2026 Ecoinometrics chart. "
@@ -1067,7 +1051,7 @@ def _chart_drawdowns():
 
 
 def _chart_strategy():
-        _tab(11)
+        _tab("strategy")
         try:
             st.caption(
                 "Where Strategy (MSTR) raised money and what it spent it on in the week covered by its latest Monday 8-K. "
@@ -1098,7 +1082,7 @@ def _chart_strategy():
 
 
 def _chart_yield_curve():
-        _tab(12)
+        _tab("yield_curve")
         try:
             st.caption(
                 "US Treasury constant-maturity yields, 3-month to 30-year, on the latest date with a full curve "
@@ -1141,7 +1125,7 @@ def _chart_yield_curve():
 
 
 def _chart_etf_dots():
-        _tab(13)
+        _tab("etf_dots")
         try:
             st.caption(
                 "Every session's net flow into US spot Bitcoin ETFs, in BTC, inside the sidebar window; the current "
@@ -1169,7 +1153,7 @@ def _chart_etf_dots():
 
 
 def _chart_ytd_returns():
-        _tab(14)
+        _tab("ytd_returns")
         try:
             st.caption(
                 "Year-to-date price returns from the last close of the previous year. Inspired by the 18 Nov 2026 "
@@ -1206,7 +1190,7 @@ def _chart_ytd_returns():
 
 
 def _chart_btc_gold_flows():
-        _tab(15)
+        _tab("btc_gold_flows")
         try:
             st.caption(
                 "Cumulative net flows in US$ since the spot Bitcoin ETF approval on 10 Jan 2024 (first session "
@@ -1242,7 +1226,7 @@ def _chart_btc_gold_flows():
 
 
 def _chart_etf_scenarios():
-    _tab(16)
+    _tab("etf_scenarios")
     try:
         st.caption(
             "The actual rolling 30-session net flow into US spot Bitcoin ETFs (BTC), plus simulated paths for the "
@@ -1275,13 +1259,44 @@ def _chart_etf_scenarios():
         st.error(f"The ETF flow scenario chart could not be drawn: {type(ex).__name__}: {ex}")
 
 
+def _chart_etf_backtest():
+    _tab("etf_backtest")
+    try:
+        st.caption(
+            "The same ETF flow scenarios as above, but fitted only on the daily flows up to the last session "
+            "before this month began, with the actual rolling 30-session flow since laid over them. It shows "
+            "which path the month has followed, without hindsight in the fit. Inspired by the 27 Nov 2026 "
+            "Ecoinometrics chart in \"Bitcoin ETF Flows Are Following the Bearish Path\". Our scenarios come "
+            "from the method described in the chart above (10,000 paths, not their model), so the levels will "
+            "not match theirs. Daily flows are Farside US$ converted at the Deribit close."
+        )
+        flows = _safe(_load_etf)
+        if flows is None or px is None:
+            st.error("Needs the Farside flow table and Deribit BTC-PERP daily closes.")
+        else:
+            bt = _backtest_cached(eco.flows_to_btc(flows, px), 10_000)
+            c = st.columns(4)
+            if len(bt.after):
+                c[0].metric("Actual 30-session flow", f"{bt.after['roll'].iloc[-1]:+,.0f} BTC",
+                            help=f"Through {bt.compare_date:%d %b %Y}")
+            for i, name in enumerate(("upside", "continuation", "downside"), start=1):
+                if name in bt.gaps:
+                    c[i].metric(f"vs {eco_more_charts.SCENARIO_LABELS[name].lower()} median",
+                                f"{bt.gaps[name]:+,.0f} BTC",
+                                help="Actual minus the scenario median on the same session count")
+            st.caption(f"Fitted {bt.scenarios.fit_from:%d %b %Y} to {bt.as_of:%d %b %Y}, "
+                       f"ARIMA{bt.scenarios.order}; {len(bt.after)} sessions since.")
+            show(eco_more_charts.figure_flow_scenario_backtest(bt))
+    except Exception as ex:
+        st.error(f"The scenario backtest chart could not be drawn: {type(ex).__name__}: {ex}")
+
+
 _CHARTS = {
     "etf_streaks": (_chart_etf_streaks, "ETF flow streaks"),
     "hacks": (_chart_hacks, "Exchange hacks"),
     "fed_tone": (_chart_fed_tone, "Fed tone"),
     "btc_200dma": (_chart_btc_200dma, "BTC vs 200DMA"),
     "nasdaq_corr": (_chart_nasdaq_corr, "BTC–Nasdaq correlation"),
-    "inflation": (_chart_inflation, "Inflation & yields"),
     "ratio_200dma": (_chart_ratio_200dma, "BTC / 200DMA ratio"),
     "etf_regime": (_chart_etf_regime, "ETF flow regime"),
     "etf_30d": (_chart_etf_30d, "30-day ETF flow"),
@@ -1293,6 +1308,7 @@ _CHARTS = {
     "ytd_returns": (_chart_ytd_returns, "YTD returns"),
     "btc_gold_flows": (_chart_btc_gold_flows, "BTC vs gold ETF flows"),
     "etf_scenarios": (_chart_etf_scenarios, "ETF flow scenarios"),
+    "etf_backtest": (_chart_etf_backtest, "ETF flows vs month-start scenarios"),
 }
 
 
@@ -1325,14 +1341,10 @@ _paint_status()
 # ---------------------------------------------------------------------------
 if _blast_step is not None:
     _want = blast.selected(_blast_step)
-    _titles = dict(zip(ECO_TAB_KEYS, ["ETF flow streaks", "Exchange hacks", "Fed tone", "BTC vs 200DMA",
-                                      "BTC–Nasdaq correlation", "Inflation & yields", "BTC / 200DMA ratio",
-                                      "ETF flow regime", "30-day ETF flow", "Nasdaq down days", "Drawdowns",
-                                      "Strategy funding", "Yield curve", "Daily ETF flows", "YTD returns",
-                                      "BTC vs gold ETF flows", "ETF flow scenarios"]))
+    _titles = {k: t for k, (_f, t) in _CHARTS.items()}
     _pairs = [(f, f"Ecoinometrics — {_titles[k]}") for k, f in _SHOWN if k in _want]
     with st.spinner("Sending Ecoinometrics charts to Telegram…"):
         _sent, _failed = blast.send_figs(_pairs, light_theme=False)
-    _empty = sorted(_titles[k] for k in _want if not any(t == k for t, _ in _SHOWN))
+    _empty = sorted(_titles[k] for k in _want if k in _titles and not any(t == k for t, _ in _SHOWN))
     blast.finish(_blast_step, _sent, _failed,
                  note=(f"no chart drawn for {', '.join(_empty)}" if _empty else None))

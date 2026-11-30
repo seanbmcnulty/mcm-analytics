@@ -171,7 +171,7 @@ def test_white_theme_and_scroll_page():
     assert layout.plot_bgcolor == "#FFFFFF"
     assert tenx_charts.BG == "#FFFFFF" and tenx_charts.INK == "#1A1A1A"
     assert tenx_charts.GRID == "#E6E6E6"
-    src = (Path(__file__).resolve().parent.parent / "pages" / "15_10x_Research.py").read_text(encoding="utf-8")
+    src = (Path(__file__).resolve().parent.parent / "page_sections" / "tenx.py").read_text(encoding="utf-8")
     assert "st.tabs(" not in src
     assert 'with st.expander("Refresh data", expanded=False):' in src
     assert "#### Contents" in src

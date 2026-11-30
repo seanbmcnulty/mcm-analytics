@@ -1682,3 +1682,22 @@ Cowork shell (no egress); pure functions covered by `tests/test_ecoinometrics.py
 Weekly scheduled task scans new Ecoinometrics emails for reproducible charts.
 
 2026-11-01 (later): Ecoinometrics page restyled via `lib/eco_style.py` (cream card, serif, red/teal); ETF chart now in BTC (Farside US$ / BTC close), hacks = 16-event scatter vs size (Bitstamp for pre-Aug-2018 prices), Fed tone coloured by FRED DFF; added 200DMA, BTC–Nasdaq correlation, CPI/10Y tabs (FRED). Network paths untested from Cowork.
+
+
+## MCM Macro Charts (30 Nov 2026)
+
+`pages/13_MCM_Macro_Charts.py` replaced `pages/13_Ecoinometrics_Charts.py`,
+`pages/15_10x_Research.py` and `pages/17_Macro_Vitals.py` (Sean, 30 Nov 2026). The old page
+bodies now live in `page_sections/ecoinometrics.py`, `page_sections/tenx.py` and
+`page_sections/macro_vitals.py`; the combined page runs them in order (Macro Vitals,
+Ecoinometrics, 10x Research) with `runpy.run_path`, a fresh namespace per rerun, and
+catches a failing part so the others still draw. Older notes above that name the three
+old page files refer to these section scripts. The Home blast "eco" step targets the
+combined page and draws only the Ecoinometrics part.
+
+Duplicate removed: the Ecoinometrics "Inflation & yields" chart (CPI y/y and the 10Y
+level) repeated Macro Vitals' CPI and Treasury-yield charts; `data/fred_CPIAUCSL.csv` and
+`data/fred_DGS10.csv` went with it (eco.FRED_SERIES is now DFF, NASDAQCOM, NASDAQ100).
+Added from the 27 Nov 2026 Ecoinometrics issue: "ETF flows vs month-start scenarios"
+(eco_more.flow_scenario_backtest) and core services ex-housing PCE (FRED IA001260M) on
+the Macro Vitals PCE chart.

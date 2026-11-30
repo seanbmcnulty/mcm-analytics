@@ -248,7 +248,7 @@ for _a in blast.ALL_ASSETS:
 
 st.markdown("**Reports to send** — tick what the button below sends. Pages run in app order "
             "(MCM Bot → Block Trades → Time Based RV → Regime → Spot-Vol → Macro → Fear & Greed → "
-            "IBIT → Ecoinometrics); pages with nothing ticked are skipped.")
+            "IBIT → MCM Macro Charts (Ecoinometrics part)); pages with nothing ticked are skipped.")
 _ac = st.columns([1, 1, 1, 1, 4])
 for _col, _a in zip(_ac, blast.ALL_ASSETS):
     _col.checkbox(_a, key=_asset_key(_a), disabled=_pipeline_running)

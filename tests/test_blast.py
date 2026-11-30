@@ -53,7 +53,7 @@ def test_page_specific_keys_exist_in_pages():
             if it.page == page and it.short != "cross_asset":
                 assert f'"{it.short}"' in src, (path, it.short)
     assert '"cross_asset"' in _src("pages/07_Regime_Identifier.py")
-    eco = _src("pages/13_Ecoinometrics_Charts.py")
+    eco = _src("page_sections/ecoinometrics.py")
     for it in blast.ITEMS:
         if it.page == "eco":
             assert f'"{it.short}"' in eco, it.short
@@ -87,6 +87,9 @@ def test_every_page_has_a_hook():
             assert re.search(r"freshness\.reload_if_changed\((\w+, )*blast, block_flow\)", src), pid
             continue
         src = _src(meta.path)
+        if pid == "eco":   # MCM Macro Charts: the hook lives in the Ecoinometrics part it runs
+            assert 'blast.active_step("eco")' in src and '"ecoinometrics.py"' in src
+            src = _src("page_sections/ecoinometrics.py")
         assert f'blast.active_step("{pid}")' in src, pid
         assert "blast.finish(" in src, pid
         assert "reload_if_changed(blast" in src, pid
