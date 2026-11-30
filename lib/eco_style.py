@@ -1,12 +1,12 @@
-"""Plotly styling modelled on the Ecoinometrics look (cream card, serif headline with one
-highlighted word, red = positive / teal = negative, dashed grid, source footer).
+"""Plotly styling modelled on the Ecoinometrics look (white card, serif headline with one
+highlighted word, red = positive / teal = negative, dashed light-gray grid, source footer).
 Branding in the footer is ours ("MCM Analytics"), not theirs."""
 from __future__ import annotations
 import math
 import textwrap
 import plotly.graph_objects as go
 
-BG, INK, MUTED = "#F2DFCE", "#0B2A35", "#5F6B6D"
+BG, INK, MUTED, GRID = "#FFFFFF", "#0B2A35", "#5F6B6D", "#E6E6E6"
 ORANGE, RED, TEAL, YELLOW = "#FF6B0A", "#F51E0A", "#4A9AB5", "#E8B30C"
 SERIF = "Georgia, 'Times New Roman', serif"
 # Fed-funds style colour ramp: teal -> yellow -> orange -> red
@@ -21,14 +21,18 @@ def style(fig: go.Figure, title: str, highlight: str | None = None, subtitle: st
     top = 55 + 25 * (sub.count("<br>") + 1 if sub else 0)
     fig.update_layout(
         template=None, paper_bgcolor=BG, plot_bgcolor=BG, height=height,
-        font=dict(family=SERIF, color=MUTED, size=14),
+        font=dict(family=SERIF, color=INK, size=14),
         title=dict(text=f"<b>{t}</b>", xref="paper", x=0, xanchor="left", y=0.99, yanchor="top",
                    font=dict(family=SERIF, size=28, color=INK)),
         margin=dict(l=75, r=30, t=top + 25, b=135),
-        showlegend=False, hoverlabel=dict(font_family=SERIF),
-        xaxis=dict(showgrid=False, linecolor=MUTED, zeroline=False, tickfont=dict(size=13)),
-        yaxis=dict(gridcolor=MUTED, griddash="dash", gridwidth=1, zeroline=True,
-                   zerolinecolor=MUTED, zerolinewidth=1.5, tickfont=dict(size=13)),
+        showlegend=False,
+        legend=dict(font=dict(family=SERIF, size=13, color=INK), bgcolor="rgba(0,0,0,0)"),
+        hoverlabel=dict(font_family=SERIF, font_color=INK, bgcolor=BG, bordercolor=GRID),
+        xaxis=dict(showgrid=False, linecolor=MUTED, zeroline=False,
+                   tickfont=dict(size=13, color=INK), title_font=dict(size=14, color=INK), color=INK),
+        yaxis=dict(showgrid=True, gridcolor=GRID, griddash="dash", gridwidth=1, zeroline=True,
+                   zerolinecolor=MUTED, zerolinewidth=1.5, linecolor=MUTED,
+                   tickfont=dict(size=13, color=INK), title_font=dict(size=14, color=INK), color=INK),
     )
     if yfmt:
         fig.update_yaxes(tickformat=yfmt)
@@ -53,8 +57,8 @@ def note(fig: go.Figure, x, y, text: str, ax: int = 0, ay: int = -45, color: str
 
 # One swatch per year on the hack scatter, oldest first. Cooler years read as
 # earlier; the last swatches are the page's orange and red. Each one stays
-# readable on the cream card and on the white background fig_to_png forces
-# for a Telegram export (pale yellow does not).
+# readable on the white card and in the as-styled Telegram PNG export
+# (pale yellow does not).
 HACK_YEAR_COLOURS = (
     "#1B4F72",  # navy
     "#4A9AB5",  # teal
@@ -76,7 +80,7 @@ def hack_scatter(res, horizon: int) -> go.Figure:
     ``partial`` (return to the latest close), the hover says ``(incomplete)``,
     and they are left out of the average. The y-axis zero line, drawn by
     ``style``, is the return-sign cue. Point labels and the year legend use
-    ``INK`` so a light-theme PNG export keeps them dark.
+    ``INK`` so the white-card PNG export keeps them dark.
     """
     horizon = int(horizon)
     done = res[res["complete"].astype(bool)]

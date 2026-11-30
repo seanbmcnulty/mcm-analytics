@@ -282,8 +282,9 @@ def figure_etf_flow_regime(df: pd.DataFrame) -> go.Figure:
 
 # ----------------------------------------------------------------------------
 # Added 2026-11-16, inspired by the 9/11/13 Nov 2026 Ecoinometrics issues.
-# These copy the newsletter look (lib/eco_style.style), like the original
-# replicas on the page, rather than the white fx_style card above.
+# These copy the newsletter look (lib/eco_style.style: white card, serif,
+# orange highlight), like the original replicas on the page, rather than
+# the fx_style card above.
 from lib import eco_style as es  # noqa: E402
 
 

@@ -1,6 +1,7 @@
 """
 Ecoinometrics-style charts — our own versions (and extensions) of charts from the
-Ecoinometrics newsletter, restyled to match their look (lib/eco_style.py).
+Ecoinometrics newsletter, restyled with the MCM Eco look (lib/eco_style.py:
+white card, serif headline, dark type).
 
 Exceptions to "Deribit-only" (user-approved 2026-11-01): Farside ETF flows, Bitstamp daily
 closes (hack events before Aug 2018 only), FRED (fed funds, Nasdaq, CPI, 10Y), and
@@ -1344,6 +1345,8 @@ if _blast_step is not None:
     _titles = {k: t for k, (_f, t) in _CHARTS.items()}
     _pairs = [(f, f"Ecoinometrics — {_titles[k]}") for k, f in _SHOWN if k in _want]
     with st.spinner("Sending Ecoinometrics charts to Telegram…"):
+        # light_theme=False keeps the Eco typography (serif, orange highlight)
+        # on the already-white card from lib.eco_style.style.
         _sent, _failed = blast.send_figs(_pairs, light_theme=False)
     _empty = sorted(_titles[k] for k in _want if k in _titles and not any(t == k for t, _ in _SHOWN))
     blast.finish(_blast_step, _sent, _failed,
