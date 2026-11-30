@@ -3,9 +3,9 @@ name: Update daily page data
 # Refreshes the committed CSVs of real data that these pages draw first, before
 # their live top-up (lib/data_hub.topup), via tools/refresh_daily_data.py:
 #   data/dailyshot_prices.csv, data/dailyshot_fred.csv, data/dailyshot_yields.csv  (pages/16_Daily_Shot.py)
-#   data/tenx_prices.csv                                                           (pages/15_10x_Research.py)
-#   data/macrovitals_fred.csv                                                      (pages/17_Macro_Vitals.py)
-#   data/deribit_btc_daily.csv                                                     (pages/13_Ecoinometrics_Charts.py)
+#   data/tenx_prices.csv                                                           (MCM Macro Charts, 10x part)
+#   data/macrovitals_fred.csv                                                      (MCM Macro Charts, Macro Vitals)
+#   data/deribit_btc_daily.csv                                                     (MCM Macro Charts, Ecoinometrics)
 # Public sources only (Yahoo Finance, FRED, home.treasury.gov, Deribit public
 # market data). FRED goes through the official API when the repo secret
 # FRED_API_KEY is set (the keyless fredgraph.csv often times out); the key is

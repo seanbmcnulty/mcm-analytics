@@ -3,7 +3,7 @@ name: Update Ecoinometrics data
 # Rebuild the CSVs pages/13 falls back to when Farside, FRED, or
 # federalreserve.gov is unreachable from Streamlit Community Cloud:
 #   data/etf_flows.csv
-#   data/fred_DFF.csv, data/fred_NASDAQCOM.csv, data/fred_NASDAQ100.csv, data/fred_CPIAUCSL.csv, data/fred_DGS10.csv
+#   data/fred_DFF.csv, data/fred_NASDAQCOM.csv, data/fred_NASDAQ100.csv (CPI and 10Y moved to Macro Vitals, 30 Nov 2026)
 #   data/fed_tone.csv
 #   data/strategy_funding.csv
 #   data/yield_curve.csv
@@ -78,7 +78,7 @@ jobs:
         run: |
           git config user.name "mcm-ecoinometrics-data-bot"
           git config user.email "actions@users.noreply.github.com"
-          git add -- data/fred_DFF.csv data/fred_NASDAQCOM.csv data/fred_CPIAUCSL.csv data/fred_DGS10.csv data/fed_tone.csv
+          git add -- data/fred_DFF.csv data/fred_NASDAQCOM.csv data/fed_tone.csv
           for f in data/etf_flows.csv data/fred_NASDAQ100.csv data/strategy_funding.csv data/yield_curve.csv data/deribit_btc_daily.csv; do
             if [ -f "$f" ]; then
               git add -- "$f"
