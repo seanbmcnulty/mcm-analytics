@@ -1714,3 +1714,11 @@ committed DVOL history + live top-up and Deribit perp daily closes (via
 0.65, constant dollar vol and no base effect at 7/30/90 days, and builds the settle
 grid (-30%..+30% spot) with bands from the selected model's OOS log errors. No
 Telegram/blast registration (not requested). Tests: `tests/test_base_effect.py`.
+Follow-up (same day): charts ~1.5x taller (heights in `H` at the top of the page);
+added, informed by Sean's Gemini Deep Research report (cited by title in the method
+note; none of its numbers are used as data): exact log split of DVOL moves into base
+effect ln(S1/S2) vs dollar-vol change ln(D2/D1) (table + rolling chart), beta by
+horizon (1/7/30/90/180d changes, all and spot-down-only, plus levels and annual
+regimes), annual-regime CEV fit (BTC: Bitstamp < 2019, Deribit perp from 2019, via
+`long_btc_spot`), rolling 90d spot-vol correlation, +25%/+50% dollar-vol shock
+scenario lines on the grid, and fixed-level projections (beta 0/0.5/0.65/1/fitted).

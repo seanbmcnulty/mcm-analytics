@@ -241,21 +241,211 @@ def yearly_table(frame: pd.DataFrame) -> pd.DataFrame:
     return pd.DataFrame(rows)
 
 
+# ============================================================================
+# Additions informed by the Gemini Deep Research report "The Base Effect and
+# Lognormality in Bitcoin Volatility" (Sean's research). Every number below is
+# computed from our own data; the report's figures are never used as data.
+# ============================================================================
+
+DECOMP_HORIZONS = (7, 30, 90, 180)
+LOCAL_BETA_HORIZONS = (1, 7, 30, 90, 180)
+SHOCKS = (0.25, 0.50)                    # liquidation dollar-vol shock scenarios (+25%, +50%)
+PROJECTION_BETAS = (0.0, 0.5, PAPER_BETA, 1.0)
+PROJECTION_LEVELS = {"BTC": (100_000, 60_000, 40_000, 20_000), "ETH": (4_000, 2_500, 1_500, 1_000)}
+CORR_DAYS = 90
+LONG_SPOT_SWITCH = pd.Timestamp("2019-01-01")   # Bitstamp for years before, Deribit perp from here
+
+
+def decompose_window(frame: pd.DataFrame, h: int, end: int = -1) -> dict:
+    """Exact log split of an h-day % vol move: ln(iv2/iv1) = ln(S1/S2) + ln(D2/D1).
+
+    ln(S1/S2) is the pure base effect (what constant dollar vol would give);
+    ln(D2/D1) is the genuine change in dollar vol. Vol-point version: the base
+    effect alone takes iv1 to iv1 x S1/S2; the dollar-vol change does the rest."""
+    i2 = len(frame) + end if end < 0 else end
+    i1 = i2 - int(h)
+    if i1 < 0:
+        raise ValueError("not enough history")
+    a, b = frame.iloc[i1], frame.iloc[i2]
+    base = float(np.log(a["spot"] / b["spot"]))
+    dvc = float(np.log(b["dollar_vol"] / a["dollar_vol"]))
+    cd = float(a["iv"] * a["spot"] / b["spot"])
+    return {"h": int(h), "start": frame.index[i1], "end": frame.index[i2],
+            "spot1": float(a["spot"]), "spot2": float(b["spot"]), "iv1": float(a["iv"]), "iv2": float(b["iv"]),
+            "dv1": float(a["dollar_vol"]), "dv2": float(b["dollar_vol"]),
+            "total_log": base + dvc, "base_log": base, "dollar_log": dvc,
+            "const_dollar_iv": cd, "base_pts": cd - float(a["iv"]), "dollar_pts": float(b["iv"]) - cd,
+            "driver": "Base effect" if abs(base) >= abs(dvc) else "Dollar-vol change"}
+
+
+def decomposition_table(frame: pd.DataFrame, horizons=DECOMP_HORIZONS) -> pd.DataFrame:
+    return pd.DataFrame([decompose_window(frame, h) for h in horizons if h < len(frame)])
+
+
+def rolling_decomposition(frame: pd.DataFrame, h: int) -> pd.DataFrame:
+    """Daily series of the h-day split (log points x 100, i.e. roughly %)."""
+    ls, ld = np.log(frame["spot"]), np.log(frame["dollar_vol"])
+    out = pd.DataFrame({"base": -(ls.diff(h)) * 100, "dollar": ld.diff(h) * 100}, index=frame.index)
+    out["total"] = out["base"] + out["dollar"]
+    return out.dropna()
+
+
+def local_beta(frame: pd.DataFrame, h: int, down_only: bool = False) -> dict:
+    """beta from h-day changes: d ln(dollar vol) on d ln(spot), Newey-West SE
+    (overlapping windows). Equals 1 + slope of d ln(DVOL) on d ln(spot)."""
+    ls, ld = np.log(frame["spot"]), np.log(frame["dollar_vol"])
+    d = pd.DataFrame({"x": ls.diff(h), "y": ld.diff(h)}).dropna()
+    if down_only:
+        d = d[d["x"] < 0]
+    if len(d) < 30:
+        return {"h": h, "beta": float("nan"), "se": float("nan"), "n": int(len(d)), "r2": float("nan")}
+    fit = fit_elasticity(np.exp(d["x"]), np.exp(d["y"]), hac_lags=max(int(h), 5))
+    return {"h": h, "beta": fit["beta"], "se": fit["beta_se"], "n": fit["n"], "r2": fit["r2"]}
+
+
+def horizon_betas(frame: pd.DataFrame, annual: dict | None = None) -> pd.DataFrame:
+    """beta by horizon: local (h-day changes, all and down-moves only), the
+    multi-year daily level fit, and (optionally) the annual-regime fit."""
+    rows = []
+    for h in LOCAL_BETA_HORIZONS:
+        a, dn = local_beta(frame, h), local_beta(frame, h, down_only=True)
+        rows.append({"Horizon": f"{h}d changes", "beta": a["beta"], "SE": a["se"], "beta (spot down only)": dn["beta"],
+                     "SE (down)": dn["se"], "Obs": a["n"]})
+    lv = fit_elasticity(frame["spot"], frame["dollar_vol"])
+    rows.append({"Horizon": "Multi-year levels (daily)", "beta": lv["beta"], "SE": lv["beta_se"],
+                 "beta (spot down only)": float("nan"), "SE (down)": float("nan"), "Obs": lv["n"]})
+    if annual is not None and np.isfinite(annual.get("beta", np.nan)):
+        rows.append({"Horizon": f"Annual regimes ({annual['label']})", "beta": annual["beta"], "SE": annual["se"],
+                     "beta (spot down only)": float("nan"), "SE (down)": float("nan"), "Obs": annual["n"]})
+    return pd.DataFrame(rows)
+
+
+def annual_regimes(spot: pd.Series, iv: pd.Series | None = None, min_days: int = 120) -> pd.DataFrame:
+    """Per calendar year from consecutive daily closes: mean spot, realized dollar
+    vol SD(dS) x sqrt(365), realized % vol SD(ln return) x sqrt(365), and (if iv
+    given) average DVOL and implied dollar vol (mean of DVOL x spot)."""
+    s = pd.Series(spot, dtype=float).dropna().sort_index()
+    s = s[~s.index.duplicated(keep="last")]
+    gap = s.index.to_series().diff().dt.days
+    ds = s.diff().where(gap == 1)
+    r = np.log(s).diff().where(gap == 1)
+    rows = []
+    for yr, g in s.groupby(s.index.year):
+        dsy, ry = ds[g.index].dropna(), r[g.index].dropna()
+        if len(ry) < min_days:
+            continue
+        row = {"Year": int(yr), "Days": int(len(ry)), "Mean spot": float(g.mean()), "Min spot": float(g.min()),
+               "Max spot": float(g.max()), "Realized $ vol": float(dsy.std() * np.sqrt(365)),
+               "Realized % vol": float(ry.std() * np.sqrt(365) * 100)}
+        if iv is not None:
+            j = pd.concat([pd.Series(iv, dtype=float).rename("iv"), g.rename("spot")], axis=1, sort=True).dropna()
+            row["Avg DVOL"] = float(j["iv"].mean()) if len(j) else float("nan")
+            row["Implied $ vol"] = float((j["iv"] / 100 * j["spot"]).mean()) if len(j) else float("nan")
+        rows.append(row)
+    return pd.DataFrame(rows)
+
+
+def annual_cev_fit(table: pd.DataFrame, col: str = "Realized $ vol", years=None) -> dict:
+    """Log-log CEV fit across annual regimes: ln($ vol) = a + beta ln(mean spot),
+    classic OLS SE (df = n - 2), t-stats against beta 0 and beta 1."""
+    t = table.dropna(subset=[col])
+    if years is not None:
+        t = t[t["Year"].between(*years)]
+    n = len(t)
+    if n < 4:
+        return {"beta": float("nan"), "se": float("nan"), "n": n, "r2": float("nan"), "alpha": float("nan"),
+                "label": ""}
+    x, y = np.log(t["Mean spot"].to_numpy()), np.log(t[col].to_numpy())
+    X = np.column_stack([np.ones(n), x])
+    coef, *_ = np.linalg.lstsq(X, y, rcond=None)
+    res = y - X @ coef
+    s2 = res @ res / (n - 2)
+    se = float(np.sqrt(s2 * np.linalg.inv(X.T @ X)[1, 1]))
+    r2 = float(1 - (res @ res) / ((y - y.mean()) @ (y - y.mean())))
+    yrs = f"{int(t['Year'].min())}–{int(t['Year'].max())}"
+    return {"alpha": float(coef[0]), "beta": float(coef[1]), "se": se, "n": n, "r2": r2,
+            "t0": float(coef[1] / se), "t1": float((coef[1] - 1) / se), "label": f"{n} years {yrs}"}
+
+
+def rolling_spot_vol_corr(frame: pd.DataFrame, window: int = CORR_DAYS) -> pd.Series:
+    r = np.log(frame["spot"]).diff()
+    dv = np.log(frame["iv"]).diff()
+    return r.rolling(window).corr(dv).rename("corr")
+
+
+def add_shock_scenarios(grid: pd.DataFrame, shocks=SHOCKS) -> pd.DataFrame:
+    """Scenario only: a dollar-vol shock of +x on top of the settle path scales % vol by (1 + x)."""
+    g = grid.copy()
+    for x in shocks:
+        g[f"shock_{int(round(x * 100))}"] = g["fitted"] * (1 + x)
+    return g
+
+
+def projections(spot_now: float, iv_now: float, beta_fit: float, levels, yearly: pd.DataFrame | None = None) -> pd.DataFrame:
+    """Vol at fixed spot levels under beta 0 / 0.5 / note 0.65 / 1 / fitted, anchored
+    at today's spot and DVOL, plus implied dollar vol at the fitted beta and the
+    closest year in our own history (by average spot) for reference."""
+    rows = []
+    for lvl in levels:
+        row = {"Spot": float(lvl)}
+        for b in PROJECTION_BETAS:
+            row[f"beta {b:g}"] = float(base_effect_vol(iv_now, spot_now, lvl, b))
+        row["Fitted beta"] = float(base_effect_vol(iv_now, spot_now, lvl, beta_fit))
+        row["$ vol at fitted"] = row["Fitted beta"] / 100 * lvl
+        if yearly is not None and len(yearly):
+            k = (np.log(yearly["Avg spot"]) - np.log(lvl)).abs().idxmin()
+            y = yearly.loc[k]
+            row["Closest year (our data)"] = (f"{y['Year']}: avg spot {y['Avg spot']:,.0f}, DVOL {y['Avg DVOL']:.2f}, "
+                                              f"RV {y['Realized vol (%)']:.2f}")
+        rows.append(row)
+    return pd.DataFrame(rows)
+
+
+def long_btc_spot(data_dir=None, recent: pd.Series | None = None) -> pd.Series:
+    """BTC daily closes from the committed CSVs: Bitstamp before 2019, Deribit
+    BTC-PERPETUAL from 2019 (one source per calendar year), topped up with
+    ``recent`` closes."""
+    from pathlib import Path
+    d = Path(data_dir) if data_dir else Path(__file__).resolve().parent.parent / "data"
+    bs = pd.read_csv(d / "bitstamp_btc_daily.csv", parse_dates=["timestamp"])
+    dr = pd.read_csv(d / "deribit_btc_daily.csv", parse_dates=["timestamp"])
+    a = pd.Series(bs["close"].astype(float).values, index=bs["timestamp"].dt.normalize().values)
+    b = pd.Series(dr["close"].astype(float).values, index=dr["timestamp"].dt.normalize().values)
+    s = pd.concat([a[a.index < LONG_SPOT_SWITCH], b[b.index >= LONG_SPOT_SWITCH]])
+    if recent is not None and len(recent):
+        recent = pd.Series(recent, dtype=float)
+        s = pd.concat([s[~s.index.isin(recent.index)], recent[recent.index >= LONG_SPOT_SWITCH]])
+    s = s.sort_index()
+    return s[~s.index.duplicated(keep="last")]
+
+
 EVAL_WINDOWS = {"Full history": None, "Last 2 years": 730, "Last 12 months": 365}
 DEFAULT_EVAL = "Full history"
 ANCHOR_MODELS = ("fitted", "paper", "const_dollar")   # models the forecast grid can be built on
 
 
-def analyse(iv: pd.Series, spot: pd.Series) -> dict:
-    """Everything that does not depend on the page's horizon / model / window choice."""
+def analyse(iv: pd.Series, spot: pd.Series, asset: str = "BTC", long_spot: pd.Series | None = None) -> dict:
+    """Everything that does not depend on the page's horizon / model / window choice.
+    ``long_spot``: longer daily spot history for the annual-regime table (BTC)."""
     frame = build_frame(iv, spot)
     eb = expanding_beta(frame)
-    return {
+    out = {
         "frame": frame, "fit": fit_elasticity(frame["spot"], frame["dollar_vol"]),
         "beta_now": float(eb.iloc[-1]), "expanding_beta": eb, "rolling_beta": rolling_beta(frame),
         "wfs": {h: walk_forward(frame, h) for h in HORIZONS}, "yearly": yearly_table(frame),
         "as_of": frame.index[-1], "start": frame.index[0],
+        "decomp_table": decomposition_table(frame), "rolling_corr": rolling_spot_vol_corr(frame),
     }
+    long = long_spot if long_spot is not None else frame["spot"]
+    ann = annual_regimes(long, frame["iv"])
+    out["annual"] = ann
+    out["annual_fit"] = annual_cev_fit(ann)
+    out["annual_fit_2017"] = annual_cev_fit(ann, years=(2017, 2100))
+    out["annual_fit_implied"] = annual_cev_fit(ann, col="Implied $ vol")
+    out["horizon_betas"] = horizon_betas(frame, out["annual_fit"])
+    out["projections"] = projections(float(frame["spot"].iloc[-1]), float(frame["iv"].iloc[-1]), out["beta_now"],
+                                     PROJECTION_LEVELS.get(asset, ()), out["yearly"])
+    return out
 
 
 def model_beta(base: dict, model: str) -> float:
@@ -285,7 +475,8 @@ def view(base: dict, horizon: int = DEFAULT_HORIZON, model: str = "fitted", eval
     return {**base, "horizon": int(horizon), "model": model, "beta": beta, "eval_days": eval_days,
             "wf": wf_eval, "quantiles": q, "stats": stats, "decomp": dec, "last_err": last_err,
             "verdict": verdict(last_err, q),
-            "grid": forecast_grid(float(frame["spot"].iloc[-1]), float(frame["iv"].iloc[-1]), beta, q)}
+            "grid": add_shock_scenarios(forecast_grid(float(frame["spot"].iloc[-1]), float(frame["iv"].iloc[-1]), beta, q)),
+            "rolling_decomp": rolling_decomposition(frame, horizon)}
 
 
 # ============================================================================
@@ -323,7 +514,15 @@ try:
     @st.cache_data(ttl=TTL_DAILY_EXTERNAL, show_spinner=False)
     def cached_analysis(asset: str) -> dict:
         iv, spot, source = _load_inputs(asset)
-        res = analyse(iv, spot)
+        long = None
+        if asset == "BTC":
+            try:
+                long = long_btc_spot(recent=spot)
+            except Exception:
+                long = None
+        res = analyse(iv, spot, asset, long)
+        res["annual_source"] = ("Bitstamp daily closes before 2019, Deribit BTC-PERPETUAL from 2019 (committed CSVs + live)"
+                                if long is not None else f"Deribit {asset}-PERPETUAL daily closes")
         res["source"] = source
         return res
 except ImportError:  # pragma: no cover
