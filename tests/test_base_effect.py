@@ -181,6 +181,54 @@ def test_long_btc_spot_one_source_per_year():
     assert {2017, 2022, 2025} <= set(t["Year"])
 
 
+RR_FIX = Path(__file__).parent / "fixtures" / "btc_rr_snapshots_6h_to_20261130.csv"   # real recorded Deribit surface
+
+
+def _rr_snaps():
+    return pd.read_csv(RR_FIX, parse_dates=["timestamp"]).set_index("timestamp")
+
+
+def test_strike_from_delta_round_trips_bs_delta():
+    from lib.surface import bs_delta
+    for sig, t in ((0.5, 30 / 365), (0.8, 7 / 365), (0.45, 0.5)):
+        kc = float(be.strike_from_delta(60_000, sig, t, True))
+        kp = float(be.strike_from_delta(60_000, sig, t, False))
+        _approx(bs_delta(60_000, kc, t, sig, True), 0.25, 1e-9)
+        _approx(bs_delta(60_000, kp, t, sig, False), -0.25, 1e-9)
+        assert kp < 60_000 < kc
+
+
+def test_backbone_rr_signs():
+    t = 30 / 365
+    _approx(be.backbone_rr(0.5, t, 1.0), 0.0, 1e-12)          # no base effect: flat smile
+    assert be.backbone_rr(0.5, t, 0.65) < 0                     # beta < 1: puts over calls
+    assert be.backbone_rr(0.5, t, 0.0) < be.backbone_rr(0.5, t, 0.65)
+    assert be.backbone_rr(0.5, t, 1.3) > 0
+    hb = pd.DataFrame({"Horizon": ["1d changes", "7d changes", "30d changes", "Multi-year levels (daily)"],
+                       "beta": [0.8, 0.7, 0.9, 0.78], "beta (spot down only)": [0.3, -0.3, 0.1, np.nan]})
+    _approx(be.beta_for_tenor(hb, 7), 0.7)
+    _approx(be.beta_for_tenor(hb, 500), 0.9)                     # clamped
+    assert 0.7 < be.beta_for_tenor(hb, 14) < 0.9
+
+
+def test_rr_tables_on_recorded_snapshots():
+    snaps = _rr_snaps()
+    betas = {"Note": lambda d: 0.65, "Flat": lambda d: 1.0}
+    h = be.rr_history(snaps, betas)
+    assert {"mkt_7", "mkt_30", "mkt_90", "res_30|Note", "bb_30|Flat"} <= set(h.columns)
+    np.testing.assert_allclose(h["bb_30|Flat"].dropna(), 0.0, atol=1e-9)
+    np.testing.assert_allclose(h["res_30|Flat"].dropna(), h["mkt_30"].dropna())
+    last = snaps.iloc[-1]
+    vols = {k: {d: float(last[f"{k}_{d}"]) for d in (7, 30, 90)} for k in ("atm", "call25", "put25")}
+    t = be.live_rr_table(vols, betas)
+    assert list(t["DTE"]) == [7, 30, 90]
+    _approx(t.loc[1, "Market RR"], (last["call25_30"] - last["put25_30"]) * 100, 1e-9)
+    _approx(t.loc[1, "Residual | Note"], t.loc[1, "Market RR"] - t.loc[1, "Backbone RR | Note"], 1e-12)
+    hd = be.daily_last(h)
+    assert hd.index.tz is None and hd.index.is_unique
+    assert be.rr_read(-3) == "Puts rich vs backbone" and be.rr_read(3) == "Puts cheap vs backbone"
+
+
 def test_page_registered():
     src = (ROOT / "pages" / "15_Base_Effect.py").read_text(encoding="utf-8")
     assert src.count("st.set_page_config(") == 1 and "be.cached_analysis" in src
@@ -191,9 +239,14 @@ def test_page_renders_on_real_data(monkeypatch):
     from streamlit.testing.v1 import AppTest
     iv, spot = _real_btc()
     monkeypatch.setattr(be, "_load_inputs", lambda asset: (iv, spot, "test fixture (real Deribit closes)"))
+    snaps = _rr_snaps()
+    last = snaps.iloc[-1]
+    vols = {k: {d: float(last[f"{k}_{d}"]) for d in (7, 30, 90)} for k in ("atm", "call25", "put25")}
+    monkeypatch.setattr(be, "cached_rr_inputs", lambda asset: {"vols": vols, "chain": {}, "spot": None,
+                                                                "snaps": snaps, "error": None})
     at = AppTest.from_file(str(ROOT / "pages" / "15_Base_Effect.py"), default_timeout=120)
     at.run()
     assert not at.exception, at.exception
     assert not [e for e in at.error if "❌" in e.value], [e.value for e in at.error]
     assert len(at.dataframe) >= 4
-    assert len(at.get("plotly_chart")) >= 20       # 10 charts x BTC + ETH
+    assert len(at.get("plotly_chart")) >= 28       # 14 charts x BTC + ETH (no smile without a chain)

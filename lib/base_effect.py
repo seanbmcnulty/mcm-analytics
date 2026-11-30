@@ -419,6 +419,134 @@ def long_btc_spot(data_dir=None, recent: pd.Series | None = None) -> pd.Series:
     return s[~s.index.duplicated(keep="last")]
 
 
+# ============================================================================
+# Risk reversals vs the base-effect backbone
+# ----------------------------------------------------------------------------
+# If vol follows spot as sigma(S) = sigma_ATM x (S / S0)^(beta - 1), a smile that
+# only reflected that backbone would price a 25-delta strike K at
+# sigma_ATM x (K / S)^(beta - 1). The backbone RR (call minus put, vol points)
+# is what the base effect alone "explains"; market RR minus backbone RR is the
+# extra put premium (spot-vol correlation / crash premium in the SABR split).
+# ============================================================================
+
+RR_TENORS = (7, 30, 90)
+RR_DELTA = 0.25
+_Z25 = 0.6744897501960817            # N^-1(0.75)
+
+
+def strike_from_delta(spot, sigma, t_years, is_call: bool, delta: float = RR_DELTA):
+    """Strike with |BS delta| = delta (r = 0, spot delta, the convention in lib/surface.bs_delta)."""
+    from scipy.stats import norm
+    sigma, t = np.asarray(sigma, float), np.asarray(t_years, float)
+    d1 = norm.ppf(delta) if is_call else norm.ppf(1 - delta)
+    sq = sigma * np.sqrt(t)
+    return np.asarray(spot, float) * np.exp(-d1 * sq + 0.5 * sq * sq)
+
+
+def backbone_vol(sigma_atm, strike, spot, beta):
+    return np.asarray(sigma_atm, float) * (np.asarray(strike, float) / np.asarray(spot, float)) ** (np.asarray(beta, float) - 1.0)
+
+
+def backbone_rr(sigma_atm, t_years, beta, sigma_call=None, sigma_put=None):
+    """Base-effect RR in vol points for 25-delta strikes. Strikes come from each
+    wing's own market vol when given (else from sigma_atm). Spot cancels out."""
+    sc = sigma_atm if sigma_call is None else sigma_call
+    sp = sigma_atm if sigma_put is None else sigma_put
+    kc = strike_from_delta(1.0, sc, t_years, True)
+    kp = strike_from_delta(1.0, sp, t_years, False)
+    return 100 * (backbone_vol(sigma_atm, kc, 1.0, beta) - backbone_vol(sigma_atm, kp, 1.0, beta))
+
+
+def beta_for_tenor(hb: pd.DataFrame, dte: float, col: str = "beta") -> float:
+    """Local beta interpolated in log-days between the h-day change estimates (clamped)."""
+    rows = hb[hb["Horizon"].str.endswith("d changes")]
+    h = rows["Horizon"].str.replace("d changes", "", regex=False).astype(float).to_numpy()
+    b = rows[col].to_numpy(float)
+    ok = np.isfinite(b)
+    if not ok.any():
+        return float("nan")
+    return float(np.interp(np.log(max(float(dte), 1.0)), np.log(h[ok]), b[ok]))
+
+
+def rr_betas(base: dict) -> dict:
+    """name -> function(dte) giving the beta used for the backbone RR."""
+    hb = base["horizon_betas"]
+    return {
+        f"Fitted beta {base['beta_now']:.2f}": lambda d: base["beta_now"],
+        f"Note beta {PAPER_BETA:.2f}": lambda d: PAPER_BETA,
+        "Horizon beta (all moves)": lambda d: beta_for_tenor(hb, d, "beta"),
+        "Horizon beta (spot down)": lambda d: beta_for_tenor(hb, d, "beta (spot down only)"),
+    }
+
+
+def live_rr_table(vols: dict, betas: dict, min_dte: int = 2) -> pd.DataFrame:
+    """Per listed expiry: market 25d RR vs backbone RR for each beta. ``vols`` is
+    lib.surface.option_vols_by_dte output (decimal IVs keyed by DTE)."""
+    rows = []
+    for dte in sorted(vols.get("atm", {})):
+        a, c, p = (vols.get(k, {}).get(dte) for k in ("atm", "call25", "put25"))
+        if dte < min_dte or not all(v is not None and np.isfinite(v) and v > 0 for v in (a, c, p)):
+            continue
+        t = dte / 365.0
+        row = {"DTE": int(dte), "ATM": a * 100, "25d call": c * 100, "25d put": p * 100,
+               "Call strike / spot": float(strike_from_delta(1.0, c, t, True)),
+               "Put strike / spot": float(strike_from_delta(1.0, p, t, False)),
+               "Market RR": (c - p) * 100}
+        for name, fn in betas.items():
+            b = fn(dte)
+            row[f"beta | {name}"] = b
+            row[f"Backbone RR | {name}"] = float(backbone_rr(a, t, b, c, p))
+            row[f"Residual | {name}"] = row["Market RR"] - row[f"Backbone RR | {name}"]
+        rows.append(row)
+    return pd.DataFrame(rows)
+
+
+def rr_history(snaps: pd.DataFrame, betas: dict, tenors=RR_TENORS) -> pd.DataFrame:
+    """Constant-tenor RR history from the recorded surface snapshots (atm_/call25_/put25_<dte>
+    columns): market RR, backbone RR and residual per tenor and beta, one row per snapshot."""
+    out = pd.DataFrame(index=snaps.index)
+    for d in tenors:
+        cols = [f"atm_{d}", f"call25_{d}", f"put25_{d}"]
+        if not all(c in snaps.columns for c in cols):
+            continue
+        a, c, p = (pd.to_numeric(snaps[k], errors="coerce") for k in cols)
+        ok = (a > 0) & (c > 0) & (p > 0)
+        t = d / 365.0
+        out[f"mkt_{d}"] = ((c - p) * 100).where(ok)
+        for name, fn in betas.items():
+            bb = pd.Series(backbone_rr(a.where(ok), t, fn(d), c.where(ok), p.where(ok)), index=snaps.index)
+            out[f"bb_{d}|{name}"] = bb
+            out[f"res_{d}|{name}"] = out[f"mkt_{d}"] - bb
+    return out.dropna(how="all")
+
+
+def daily_last(df: pd.DataFrame) -> pd.DataFrame:
+    """Last snapshot per UTC day, index = naive date (matches the DVOL / spot frame)."""
+    idx = pd.DatetimeIndex(df.index)
+    if idx.tz is not None:
+        idx = idx.tz_convert("UTC").tz_localize(None)
+    d = df.set_axis(idx).sort_index()
+    return d.groupby(d.index.normalize()).last()
+
+
+def rr_driver_frame(hist_daily: pd.DataFrame, frame: pd.DataFrame, col: str, lookback: int = 7) -> pd.DataFrame:
+    """Daily RR residual next to the trailing ``lookback``-day spot return (%) and DVOL change (pts)."""
+    f = frame.assign(spot_ret=(frame["spot"] / frame["spot"].shift(lookback) - 1) * 100,
+                     dvol_chg=frame["iv"] - frame["iv"].shift(lookback))
+    j = pd.concat([hist_daily[col].rename("resid"), f[["spot_ret", "dvol_chg", "spot"]]], axis=1, sort=True)
+    return j.dropna()
+
+
+def rr_read(resid: float) -> str:
+    if not np.isfinite(resid):
+        return "n/a"
+    if resid <= -2:
+        return "Puts rich vs backbone"
+    if resid >= 2:
+        return "Puts cheap vs backbone"
+    return "In line with backbone"
+
+
 EVAL_WINDOWS = {"Full history": None, "Last 2 years": 730, "Last 12 months": 365}
 DEFAULT_EVAL = "Full history"
 ANCHOR_MODELS = ("fitted", "paper", "const_dollar")   # models the forecast grid can be built on
@@ -525,5 +653,22 @@ try:
                                 if long is not None else f"Deribit {asset}-PERPETUAL daily closes")
         res["source"] = source
         return res
+
+    @st.cache_data(ttl=120, show_spinner=False)   # TTL_LONG tier: full option chain
+    def cached_rr_inputs(asset: str) -> dict:
+        """Live option vols by DTE, the raw chain for smiles, and recorded surface snapshots."""
+        from lib import surface, history
+        out = {"vols": {}, "chain": {}, "spot": None, "snaps": None, "error": None}
+        try:
+            out["vols"] = surface.option_vols_by_dte(asset)
+            spot, by_dte = surface.parse_chain(asset)
+            out["spot"], out["chain"] = spot, {int(k): v for k, v in (by_dte or {}).items()}
+        except Exception as exc:
+            out["error"] = f"live chain: {type(exc).__name__}"
+        try:
+            out["snaps"] = history.load_snapshots(asset, 400)
+        except Exception:
+            out["snaps"] = None
+        return out
 except ImportError:  # pragma: no cover
     pass

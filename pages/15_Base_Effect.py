@@ -31,7 +31,10 @@ st.set_page_config(page_title="Base Effect", page_icon="➗", layout="wide", ini
 
 # Chart heights in px (~1.5x the first version, 30 Nov 2026, at Sean's request).
 H = {"history": 840, "scatter": 650, "beta": 650, "tracking": 650, "residual": 550, "grid": 720,
-     "decomp": 600, "annual": 650, "horizon_beta": 560, "corr": 560}
+     "decomp": 600, "annual": 650, "horizon_beta": 560, "corr": 560,
+     "rr_term": 620, "rr_resid": 560, "rr_hist": 650, "rr_smile": 650, "rr_scatter": 560}
+RR_COLORS = ["#3790C7", "#FFC107", "#4CAF50", "#AB47BC"]
+RR_DEFAULT_BETA = "Horizon beta (all moves)"
 ASSET_NAMES = {"BTC": "₿ Bitcoin (BTC)", "ETH": "⟠ Ethereum (ETH)"}
 COL = {"fitted": "#3790C7", "paper": "#FFC107", "const_dollar": "#F44336", "no_effect": "#9aa4b2",
        "actual": "#E91E63", "accent": "#AB47BC"}   # mid-tone colours: readable on light and dark themes
@@ -270,6 +273,180 @@ def fig_annual(res: dict, asset: str) -> go.Figure:
     return fig
 
 
+def _rr_names(t: pd.DataFrame) -> list[str]:
+    return [c.split(" | ", 1)[1] for c in t.columns if c.startswith("Backbone RR | ")]
+
+
+def fig_rr_term(t: pd.DataFrame, asset: str) -> go.Figure:
+    fig = go.Figure()
+    fig.add_trace(go.Scatter(x=t["DTE"], y=t["Market RR"], mode="lines+markers", name="Market 25d RR (call − put)",
+                             line=dict(color=COL["actual"], width=3), marker=dict(size=8),
+                             hovertemplate="%{x}d<br>Market RR %{y:+.2f}<extra></extra>"))
+    for name, c in zip(_rr_names(t), RR_COLORS):
+        fig.add_trace(go.Scatter(x=t["DTE"], y=t[f"Backbone RR | {name}"], mode="lines+markers", name=f"Backbone: {name}",
+                                 line=dict(color=c, width=2, dash="dash"),
+                                 hovertemplate=f"%{{x}}d<br>{name} %{{y:+.2f}}<extra></extra>"))
+    fig.add_hline(y=0, line_color="#9aa4b2", line_width=1)
+    fig.update_layout(**PLOTLY_LAYOUT, height=H["rr_term"], hovermode="x unified",
+                      title=f"{asset}: market 25-delta risk reversal vs the RR the base-effect backbone implies, by expiry",
+                      xaxis_title="Days to expiry (log scale)", xaxis_type="log", yaxis_title="RR (vol pts)",
+                      legend=dict(orientation="h", y=-0.15))
+    return fig
+
+
+def fig_rr_resid(t: pd.DataFrame, asset: str) -> go.Figure:
+    fig = go.Figure()
+    x = t["DTE"].map(lambda d: f"{d}d")
+    for name, c in zip(_rr_names(t), RR_COLORS):
+        fig.add_trace(go.Bar(x=x, y=t[f"Residual | {name}"], name=name, marker_color=c,
+                             hovertemplate=f"%{{x}}<br>{name}: %{{y:+.2f}}<extra></extra>"))
+    fig.add_hline(y=0, line_color="#9aa4b2", line_width=1)
+    fig.update_layout(**PLOTLY_LAYOUT, height=H["rr_resid"], barmode="group",
+                      title=f"{asset}: RR residual = market − backbone (negative = puts richer than the base effect explains)",
+                      xaxis_title="Expiry (days)", yaxis_title="Residual (vol pts)", legend=dict(orientation="h", y=-0.15))
+    return fig
+
+
+def fig_rr_hist(h: pd.DataFrame, frame: pd.DataFrame, beta_name: str, asset: str) -> go.Figure:
+    fig = make_subplots(specs=[[{"secondary_y": True}]])
+    for d, c in zip(be.RR_TENORS, ("#26A69A", COL["actual"], "#3790C7")):
+        col = f"res_{d}|{beta_name}"
+        if col in h:
+            sr = h[col].dropna()
+            fig.add_trace(go.Scatter(x=sr.index, y=sr.values, mode="lines", name=f"{d}d residual", line=dict(color=c, width=1.4),
+                                     hovertemplate=f"{d}d residual %{{y:+.2f}}<extra></extra>"), secondary_y=False)
+    if "mkt_30" in h:
+        m = h["mkt_30"].dropna()
+        fig.add_trace(go.Scatter(x=m.index, y=m.values, mode="lines", name="30d market RR", line=dict(color="#9aa4b2", width=1, dash="dot"),
+                                 hovertemplate="30d market RR %{y:+.2f}<extra></extra>"), secondary_y=False)
+    if len(h):
+        start = pd.Timestamp(h.index.min())
+        start = start.tz_convert("UTC").tz_localize(None) if start.tzinfo else start
+        sp = frame.loc[frame.index >= start.normalize(), "spot"]
+        fig.add_trace(go.Scatter(x=sp.index, y=sp.values, mode="lines", name="Spot (daily close, rhs)",
+                                 line=dict(color=ASSET_COLORS.get(asset), width=2),
+                                 hovertemplate="Spot $%{y:,.2f}<extra></extra>"), secondary_y=True)
+    fig.add_hline(y=0, line_color="#9aa4b2", line_width=1)
+    fig.update_layout(**PLOTLY_LAYOUT, height=H["rr_hist"], hovermode="x unified",
+                      title=f"{asset}: RR residual history vs backbone ({beta_name}), recorded 15-minute surface snapshots",
+                      legend=dict(orientation="h", y=-0.15))
+    fig.update_yaxes(title_text="Residual / RR (vol pts)", secondary_y=False)
+    fig.update_yaxes(title_text="Spot (USD)", secondary_y=True, showgrid=False)
+    fig.update_xaxes(title_text="Time (UTC)")
+    return fig
+
+
+def fig_rr_smile(chain: dict, spot: float, dte: int, row: pd.Series, betas: dict, asset: str) -> go.Figure | None:
+    opts = chain.get(int(dte)) or []
+    otm = sorted([(k, iv) for k, iv, tp, _ in opts if iv and iv > 0 and ((tp == "P" and k < spot) or (tp == "C" and k >= spot))])
+    if len(otm) < 4:
+        return None
+    k = np.array([o[0] for o in otm]); v = np.array([o[1] for o in otm]) * 100
+    keep = (k > spot * 0.5) & (k < spot * 1.8)
+    k, v = k[keep], v[keep]
+    fig = go.Figure()
+    fig.add_trace(go.Scatter(x=k, y=v, mode="lines+markers", name="Market smile (OTM mark IV)", line=dict(color=COL["actual"], width=2.5),
+                             marker=dict(size=6), hovertemplate="K %{x:,.2f}<br>IV %{y:.2f}<extra></extra>"))
+    kk = np.linspace(k.min(), k.max(), 80)
+    for (name, fn), c in zip(betas.items(), RR_COLORS):
+        fig.add_trace(go.Scatter(x=kk, y=be.backbone_vol(row["ATM"], kk, spot, fn(dte)), mode="lines",
+                                 name=f"Backbone: {name} (beta {fn(dte):.2f})", line=dict(color=c, width=2, dash="dash"),
+                                 hovertemplate=f"{name} %{{y:.2f}}<extra></extra>"))
+    for x_, lab in ((spot, "spot"), (spot * row["Call strike / spot"], "25d call"), (spot * row["Put strike / spot"], "25d put")):
+        fig.add_vline(x=x_, line_dash="dot", line_color="#9aa4b2", annotation_text=lab, annotation_position="top")
+    fig.update_layout(**PLOTLY_LAYOUT, height=H["rr_smile"], hovermode="x unified",
+                      title=f"{asset}: {dte}-day smile vs base-effect backbone sigma(K) = sigma_ATM × (K/S)^(beta − 1)",
+                      xaxis_title="Strike (USD)", yaxis_title="Implied vol (vol pts)", legend=dict(orientation="h", y=-0.15))
+    return fig
+
+
+def fig_rr_scatter(df: pd.DataFrame, asset: str, tenor: int, lookback: int) -> go.Figure | None:
+    if len(df) < 10:
+        return None
+    fig = make_subplots(rows=1, cols=2, horizontal_spacing=0.08,
+                        subplot_titles=(f"vs trailing {lookback}d spot return (corr {df['resid'].corr(df['spot_ret']):+.2f})",
+                                        f"vs trailing {lookback}d DVOL change (corr {df['resid'].corr(df['dvol_chg']):+.2f})"))
+    for i, (col, lab) in enumerate((("spot_ret", "Spot return (%)"), ("dvol_chg", "DVOL change (pts)")), start=1):
+        x, y = df[col].to_numpy(), df["resid"].to_numpy()
+        fig.add_trace(go.Scatter(x=x, y=y, mode="markers", showlegend=False, text=df.index.strftime("%d %b %Y"),
+                                 marker=dict(size=8, color=np.arange(len(x)), colorscale="Viridis", opacity=0.8),
+                                 hovertemplate="%{text}<br>x %{x:+.2f}<br>residual %{y:+.2f}<extra></extra>"), row=1, col=i)
+        b = np.polyfit(x, y, 1)
+        xs = np.linspace(x.min(), x.max(), 20)
+        fig.add_trace(go.Scatter(x=xs, y=np.polyval(b, xs), mode="lines", showlegend=False, line=dict(color=COL["accent"], width=2),
+                                 hoverinfo="skip"), row=1, col=i)
+        fig.update_xaxes(title_text=lab, row=1, col=i)
+    fig.update_yaxes(title_text=f"{tenor}d RR residual (vol pts)", row=1, col=1)
+    fig.update_layout(**PLOTLY_LAYOUT, height=H["rr_scatter"],
+                      title=f"{asset}: what moves the {tenor}d RR residual (daily, colour = time, darker = older)")
+    fig.update_layout(margin=dict(l=40, r=20, t=100, b=40))
+    return fig
+
+
+def rr_table(t: pd.DataFrame, beta_name: str) -> "pd.io.formats.style.Styler":
+    names = _rr_names(t)
+    cols = ["DTE", "ATM", "25d call", "25d put", "Market RR"] + [f"Backbone RR | {n}" for n in names] + [f"Residual | {n}" for n in names]
+    out = t[cols].copy()
+    out["Read"] = t[f"Residual | {beta_name}"].map(be.rr_read)
+    fmt = {c: "{:.2f}" for c in cols if c != "DTE"}
+    return out.style.format(fmt)
+
+
+def render_rr(asset: str, res: dict, rr: dict | None) -> None:
+    st.subheader("Risk reversals vs the base-effect backbone")
+    if not rr or not rr.get("vols", {}).get("atm"):
+        st.info(f"Live Deribit option chain unavailable for {asset} right now"
+                + (f" ({rr['error']})" if rr and rr.get("error") else "") + ".")
+        return
+    betas = be.rr_betas(res)
+    t = be.live_rr_table(rr["vols"], betas)
+    if t.empty:
+        st.info("No expiries with ATM and 25-delta vols right now.")
+        return
+    names = list(betas)
+    c1, c2 = st.columns(2)
+    with c1:
+        beta_name = st.selectbox("Backbone for the read / history", names, index=names.index(RR_DEFAULT_BETA),
+                                 key=f"rr_beta_{asset}", help="Horizon beta interpolates the h-day-change betas to each expiry.")
+    with c2:
+        dtes = list(t["DTE"])
+        exp = st.selectbox("Expiry for the smile chart", dtes, index=int(np.argmin([abs(d - 30) for d in dtes])),
+                           format_func=lambda d: f"{d} days", key=f"rr_exp_{asset}")
+    ref = t.iloc[int(np.argmin([abs(d - 30) for d in t["DTE"]]))]
+    mk, bb, rs = ref["Market RR"], ref[f"Backbone RR | {beta_name}"], ref[f"Residual | {beta_name}"]
+    share = bb / mk * 100 if mk else float("nan")
+    st.markdown(f"**Read ({int(ref['DTE'])}-day expiry, {beta_name}, beta {ref[f'beta | {beta_name}']:.2f}):** market 25d RR "
+                f"**{mk:+.2f}** vs backbone **{bb:+.2f}**, residual **{rs:+.2f}** vol pts → **{be.rr_read(rs)}**. "
+                f"The base effect accounts for {share:.2f}% of the skew; the rest is the extra put premium "
+                "(spot-vol correlation / crash premium in the report's SABR split).")
+    _show(fig_rr_term(t, asset), f"be_rr_term_{asset}")
+    _show(fig_rr_resid(t, asset), f"be_rr_resid_{asset}")
+    st.dataframe(rr_table(t, beta_name), hide_index=True, width="stretch", height=_height(len(t)))
+    st.caption("Backbone RR: 25-delta call and put strikes from each wing's own market vol (r = 0, spot delta, as in the "
+               "rest of the app), priced on sigma(K) = sigma_ATM × (K/S)^(beta − 1). Market RR = 25d call IV − 25d put IV. "
+               f"Live Deribit chain (cached up to 2 minutes). Read: residual ≤ −2 puts rich, ≥ +2 puts cheap.")
+    fig = fig_rr_smile(rr.get("chain") or {}, rr.get("spot") or float(res["frame"]["spot"].iloc[-1]), int(exp),
+                       t[t["DTE"] == exp].iloc[0], betas, asset)
+    _show(fig, f"be_rr_smile_{asset}")
+    snaps = rr.get("snaps")
+    if snaps is None or snaps.empty:
+        st.info("No recorded surface snapshots available for the RR history.")
+        return
+    h = be.rr_history(snaps, betas)
+    if h.empty:
+        st.info("Recorded snapshots have no ATM / 25-delta columns.")
+        return
+    _show(fig_rr_hist(h, res["frame"], beta_name, asset), f"be_rr_hist_{asset}")
+    hd = be.daily_last(h)
+    col = f"res_30|{beta_name}"
+    if col in hd:
+        df = be.rr_driver_frame(hd, res["frame"], col, 7)
+        _show(fig_rr_scatter(df, asset, 30, 7), f"be_rr_scatter_{asset}")
+        st.caption(f"History: {len(h):,} recorded snapshots, {h.index.min():%d %b %Y} – {h.index.max():%d %b %Y %H:%M} UTC "
+                   f"(constant 7/30/90-day tenors from the GitHub Actions surface recorder). Scatter: last snapshot each UTC "
+                   f"day ({len(df)} days) against the Deribit perp and DVOL daily closes.")
+
+
 # ============================================================================
 # TABLES
 # ============================================================================
@@ -396,6 +573,11 @@ Every number on this page is computed from our own data, not taken from the repo
 **Decomposition.** Because DVOL = dollar vol ÷ spot, ln(DVOL2/DVOL1) = ln(S1/S2) + ln(D2/D1) exactly: the first term is the
 pure base effect (what constant dollar vol gives), the second the genuine change in dollar vol.
 
+**Risk reversals vs backbone.** If the smile only reflected the base effect, a strike K would trade at
+sigma_ATM × (K/S)^(beta − 1), so a 25-delta RR of call minus put follows from beta alone (the "backbone RR").
+Market RR minus backbone RR is the extra put premium: the spot-vol correlation / crash-premium part of skew in the
+report's SABR split. History uses the recorded 15-minute surface snapshots (since Aug 2026).
+
 **Reading the bands.** The grid is conditional: *if* spot is at that level in {horizon} days, this is where DVOL has tended to settle.
 It is not a forecast of spot. Overlapping windows mean the forecasts are not independent; treat the stats as indicative.
 """)
@@ -476,6 +658,7 @@ def render_asset(asset: str, res: dict) -> None:
     st.markdown("**Projections at fixed spot levels** (anchored at today's spot and DVOL; closest year = the year in our "
                 "DVOL history whose average spot is nearest that level, for reference)")
     st.dataframe(projections_table(res), hide_index=True, width="stretch")
+    render_rr(asset, res, res.get("rr"))
     st.markdown("---")
 
 
@@ -506,6 +689,10 @@ def main() -> None:
         for a in assets:
             try:
                 results[a] = be.view(be.cached_analysis(a), int(horizon), model, be.EVAL_WINDOWS[window])
+                try:
+                    results[a]["rr"] = be.cached_rr_inputs(a)
+                except Exception as exc:
+                    results[a]["rr"] = {"vols": {}, "error": type(exc).__name__}
             except Exception as exc:
                 st.error(f"❌ {a}: could not build the base-effect model ({exc}).")
     if results:
