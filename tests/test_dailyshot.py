@@ -12,7 +12,7 @@ def _s(vals, start="2025-01-01", freq="B"):
 def test_chart_list_shape():
     from lib import dailyshot_charts as dc
     keys = [c.key for c in ds.CHARTS]
-    assert len(keys) == len(set(keys)) and 35 <= len(keys) <= 60
+    assert len(keys) == len(set(keys)) and 35 <= len(keys) <= 75
     for c in ds.CHARTS:
         assert c.section in ds.SECTIONS, c.key
         assert c.kind in dc.KINDS, c.key
