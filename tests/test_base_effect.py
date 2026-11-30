@@ -1,0 +1,138 @@
+"""Base effect in implied vol (lib/base_effect.py, pages/15_Base_Effect.py)."""
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+
+from lib import base_effect as be
+
+ROOT = Path(__file__).resolve().parent.parent
+FIX = Path(__file__).parent / "fixtures" / "dvol_utc_3y_to_20261128.csv"   # real Deribit DVOL closes
+SPOT = ROOT / "data" / "deribit_btc_daily.csv"                             # real Deribit BTC closes
+
+
+def _approx(a, b, tol=1e-6):
+    assert abs(float(a) - float(b)) <= tol, (a, b)
+
+
+def _real_btc():
+    iv = pd.read_csv(FIX, parse_dates=["date"]).set_index("date")["DVOL_BTC_UTC"].astype(float)
+    sp = pd.read_csv(SPOT, parse_dates=["timestamp"])
+    spot = pd.Series(sp["close"].astype(float).values, index=sp["timestamp"].dt.normalize().values)
+    return iv, spot[~spot.index.duplicated(keep="last")]
+
+
+def _synthetic(beta=0.6, n=900, noise=0.0, seed=0):
+    """Spot path and an IV series that follows dollar vol = c * spot^beta exactly (plus optional noise)."""
+    rng = np.random.default_rng(seed)
+    idx = pd.date_range("2022-01-01", periods=n, freq="D")
+    spot = pd.Series(30000 * np.exp(np.cumsum(rng.normal(0, 0.03, n))), index=idx)
+    dv = 15000 * (spot / 30000) ** beta * np.exp(rng.normal(0, noise, n))
+    return 100 * dv / spot, spot
+
+
+def test_note_grid_is_reproduced():
+    # The note's table: anchored at $60k and 52.2 vol.
+    for s, steady, const in ((50_000, 55.6, 62.6), (40_000, 60.1, 78.3), (30_000, 66.5, 104.4), (20_000, 76.7, 156.6)):
+        # within 0.1 of the note's printed (rounded) figures
+        assert abs(float(be.base_effect_vol(52.2, 60_000, s, 0.65)) - steady) <= 0.11
+        assert abs(float(be.base_effect_vol(52.2, 60_000, s, 0.0)) - const) <= 0.11
+    _approx(be.base_effect_vol(52.2, 60_000, 60_000, 0.65), 52.2)
+
+
+def test_fit_recovers_beta_and_dollar_vol():
+    iv, spot = _synthetic(beta=0.6)
+    f = be.build_frame(iv, spot)
+    _approx(f["dollar_vol"].iloc[0], f["iv"].iloc[0] / 100 * f["spot"].iloc[0])
+    fit = be.fit_elasticity(f["spot"], f["dollar_vol"])
+    _approx(fit["beta"], 0.6, 1e-9)
+    _approx(fit["r2"], 1.0, 1e-9)
+    noisy = be.build_frame(*_synthetic(beta=0.6, noise=0.05, seed=3))
+    fit2 = be.fit_elasticity(noisy["spot"], noisy["dollar_vol"])
+    assert abs(fit2["beta"] - 0.6) < 3 * fit2["beta_se"] + 0.02 and fit2["beta_se"] > 0
+
+
+def test_expanding_and_rolling_beta_match_ols():
+    f = be.build_frame(*_synthetic(beta=0.7, noise=0.05, seed=1))
+    eb = be.expanding_beta(f, min_days=100)
+    assert eb.iloc[:99].isna().all()
+    _approx(eb.iloc[399], be.fit_elasticity(f["spot"].iloc[:400], f["dollar_vol"].iloc[:400])["beta"], 1e-8)
+    rb = be.rolling_beta(f, window=200)
+    _approx(rb.iloc[-1], be.fit_elasticity(f["spot"].iloc[-200:], f["dollar_vol"].iloc[-200:])["beta"], 1e-8)
+
+
+def test_walk_forward_has_no_look_ahead_and_perfect_model_wins():
+    f = be.build_frame(*_synthetic(beta=0.5, noise=0.0, seed=2))
+    wf = be.walk_forward(f, 30, min_days=200)
+    assert (wf["target"] > wf.index).all()
+    assert len(wf) == len(f) - 200 - 30 + 1
+    # beta at each origin uses data up to that origin only
+    t = wf.index[10]
+    _approx(wf.loc[t, "beta"], be.fit_elasticity(f.loc[:t, "spot"], f.loc[:t, "dollar_vol"])["beta"], 1e-8)
+    np.testing.assert_allclose(wf["fitted"], wf["actual"], rtol=1e-9)
+    st = be.oos_stats(wf).set_index("model")
+    assert st.loc["fitted", "RMSE (vol pts)"] < 1e-6
+    _approx(st.loc["no_effect", "OOS R2 vs no effect (%)"], 0.0)
+    assert st.loc["fitted", "OOS R2 vs no effect (%)"] > 99
+    assert np.isnan(st.loc["no_effect", "Direction hit rate (%)"])
+
+
+def test_forecast_grid_and_bands():
+    q = {0.1: -0.2, 0.25: -0.1, 0.5: 0.0, 0.75: 0.1, 0.9: 0.2}
+    g = be.forecast_grid(60_000, 50.0, 0.7, q)
+    assert list(g["move_pct"]) == list(range(-30, 31, 5))
+    now = g[g["move_pct"] == 0].iloc[0]
+    for c in ("fitted", "paper", "const_dollar", "no_effect", "q50"):
+        _approx(now[c], 50.0)
+    assert (np.diff(g["fitted"]) < 0).all()           # beta < 1: vol rises as spot falls
+    assert (g["q10"] < g["q25"]).all() and (g["q75"] < g["q90"]).all()
+    _approx(g["q90"].iloc[0], g["fitted"].iloc[0] * np.exp(0.2))
+    _approx(g["dollar_vol"].iloc[0], g["fitted"].iloc[0] / 100 * g["spot"].iloc[0])
+
+
+def test_decompose_and_verdict():
+    idx = pd.date_range("2026-01-01", periods=31, freq="D")
+    f = be.build_frame(pd.Series(40.0, index=idx).where(idx < idx[-1], 60.0),
+                       pd.Series(80_000.0, index=idx).where(idx < idx[-1], 60_000.0))
+    d = be.decompose_change(f, 0.0, 30)
+    _approx(d["mechanical"] + d["residual"], d["total"])
+    _approx(d["expected"], 40 * 80 / 60)
+    _approx(d["spot_move_pct"], -25.0)
+    q = {0.1: -0.2, 0.25: -0.1, 0.5: 0.0, 0.75: 0.1, 0.9: 0.2}
+    assert be.verdict(0.0, q).startswith("Base effect")
+    assert be.verdict(0.3, q).startswith("New risk")
+    assert be.verdict(-0.3, q).startswith("Contraction")
+    assert be.verdict(0.15, q).startswith("Mostly")
+
+
+def test_real_btc_history():
+    iv, spot = _real_btc()
+    base = be.analyse(iv, spot)
+    res = be.view(base, 30)
+    assert 0.3 < res["fit"]["beta"] < 1.1
+    st = res["stats"].set_index(["Horizon", "model"])
+    # constant dollar vol overshoots badly at 90 days; the walk-forward beta does not
+    assert st.loc[("90d", "fitted"), "RMSE (vol pts)"] < st.loc[("90d", "const_dollar"), "RMSE (vol pts)"]
+    assert len(res["grid"]) == 13 and res["grid"]["fitted"].notna().all()
+    recent = be.view(base, 30, "paper", 365)
+    assert recent["beta"] == be.PAPER_BETA and recent["wf"]["target"].iloc[0] > res["wf"]["target"].iloc[0]
+    assert recent["grid"]["fitted"].equals(recent["grid"]["paper"])
+    assert set(res["yearly"]["Year"]) >= {"2024", "2025", "2026"}
+
+
+def test_page_registered():
+    src = (ROOT / "pages" / "15_Base_Effect.py").read_text(encoding="utf-8")
+    assert src.count("st.set_page_config(") == 1 and "be.cached_analysis" in src
+    assert '"15 Base Effect"' in (ROOT / "Home.py").read_text(encoding="utf-8")
+
+
+def test_page_renders_on_real_data(monkeypatch):
+    from streamlit.testing.v1 import AppTest
+    iv, spot = _real_btc()
+    monkeypatch.setattr(be, "_load_inputs", lambda asset: (iv, spot, "test fixture (real Deribit closes)"))
+    at = AppTest.from_file(str(ROOT / "pages" / "15_Base_Effect.py"), default_timeout=120)
+    at.run()
+    assert not at.exception, at.exception
+    assert not [e for e in at.error if "❌" in e.value], [e.value for e in at.error]
+    assert len(at.dataframe) >= 4
+    assert len(at.get("plotly_chart")) >= 12       # 6 charts x BTC + ETH

@@ -224,6 +224,8 @@ pages/08_Spot_Vol_Correlation.py  spot vs. CVOL/skew/RR/BF + vol-prediction ense
                                  only (DVOL-dependent); full port from exodus-analytics (2026-09-04)
 pages/10_*.py                   secondary analytics page (macro)
 pages/11_Fear_Greed_Signal.py   contrarian delta-lean backtest vs alternative.me F&G Index
+pages/15_Base_Effect.py        base effect in DVOL (lib/base_effect.py): dollar vol = DVOL x spot, fitted beta,
+                               walk-forward OOS test, settle-vol grid by spot level (BTC/ETH)
 pages/12_IBIT.py               IBIT vs Deribit BTC options lab (Cboe delayed chain), plus the
                                  large-tickets view (recorded OI change, unusual volume,
                                  last-print lean, Deribit block comparison)
@@ -1701,3 +1703,14 @@ level) repeated Macro Vitals' CPI and Treasury-yield charts; `data/fred_CPIAUCSL
 Added from the 27 Nov 2026 Ecoinometrics issue: "ETF flows vs month-start scenarios"
 (eco_more.flow_scenario_backtest) and core services ex-housing PCE (FRED IA001260M) on
 the Macro Vitals PCE chart.
+
+### 2026-11-30 — Base Effect page
+
+`pages/15_Base_Effect.py` + `lib/base_effect.py` implement the AQC Research note
+"The Base Effect in Bitcoin Vol" (30 Nov 2026): dollar vol = DVOL x spot, beta from
+log(dollar vol) on log(spot), vol grid DVOL_now x (S/S_now)^(beta-1). Data is the
+committed DVOL history + live top-up and Deribit perp daily closes (via
+`lib/vol_regime.py` loaders). The page walk-forward tests fitted beta vs the note's
+0.65, constant dollar vol and no base effect at 7/30/90 days, and builds the settle
+grid (-30%..+30% spot) with bands from the selected model's OOS log errors. No
+Telegram/blast registration (not requested). Tests: `tests/test_base_effect.py`.
