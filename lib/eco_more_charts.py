@@ -1,8 +1,8 @@
 """Figures for the five Ecoinometrics-inspired charts added 2026-11-23.
 
 Maths and data live in ``lib.eco_more``. These builders only draw, in the
-page's Ecoinometrics look (``lib.eco_style``), so they match the other tabs
-on screen and in a Telegram export (``fx_style.fig_to_png``).
+page's Ecoinometrics look (``lib.eco_style``: white card, dark type), so
+they match the other charts on screen and in the as-styled Telegram PNG.
 """
 from __future__ import annotations
 

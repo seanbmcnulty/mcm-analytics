@@ -118,3 +118,72 @@ def test_flow_figure_uses_regime_colours_and_light_axes():
     assert any(len(tr.y) == 10 for tr in warmup.data if tr.name == "Unclassified")
     empty = charts.figure_etf_flow_regime(labelled.iloc[0:0])
     assert empty.layout.paper_bgcolor == "white"
+
+
+
+def _is_white(color):
+    c = str(color or "").replace(" ", "").lower()
+    return c in ("white", "#fff", "#ffffff")
+
+
+def _is_light_gray(color):
+    c = str(color or "").replace(" ", "").lower()
+    if not c.startswith("#") or len(c) != 7:
+        return False
+    r, g, b = (int(c[i:i + 2], 16) for i in (1, 3, 5))
+    return min(r, g, b) >= 0xC0 and max(r, g, b) - min(r, g, b) <= 0x20
+
+
+def test_eco_style_white_card_and_readable_axes():
+    """The Eco look is a white card with dark type and a light-gray y-grid.
+
+    Home Telegram sends these figures as-styled (light_theme=False), so the
+    on-screen theme has to stay readable in the PNG as well.
+    """
+    import plotly.graph_objects as go
+    from pathlib import Path
+    from lib import eco_style as es
+
+    assert _is_white(es.BG)
+    assert es.GRID == "#E6E6E6"
+    _assert_dark(es.INK)
+
+    fig = go.Figure(go.Scatter(x=[1, 2, 3], y=[1, 0, 2], name="demo"))
+    es.style(fig, "Bitcoin Demo Chart", "Bitcoin", "A subtitle.", "Notes: test.")
+    fig.update_layout(showlegend=True)
+    assert _is_white(fig.layout.paper_bgcolor)
+    assert _is_white(fig.layout.plot_bgcolor)
+    _assert_dark(fig.layout.font.color)
+    _assert_dark(_font_color(fig.layout.xaxis.tickfont))
+    _assert_dark(_font_color(fig.layout.yaxis.tickfont))
+    _assert_dark(_font_color(fig.layout.xaxis.title.font))
+    _assert_dark(_font_color(fig.layout.yaxis.title.font))
+    _assert_dark(_font_color(fig.layout.legend.font))
+    _assert_dark(_font_color(fig.layout.title.font))
+    assert _is_light_gray(fig.layout.yaxis.gridcolor)
+    assert fig.layout.yaxis.showgrid is True
+
+    src = (Path(__file__).resolve().parent.parent / "page_sections" / "ecoinometrics.py").read_text(encoding="utf-8")
+    assert "blast.send_figs(_pairs, light_theme=False)" in src
+
+
+def test_eco_style_builders_use_white_card():
+    """Charts that go through eco_style.style also land on a white card."""
+    import pandas as pd
+    from lib import eco_charts
+
+    nq = pd.DataFrame({
+        "date": pd.date_range("2024-01-01", periods=5),
+        "value": [100.0, 101.0, 102.0, 103.0, 104.0],
+        "sma": [99.0, 99.5, 100.0, 100.5, 101.0],
+        "gap": [0.01, 0.015, 0.02, 0.025, 0.03],
+    })
+    fig = eco_charts.figure_nasdaq_sma(nq)
+    assert _is_white(fig.layout.paper_bgcolor)
+    assert _is_white(fig.layout.plot_bgcolor)
+    _assert_dark(fig.layout.font.color)
+    _assert_dark(_font_color(fig.layout.legend.font))
+
+    empty = eco_charts.figure_nasdaq_sma(nq.iloc[0:0])
+    assert _is_white(empty.layout.paper_bgcolor)
+    _assert_dark(empty.layout.font.color)
