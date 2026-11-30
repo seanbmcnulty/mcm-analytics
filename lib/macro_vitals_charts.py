@@ -3,7 +3,7 @@
 One builder per chart ``kind``; each takes (chart, Ctx) and returns (figure, info).
 ``info`` carries ``as_of`` (last data date), ``source`` (human-readable source
 with live / committed-CSV status) and ``latest`` (the latest values, as text).
-Same white house style as the Daily Shot page (``lib.dailyshot_charts.style``).
+Same white house style as the Daily Shot part of MCM Macro Charts (``lib.dailyshot_charts.style``).
 """
 from __future__ import annotations
 

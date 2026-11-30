@@ -25,7 +25,7 @@ The app will open at `http://localhost:8020`.
 | 8 | **Spot-Vol Correlation** | DVOL vs spot price analysis (BTC/ETH) |
 | 10 | **Macro Event Impact** | CPI/FOMC/NFP surprise z-scores + price reactions |
 | 12 | **IBIT** | IBIT (iShares Bitcoin ETF) options vs Deribit BTC options: vol surface, skew, term structure, OI, gamma/max pain, implied distribution. Free Cboe delayed chain snapshot (no trade tape) |
-| 13 | **MCM Macro Charts** | One scrolling page in three parts: Macro Vitals (US inflation, labour, growth, rates, Fed path odds, dollar, financial conditions; FRED + Kalshi), our Ecoinometrics-style BTC/ETF/macro charts, and our 10x Research chart rebuilds. Part scripts live in `page_sections/` |
+| 13 | **MCM Macro Charts** | Every macro chart on one scrolling page in four parts, with duplicates removed: Macro Vitals (US inflation, labour, growth, rates, Fed path odds, dollar, financial conditions; FRED + Kalshi), our Daily Shot-style global markets book (regions, equities, credit, commodities, energy, crypto; Yahoo + FRED + Deribit), our Ecoinometrics-style BTC/ETF/macro charts, and our 10x Research chart rebuilds. Part scripts live in `page_sections/` |
 
 ## Asset Universe
 
@@ -133,7 +133,7 @@ mcm-analytics/
 │   ├── 07_Regime_Identifier.py
 │   ├── 08_Spot_Vol_Correlation.py
 │   ├── 10_Macro_Event_Impact.py
-│   └── 13_MCM_Macro_Charts.py     # runs page_sections/{macro_vitals,ecoinometrics,tenx}.py
+│   └── 13_MCM_Macro_Charts.py     # runs page_sections/{macro_vitals,daily_shot,ecoinometrics,tenx}.py
 ├── page_sections/                 # parts of the MCM Macro Charts page (not pages themselves)
 └── data/
     └── macro_events_calendar.csv  # Bundled macro event calendar

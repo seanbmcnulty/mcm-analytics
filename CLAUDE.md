@@ -224,6 +224,9 @@ pages/08_Spot_Vol_Correlation.py  spot vs. CVOL/skew/RR/BF + vol-prediction ense
                                  only (DVOL-dependent); full port from exodus-analytics (2026-09-04)
 pages/10_*.py                   secondary analytics page (macro)
 pages/11_Fear_Greed_Signal.py   contrarian delta-lean backtest vs alternative.me F&G Index
+pages/13_MCM_Macro_Charts.py   every macro chart on one page: runs page_sections/macro_vitals.py,
+                               daily_shot.py, ecoinometrics.py, tenx.py in that order (no separate
+                               Daily Shot / Ecoinometrics / 10x / Macro Vitals pages any more)
 pages/15_Base_Effect.py        base effect in DVOL (lib/base_effect.py): dollar vol = DVOL x spot, fitted beta,
                                walk-forward OOS test, settle-vol grid by spot level (BTC/ETH)
 pages/12_IBIT.py               IBIT vs Deribit BTC options lab (Cboe delayed chain), plus the
@@ -1703,6 +1706,34 @@ level) repeated Macro Vitals' CPI and Treasury-yield charts; `data/fred_CPIAUCSL
 Added from the 27 Nov 2026 Ecoinometrics issue: "ETF flows vs month-start scenarios"
 (eco_more.flow_scenario_backtest) and core services ex-housing PCE (FRED IA001260M) on
 the Macro Vitals PCE chart.
+
+### 2026-11-30 — Daily Shot rolled into MCM Macro Charts, duplicates removed
+
+Sean: "Daily shot is supposed to be rolled into the MCM macro charts" and "remove the
+duplicates and then just have one big page of all the mcm macro charts".
+`pages/16_Daily_Shot.py` is deleted (the /Daily_Shot URL is gone); its body is now
+`page_sections/daily_shot.py`, drawn as the second part of `pages/13_MCM_Macro_Charts.py`
+(Macro Vitals, Daily Shot, Ecoinometrics, 10x). Same layout as the other parts: Contents
+links, one header per Daily Shot section, a subheader (anchor) per chart, Refresh data in
+an expander (key `ds_refresh`). The Home blast is unchanged (only the Ecoinometrics part
+is sent); `/home/box/mcm_tools/run_home_pipeline.py` no longer visits Daily_Shot.
+
+Duplicates removed (16 Daily Shot charts; `lib/dailyshot.DUPLICATES` maps each key to the
+copy kept): us_cpi, us_payrolls, us_unrate, us_claims, us_mich_inf, us_gdp, jp_jgb
+(Macro Vitals g10 has Japan), rt_2y10y, rt_2s10s, rt_3m10y, rt_real, rt_breakevens,
+cr_hy_oas (all Macro Vitals), rt_curve (Ecoinometrics yield_curve), cx_btc (Ecoinometrics
+btc_200dma), cx_corr (Ecoinometrics nasdaq_corr). Macro Vitals `breakevens` gained T10YIE
+(column added to data/macrovitals_fred.csv from the real FRED values in
+data/dailyshot_fred.csv). Kept on purpose (different series or transform): gl_dxy (ICE DXY,
+Yahoo) next to Macro Vitals' Fed broad dollar; rt_fed_2y (Fed target vs 2-year, one chart);
+cx_dd (BTC drawdown path) next to Ecoinometrics' drawdown episodes scatter. The yields
+dataset and the curve/yields/yspread kinds stay in lib/dailyshot*.py (unused for now).
+
+Weekly Daily Shot check: add new charts to `lib/dailyshot.CHARTS` (figures in
+`lib/dailyshot_charts.py` KINDS), after checking `lib/macro_vitals.CHARTS`, the
+Ecoinometrics part (`page_sections/ecoinometrics.py` ECO_SECTIONS) and
+`lib/dailyshot.DUPLICATES`; then `python3 -c "from lib import dailyshot as d; d.write_fallbacks()"`.
+Tests: `tests/test_dailyshot.py`, `tests/test_macro_charts_page.py`.
 
 ### 2026-11-30 — Base Effect page
 

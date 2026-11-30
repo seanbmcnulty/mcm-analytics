@@ -1,20 +1,25 @@
 """
-MCM Macro Charts: Macro Vitals, Ecoinometrics-style charts and 10x Research rebuilds
-on one scrolling page.
+MCM Macro Charts: every macro chart on one big scrolling page: Macro Vitals,
+our Daily Shot-style global markets book, Ecoinometrics-style Bitcoin charts and
+10x Research rebuilds.
 
 Sean (30 Nov 2026) asked to fold the three pages (Ecoinometrics Charts, 10x Research
-and Macro Vitals, formerly pages 13, 15 and 17) into one. Each part is its own script in
+and Macro Vitals, formerly pages 13, 15 and 17) into one, then the same day to roll
+the Daily Shot page (formerly page 16) in too and "remove the duplicates and then just
+have one big page of all the mcm macro charts". Each part is its own script in
 page_sections/ (run in a fresh namespace every rerun, exactly as a page would
 be), drawn in order: Macro Vitals first (it draws at once from the committed
-FRED CSV, so the first chart appears fast), then Ecoinometrics, then 10x.
-Every part reads the committed CSVs first and tops up live data in the
-background through lib/data_hub.topup, so the three live fetches run in
-parallel threads while the page is drawing. One part failing does not stop
-the others.
+FRED CSV, so the first chart appears fast), then Daily Shot (global markets),
+then Ecoinometrics (Bitcoin), then 10x. Every part reads the committed CSVs
+first and tops up live data in the background through lib/data_hub.topup, so
+the live fetches run in parallel threads while the page is drawing. One part
+failing does not stop the others.
 
-Duplicates removed when the pages were merged: the Ecoinometrics "Inflation &
-yields" chart (headline CPI y/y and the 10-year yield level) repeated Macro
-Vitals' CPI and Treasury-yield charts, so only the Macro Vitals copies remain.
+Duplicates removed: the Ecoinometrics "Inflation & yields" chart (headline CPI
+y/y and the 10-year yield) repeated Macro Vitals' CPI and Treasury-yield charts;
+16 Daily Shot charts repeated Macro Vitals or Ecoinometrics charts (listed with
+the copy kept in lib/dailyshot.DUPLICATES). Macro Vitals' breakeven chart gained
+the 10-year breakeven from the Daily Shot copy.
 
 Home chart blast: the "eco" step (lib/blast.py) points at this page; while it
 runs, only the Ecoinometrics part is drawn, sent, and the blast moves on.
@@ -39,6 +44,9 @@ PARTS = (
     ("mv", "🩺 Macro Vitals", "part-macro-vitals", "macro_vitals.py",
      "US inflation, labour, growth, rates and the Fed, Fed path odds, the dollar and financial conditions "
      "(FRED, Kalshi)."),
+    ("ds", "🌍 Daily Shot", "part-daily-shot", "daily_shot.py",
+     "Global markets in the style of The Daily Shot: US consumer and housing, the regions, equities, "
+     "credit, commodities, energy, alternatives and crypto cross-asset (Yahoo Finance, FRED, Deribit)."),
     ("eco", "📰 Ecoinometrics", "part-ecoinometrics", "ecoinometrics.py",
      "Bitcoin ETF flows, BTC price structure and BTC against macro, inspired by the Ecoinometrics newsletter "
      "(Farside, Deribit, FRED, Treasury, SPDR, SEC EDGAR, federalreserve.gov)."),
@@ -60,12 +68,14 @@ def _run(key: str, script: str) -> None:
 if blast.active_step("eco") is not None:
     # Home chart blast: draw and send only the Ecoinometrics charts, then hand on.
     st.title("📈 MCM Macro Charts")
-    st.title(PARTS[1][1], anchor=PARTS[1][2])
-    _run("eco", PARTS[1][3])
+    _eco = next(p for p in PARTS if p[0] == "eco")
+    st.title(_eco[1], anchor=_eco[2])
+    _run("eco", _eco[3])
     st.stop()
 
 st.title("📈 MCM Macro Charts")
-st.caption("Macro Vitals, our Ecoinometrics-style charts and our 10x Research rebuilds on one scrolling page. "
+st.caption("All the MCM macro charts on one scrolling page: Macro Vitals, our Daily Shot-style global markets "
+           "book, our Ecoinometrics-style Bitcoin charts and our 10x Research rebuilds, with no chart repeated. "
            "Each part draws from committed data at once and swaps in live data in the background; every chart "
            "names its source. Use the links below (or the sidebar) to jump to a part.")
 st.markdown("  \n".join(f"**[{h}](#{a})**: {d}" for _k, h, a, _s, d in PARTS))

@@ -21,7 +21,13 @@ Data (all real, nothing filled or invented; a missing day stays missing)
 Refresh the committed fallbacks:
 ``python3 -c "from lib import dailyshot as d; d.write_fallbacks()"``
 
-Adding a chart: append a ``Chart`` to ``CHARTS`` with an existing ``kind``
+Where it shows: the "Daily Shot" part of the MCM Macro Charts page
+(``pages/13_MCM_Macro_Charts.py`` runs ``page_sections/daily_shot.py``). There is
+no separate Daily Shot page any more (30 Nov 2026).
+
+Adding a chart: first check it is not already on the MCM Macro Charts page
+(``lib.macro_vitals.CHARTS``, the Ecoinometrics part, ``DUPLICATES`` below), then
+append a ``Chart`` to ``CHARTS`` with an existing ``kind``
 (see ``lib.dailyshot_charts.KINDS``) and a ``section`` from ``SECTIONS``; any
 new Yahoo symbol / FRED id is picked up from the chart args automatically
 (``yahoo_symbols()``, ``fred_ids()``). Re-run ``write_fallbacks()``.
@@ -80,26 +86,9 @@ class Chart:
 C = Chart
 CHARTS: tuple[Chart, ...] = (
     # ---------------------------------------------------------------- United States
-    C("us_cpi", "United States", "US inflation (% y/y)", "fred",
-      "Headline and core CPI, year on year.",
-      {"series": [("CPIAUCSL", "CPI"), ("CPILFESL", "Core CPI")], "transform": "yoy", "years": 6, "suffix": "%"}),
-    C("us_payrolls", "United States", "US nonfarm payrolls, monthly change (k)", "fred",
-      "Monthly change in nonfarm payrolls, thousands.",
-      {"series": [("PAYEMS", "Payrolls change")], "transform": "diff", "years": 3, "bar": True}),
-    C("us_unrate", "United States", "US unemployment rate (%)", "fred", "Civilian unemployment rate.",
-      {"series": [("UNRATE", "Unemployment rate")], "years": 10, "suffix": "%"}),
-    C("us_claims", "United States", "US initial jobless claims (k)", "fred",
-      "Weekly initial unemployment claims, thousands, with a 4-week average.",
-      {"series": [("ICSA", "Initial claims")], "years": 3, "scale": 0.001, "ma": 4}),
     C("us_umich", "United States", "University of Michigan consumer sentiment", "fred",
       "Consumer sentiment index (FRED posts it with a one-month lag).",
       {"series": [("UMCSENT", "Sentiment")], "years": 25}),
-    C("us_mich_inf", "United States", "University of Michigan inflation expectations (%)", "fred",
-      "Median expected price change over the next 12 months (FRED posts it with a one-month lag).",
-      {"series": [("MICH", "Inflation expectations")], "years": 15, "suffix": "%"}),
-    C("us_gdp", "United States", "US real GDP growth (% q/q annualised)", "fred",
-      "Real GDP, quarter on quarter, seasonally adjusted annual rate.",
-      {"series": [("A191RL1Q225SBEA", "Real GDP")], "years": 6, "bar": True, "suffix": "%", "clip": (-10, 15)}),
     C("us_mortgage", "United States", "30-year mortgage rate (%)", "fred", "Freddie Mac 30-year fixed rate, weekly.",
       {"series": [("MORTGAGE30US", "30y mortgage")], "years": 5, "suffix": "%"}),
     C("us_housing", "United States", "US housing starts and new home sales (k, annualised)", "fred",
@@ -138,8 +127,6 @@ CHARTS: tuple[Chart, ...] = (
     C("jp_nikkei_jpy", "Japan", "Nikkei 225 and the yen", "dual",
       "Nikkei 225 (left) and USD/JPY on an inverted right axis (up = stronger yen).",
       {"left": ("^N225", "Nikkei 225"), "right": ("JPY=X", "USD/JPY"), "years": 2, "invert_right": True}),
-    C("jp_jgb", "Japan", "Japan 10-year government bond yield (%)", "fred", "OECD long-term rate for Japan, monthly.",
-      {"series": [("IRLTLT01JPM156N", "JGB 10y")], "years": 10, "suffix": "%"}),
     # ----------------------------------------------------------------- Asia-Pacific
     C("ap_markets", "Asia-Pacific", "Korea, Taiwan and Australia", "lines",
       "KOSPI, iShares MSCI Taiwan and AUD/USD, rebased to 100 a year ago.",
@@ -194,27 +181,11 @@ CHARTS: tuple[Chart, ...] = (
     C("eq_ndx_dd", "Equities", "Nasdaq 100 drawdown from its high (%)", "drawdown",
       "Distance of the Nasdaq 100 from its running peak.", {"sym": "^NDX", "years": 5}),
     # ------------------------------------------------------------------------ Rates
-    C("rt_curve", "Rates", "US Treasury yield curve", "curve",
-      "Par yields now, a month ago and a year ago.", {}),
-    C("rt_2y10y", "Rates", "2-year and 10-year Treasury yields (%)", "yields", "Daily par yields.",
-      {"tenors": [("2Y", "2-year"), ("10Y", "10-year")], "years": 5}),
-    C("rt_2s10s", "Rates", "2s10s curve spread (bp)", "yspread", "10-year minus 2-year yield.",
-      {"a": "10Y", "b": "2Y", "years": 5}),
-    C("rt_3m10y", "Rates", "3m-10y curve spread (bp)", "yspread", "10-year minus 3-month yield.",
-      {"a": "10Y", "b": "3M", "years": 5}),
-    C("rt_real", "Rates", "10-year real yield (TIPS, %)", "fred", "10-year Treasury inflation-indexed yield.",
-      {"series": [("DFII10", "10y real yield")], "years": 5, "suffix": "%"}),
     C("rt_fed_2y", "Rates", "Fed funds target and the 2-year Treasury yield (%)", "fred",
       "Upper bound of the Fed funds target range against the 2-year yield (2-year below = cuts priced in).",
       {"series": [("DFEDTARU", "Fed funds target (upper)"), ("DGS2", "2-year yield")], "years": 5, "suffix": "%",
        "step": True}),
-    C("rt_breakevens", "Rates", "US inflation breakevens (%)", "fred",
-      "Market-implied inflation: 5-year and 10-year breakevens and the 5-year, 5-year forward rate.",
-      {"series": [("T5YIE", "5-year"), ("T10YIE", "10-year"), ("T5YIFR", "5y5y forward")], "years": 5, "suffix": "%"}),
     # ----------------------------------------------------------------------- Credit
-    C("cr_hy_oas", "Credit", "US high-yield spread (%)", "fred",
-      "ICE BofA US High Yield option-adjusted spread (FRED carries 3 years).",
-      {"series": [("BAMLH0A0HYM2", "HY OAS")], "years": 3, "suffix": "%"}),
     C("cr_ig_oas", "Credit", "US investment-grade spread (%)", "fred",
       "ICE BofA US Corporate option-adjusted spread (FRED carries 3 years).",
       {"series": [("BAMLC0A0CM", "IG OAS")], "years": 3, "suffix": "%"}),
@@ -250,16 +221,11 @@ CHARTS: tuple[Chart, ...] = (
       {"syms": [("PSP", "Listed PE (PSP)"), ("BIZD", "BDCs (BIZD)"), ("SPY", "S&P 500 (SPY)")], "years": 2,
        "rebase": True}),
     # --------------------------------------------------------------- Cryptocurrency
-    C("cx_btc", "Cryptocurrency", "Bitcoin with 50- and 200-day averages", "lines", "BTC-USD daily close (UTC).",
-      {"syms": [("BTC-USD", "Bitcoin")], "years": 2, "ma": [50, 200], "log": True}),
     C("cx_eth_btc", "Cryptocurrency", "ETH / BTC", "ratio", "Ether priced in bitcoin.",
       {"num": "ETH-USD", "den": "BTC-USD", "years": 2, "ma": 200}),
     C("cx_vol", "Cryptocurrency", "Bitcoin implied vs realised volatility (%)", "rvol_dvol",
       "Deribit DVOL (30-day implied) against 30-day realised volatility of daily closes.",
       {"coin": "BTC", "sym": "BTC-USD", "years": 1}),
-    C("cx_corr", "Cryptocurrency", "Bitcoin's correlation with the Nasdaq 100", "corr",
-      "60-day rolling correlation of daily returns (US trading days).",
-      {"a": "BTC-USD", "b": "^NDX", "window": 60, "years": 3}),
     C("cx_dd", "Cryptocurrency", "Bitcoin drawdown from its high (%)", "drawdown",
       "Distance of BTC from its running peak.", {"sym": "BTC-USD", "years": 5}),
     C("cx_1m", "Cryptocurrency", "Crypto, last month (%)", "returns", "1-month price return.",
@@ -277,6 +243,32 @@ CHARTS: tuple[Chart, ...] = (
       "VIX (left) and the ICE BofA MOVE index of Treasury volatility (right).",
       {"left": ("^VIX", "VIX"), "right": ("^MOVE", "MOVE"), "years": 2}),
 )
+
+
+# Charts dropped when the Daily Shot book became a part of the MCM Macro Charts
+# page (Sean, 30 Nov 2026: "remove the duplicates and then just have one big page").
+# Each plotted the same series (and transform) as a chart that stays elsewhere on
+# that page; the value names the copy that was kept. The weekly Daily Shot check
+# must not add these back: check here (and in lib/macro_vitals.CHARTS and the
+# Ecoinometrics part) before adding a chart.
+DUPLICATES: dict[str, str] = {
+    "us_cpi": "Macro Vitals cpi (headline and core CPI y/y)",
+    "us_payrolls": "Macro Vitals payrolls (monthly change with 3-month average)",
+    "us_unrate": "Macro Vitals unrate",
+    "us_claims": "Macro Vitals claims (with 4-week average)",
+    "us_mich_inf": "Macro Vitals survey_exp (UMich and Cleveland Fed 1-year expectations)",
+    "us_gdp": "Macro Vitals gdp",
+    "jp_jgb": "Macro Vitals g10 (Japan 10-year is one of its lines)",
+    "rt_curve": "Ecoinometrics yield_curve (Treasury curve now vs a year ago, with the change)",
+    "rt_2y10y": "Macro Vitals yields (2-year and 10-year)",
+    "rt_2s10s": "Macro Vitals curve (10y-2y and 10y-3m spreads)",
+    "rt_3m10y": "Macro Vitals curve (10y-2y and 10y-3m spreads)",
+    "rt_real": "Macro Vitals real10 (10-year TIPS vs nominal)",
+    "rt_breakevens": "Macro Vitals breakevens (now 5-year, 10-year and 5y5y forward)",
+    "cr_hy_oas": "Macro Vitals hyoas",
+    "cx_btc": "Ecoinometrics btc_200dma (Bitcoin vs its 200-day average)",
+    "cx_corr": "Ecoinometrics nasdaq_corr (Bitcoin-Nasdaq rolling correlation)",
+}
 
 
 def sections() -> list[tuple[str, list[Chart]]]:
