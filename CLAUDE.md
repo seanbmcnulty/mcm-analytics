@@ -1722,3 +1722,9 @@ horizon (1/7/30/90/180d changes, all and spot-down-only, plus levels and annual
 regimes), annual-regime CEV fit (BTC: Bitstamp < 2019, Deribit perp from 2019, via
 `long_btc_spot`), rolling 90d spot-vol correlation, +25%/+50% dollar-vol shock
 scenario lines on the grid, and fixed-level projections (beta 0/0.5/0.65/1/fitted).
+RR section (same day): `render_rr` on the page / `live_rr_table`, `rr_history` in
+`lib/base_effect.py` compare Deribit 25d RR (live `surface.option_vols_by_dte`,
+history from the recorded surface snapshots `atm_/call25_/put25_<dte>`) with the
+backbone RR sigma_ATM x (K/S)^(beta-1) at the 25d strikes, for fitted, note 0.65 and
+horizon betas (all moves / spot down). Test fixture
+`tests/fixtures/btc_rr_snapshots_6h_to_20261130.csv` is a 6-hourly extract of real snapshots.
