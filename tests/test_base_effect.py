@@ -90,6 +90,14 @@ def test_forecast_grid_and_bands():
     _approx(g["dollar_vol"].iloc[0], g["fitted"].iloc[0] / 100 * g["spot"].iloc[0])
 
 
+def test_closed_candles_drops_open_perp_day():
+    idx = pd.date_range("2026-11-27", periods=3, freq="D")
+    s = pd.Series([1.0, 2.0, 3.0], index=idx)
+    # 30 Nov 04:00 UTC: the 29 Nov candle (closes 30 Nov 08:00 UTC) is still open
+    assert list(be.closed_candles(s, pd.Timestamp("2026-11-30 04:00")).index) == list(idx[:2])
+    assert len(be.closed_candles(s, pd.Timestamp("2026-11-30 08:00"))) == 3
+
+
 def test_decompose_and_verdict():
     idx = pd.date_range("2026-01-01", periods=31, freq="D")
     f = be.build_frame(pd.Series(40.0, index=idx).where(idx < idx[-1], 60.0),
