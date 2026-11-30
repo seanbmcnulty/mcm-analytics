@@ -27,7 +27,34 @@ def test_symbols_and_ids():
     syms = ds.yahoo_symbols()
     assert "BTC-USD" in syms and "^GSPC" in syms and "10Y" not in syms
     assert len(syms) == len(set(syms))
-    assert "CPIAUCSL" in ds.fred_ids()
+    ids = ds.fred_ids()
+    assert "CPIAUCSL" in ids
+    for sid in ("MICH", "EXHOSLUSM495S", "PERMIT", "MSACSR", "CSUSHPISA",
+                "XTEXVA01CNM667S", "XTIMVA01CNM667S", "IMPCH", "EXPCH"):
+        assert sid in ids, sid
+
+
+def test_free_data_substitute_fallbacks():
+    """Committed FRED values for the 30 Nov 2026 free-data substitutes."""
+    fr = ds.load_fred(live=False)
+    last = {
+        "MICH": ("2026-10-01", 4.7),
+        "EXHOSLUSM495S": ("2026-10-01", 3_750_000),
+        "PERMIT": ("2026-10-01", 1297),
+        "MSACSR": ("2026-10-01", 8.0),
+        "CSUSHPISA": ("2026-09-01", 334.820),
+        "XTEXVA01CNM667S": ("2026-09-01", 430_002_000_000),
+        "XTIMVA01CNM667S": ("2026-09-01", 291_540_400_000),
+        "IMPCH": ("2026-09-01", 31484.594),  # rounded to 3 dp in the CSV
+        "EXPCH": ("2026-09-01", 9613.591),
+    }
+    for sid, (day, val) in last.items():
+        s = fr.df[sid].dropna()
+        assert s.index[-1] == pd.Timestamp(day), sid
+        assert abs(s.iloc[-1] - val) <= 0.001, (sid, s.iloc[-1], val)
+    # NAR existing-home sales is a short FRED window
+    n = fr.df["EXHOSLUSM495S"].dropna().shape[0]
+    assert 12 <= n <= 14
 
 
 def test_maths():
