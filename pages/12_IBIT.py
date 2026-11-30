@@ -108,14 +108,15 @@ def _chart_theme() -> str:
 
 
 def sty(fig: go.Figure, h: int = 420, title: str | None = None,
-        xt: str | None = None, yt: str | None = None) -> go.Figure:
+        xt: str | None = None, yt: str | None = None,
+        xfmt: str | None = None, yfmt: str | None = None) -> go.Figure:
     fig.update_layout(
         height=h, margin=dict(l=50, r=20, t=50 if title else 30, b=45),
         title=dict(text=title, x=0.01, font=dict(size=15)) if title else None,
         legend=dict(orientation="h", y=1.08, x=1, xanchor="right"),
         hovermode="x unified")
-    fig.update_xaxes(zeroline=False, title=xt)
-    fig.update_yaxes(zeroline=False, title=yt)
+    fig.update_xaxes(zeroline=False, title=xt, tickformat=xfmt)
+    fig.update_yaxes(zeroline=False, title=yt, tickformat=yfmt)
     return fig
 
 
@@ -137,6 +138,27 @@ def susd(x):
     if x is None or not np.isfinite(x):
         return "–"
     return ("-" if x < 0 else "") + usd(abs(float(x)))
+
+
+def _col_cfg(fmt: dict) -> dict:
+    """Streamlit NumberColumn formats from pandas Styler format strings."""
+    return {c: st.column_config.NumberColumn(format=L.styler_to_printf(f))
+            for c, f in fmt.items()}
+
+
+def show_df(data, *, heat_delta=False, formats=None, height=None, **kw):
+    """Render a numeric table with Styler formats and column_config as backup.
+
+    Streamlit keeps Styler colours but (historically) may drop Styler.format;
+    NumberColumn formats stay visible.  Use one ``style.format`` call — a
+    second chained ``.format()`` wipes earlier formatters on pandas 3.
+    """
+    if formats is None:
+        formats = L.vol_table_formatters(data.columns)
+    view = L.style_vol_comparison(data) if heat_delta else (
+        data.style.format(formats, na_rep="–") if formats else data)
+    st.dataframe(view, hide_index=True, width="stretch", height=height,
+                 column_config=_col_cfg(formats) if formats else None, **kw)
 
 
 # Home chart blast (lib/blast.py): while a step runs, every chart shown is
@@ -350,17 +372,17 @@ def tv(m, col, t):
 
 
 atmI, rrI, flyI = tv(mI, "atm", tenor), tv(mI, "rr25", tenor), tv(mI, "fly25", tenor)
-k = [("IBIT ATM IV", pct(atmI), f"{tenor}d interpolated · Cboe iv30 {ibm['iv30']:.1f}%", IB),
-     ("IBIT 25Δ risk reversal", f"{rrI * 100:+.1f} pts" if np.isfinite(rrI) else "–",
+k = [("IBIT ATM IV", pct(atmI, 2), f"{tenor}d interpolated · Cboe iv30 {ibm['iv30']:.2f}%", IB),
+     ("IBIT 25Δ risk reversal", f"{rrI * 100:+.2f} pts" if np.isfinite(rrI) else "–",
       "calls − puts · negative = put skew", IB, "dn" if rrI < 0 else "up"),
      ("IBIT P/C open interest", f"{ib[ib.type == 'P'].oi.sum() / ib[ib.type == 'C'].oi.sum():.2f}",
       f"{usd(ib.oi_usd.sum())} notional OI", IB)]
 if HAS_D:
     atmD, rrD, flyD = tv(mD, "atm", tenor), tv(mD, "rr25", tenor), tv(mD, "fly25", tenor)
-    k += [("Deribit ATM IV", pct(atmD), f"{tenor}d interpolated", DER),
-          ("Deribit 25Δ risk reversal", f"{rrD * 100:+.1f} pts" if np.isfinite(rrD) else "–",
+    k += [("Deribit ATM IV", pct(atmD, 2), f"{tenor}d interpolated", DER),
+          ("Deribit 25Δ risk reversal", f"{rrD * 100:+.2f} pts" if np.isfinite(rrD) else "–",
            "calls − puts", DER, "dn" if rrD < 0 else "up"),
-          ("IBIT − Deribit ATM", f"{(atmI - atmD) * 100:+.1f} pts" if np.isfinite(atmI - atmD) else "–",
+          ("IBIT − Deribit ATM", f"{(atmI - atmD) * 100:+.2f} pts" if np.isfinite(atmI - atmD) else "–",
            "positive = IBIT vol richer", VIO, "up" if atmI > atmD else "dn"),
           ("Deribit P/C open interest",
            f"{der[der.type == 'P'].oi.sum() / der[der.type == 'C'].oi.sum():.2f}",
@@ -393,18 +415,22 @@ if _view == _VIEWS[0]:
         with c1:
             f = go.Figure()
             f.add_scatter(x=x[msk], y=sD[msk] * 100, name="Deribit BTC", mode="lines",
-                          line=dict(color=DER, width=3), connectgaps=False)
+                          line=dict(color=DER, width=3), connectgaps=False,
+                          hovertemplate="%{x:.1f}%<br>%{y:.2f}%<extra>%{fullData.name}</extra>")
             f.add_scatter(x=x[msk], y=sI[msk] * 100, name="IBIT", mode="lines",
                           line=dict(color=IB, width=3), connectgaps=False,
-                          fill="tonexty", fillcolor="rgba(120,140,170,.12)")
+                          fill="tonexty", fillcolor="rgba(120,140,170,.12)",
+                          hovertemplate="%{x:.1f}%<br>%{y:.2f}%<extra>%{fullData.name}</extra>")
             f.add_vline(x=0, line=dict(color=MUTED, dash="dot"))
-            show(sty(f, 420, xt="Strike vs forward (%)", yt="Implied vol (%)"), "smile")
+            show(sty(f, 420, xt="Strike vs forward (%)", yt="Implied vol (%)",
+                     xfmt=".1f", yfmt=".1f"), "smile")
         with c2:
             d = (sI - sD) * 100
             f = go.Figure(go.Bar(x=x[msk], y=d[msk], marker_color=np.where(d[msk] >= 0, IB, DER),
-                                 hovertemplate="%{x:.0f}%: %{y:+.1f} pts<extra></extra>"))
+                                 hovertemplate="%{x:.1f}%: %{y:+.2f} pts<extra></extra>"))
             f.add_hline(y=0, line=dict(color=MUTED))
-            show(sty(f, 420, "IBIT − Deribit (vol pts)", "Strike vs forward (%)", "pts"), "smile_d")
+            show(sty(f, 420, "IBIT − Deribit (vol pts)", "Strike vs forward (%)", "pts",
+                     xfmt=".1f", yfmt="+.1f"), "smile_d")
 
         # -- term structure + skew grid ---------------------------------------
         sec("Term structure & skew", "Per-expiry ATM vol, 25Δ risk reversal, 25Δ butterfly and skew as % of ATM",
@@ -419,23 +445,26 @@ if _view == _VIEWS[0]:
                 for nm, m, colr in (("Deribit BTC", mD, DER), ("IBIT", mI, IB)):
                     s = m[m.dte >= 2].dropna(subset=[col])
                     f.add_scatter(x=s.dte, y=s[col] * mult, name=nm, mode="lines+markers",
-                                  line=dict(color=colr, width=2.5), marker=dict(size=6))
+                                  line=dict(color=colr, width=2.5), marker=dict(size=6),
+                                  hovertemplate="%{x:.1f}d<br>%{y:.2f}<extra>%{fullData.name}</extra>")
                 if col == "atm":
                     f.add_scatter(x=[30], y=[ibm["iv30"]], name="Cboe iv30", mode="markers",
                                   marker=dict(symbol="diamond", size=12, color=IB,
-                                              line=dict(color="#13314F", width=1)))
+                                              line=dict(color="#13314F", width=1)),
+                                  hovertemplate="30d<br>%{y:.2f}%<extra>Cboe iv30</extra>")
                     try:
                         from lib import surface
                         dv = surface.dvol_now("BTC")
                         if dv:
                             f.add_scatter(x=[30], y=[dv * (100 if dv < 5 else 1)], name="DVOL",
                                           mode="markers", marker=dict(symbol="diamond", size=12,
-                                                                      color=DER, line=dict(color="#13314F", width=1)))
+                                                                      color=DER, line=dict(color="#13314F", width=1)),
+                                          hovertemplate="30d<br>%{y:.2f}%<extra>DVOL</extra>")
                     except Exception:  # noqa: BLE001
                         pass
                 if col != "atm":
                     f.add_hline(y=0, line=dict(color=MUTED, dash="dot"))
-                show(sty(f, 340, ttl, "Days to expiry", None).update_xaxes(type="log"), f"ts_{col}")
+                show(sty(f, 340, ttl, "Days to expiry", None, yfmt=".1f").update_xaxes(type="log"), f"ts_{col}")
 
         # -- term structure on Deribit's fixed expiries ---------------------------
         sec("Term structure on Deribit expiries",
@@ -478,20 +507,10 @@ if _view == _VIEWS[0]:
             f.update_xaxes(type="category", tickangle=-45)
             f.update_yaxes(title_text=_TS_MET[ts_met][1], row=1, col=1)
             f.update_yaxes(title_text="IBIT − Deribit", row=2, col=1)
-            show(sty(f, 520, f"{_TS_MET[ts_met][0]} by Deribit expiry"), "ts_dexp")
+            show(sty(f, 520, f"{_TS_MET[ts_met][0]} by Deribit expiry", yfmt=".1f"), "ts_dexp")
 
-            tt = pd.DataFrame({"Expiry": lab, "Type": eg["type"], "DTE": eg["dte"].round(1)})
-            for c, nm in (("atm", "ATM"), ("rr25", "RR25"), ("fly25", "Fly25")):
-                tt[f"Deribit {nm}"] = eg[f"D_{c}"] * 100
-                tt[f"IBIT {nm}"] = eg[f"I_{c}"] * 100
-                tt[f"Δ {nm}"] = eg[f"X_{c}"] * 100
-            st.dataframe(
-                tt.style.format({c: "{:+.1f}" if c.startswith("Δ") else "{:.1f}" for c in tt.columns[3:]},
-                                na_rep="–")
-                .format({"DTE": "{:.1f}"})
-                .background_gradient(subset=[c for c in tt.columns if c.startswith("Δ")],
-                                     cmap="RdBu", vmin=-8, vmax=8),
-                hide_index=True, width="stretch")
+            tt = L.expiry_vol_comparison_table(eg)
+            show_df(tt, heat_delta=True)
             st.caption("Vol points; Δ = IBIT − Deribit. IBIT is linearly interpolated in DTE between its listed "
                        "expiries (no extrapolation), so very short Deribit dailies and the far wings of the curve "
                        "can be blank. Deribit expires 08:00 UTC, IBIT at the 16:00 ET close — matched on time to expiry.")
@@ -499,15 +518,7 @@ if _view == _VIEWS[0]:
         # -- tenor table ---------------------------------------------------------
         cols = ["atm", "rr25", "fly25", "rr10", "fly10"]
         tI, tD = L.at_tenors(mI, cols), L.at_tenors(mD, cols)
-        t = pd.DataFrame({"Tenor": [f"{x}d" for x in L.TENORS]})
-        for c, lab in zip(cols, ["ATM", "RR25", "Fly25", "RR10", "Fly10"]):
-            t[f"IBIT {lab}"] = tI[c].values * 100
-            t[f"Deribit {lab}"] = tD[c].values * 100
-            t[f"Δ {lab}"] = (tI[c].values - tD[c].values) * 100
-        st.dataframe(
-            t.style.format({c: "{:+.1f}" if c.startswith("Δ") else "{:.1f}" for c in t.columns[1:]}, na_rep="–")
-            .background_gradient(subset=[c for c in t.columns if c.startswith("Δ")], cmap="RdBu", vmin=-8, vmax=8),
-            hide_index=True, width="stretch")
+        show_df(L.tenor_vol_comparison_table(tI, tD), heat_delta=True)
         st.caption("Vol points; Δ = IBIT − Deribit. RR = call IV − put IV; Fly = (call IV + put IV)/2 − ATM IV. "
                    "Blank = tenor outside the listed range or too few quotes.")
 
@@ -525,7 +536,7 @@ if _view == _VIEWS[0]:
                 f = go.Figure(go.Heatmap(z=g.values, x=kw * 100, y=[f"{t}d" for t in grid_t],
                                          colorscale="Turbo", zmin=zmin, zmax=zmax,
                                          colorbar=dict(title="IV %", len=0.9),
-                                         hovertemplate="K/F %{x:.0f}% · %{y}<br>IV %{z:.1f}%<extra></extra>"))
+                                         hovertemplate="K/F %{x:.1f}% · %{y}<br>IV %{z:.2f}%<extra></extra>"))
                 show(sty(f, 380, nm, "Strike vs forward (%)", None).update_layout(hovermode="closest"),
                      f"hm_{nm}")
         diff = gI - gD
@@ -533,7 +544,7 @@ if _view == _VIEWS[0]:
         f = go.Figure(go.Heatmap(z=diff.values, x=kw * 100, y=[f"{t}d" for t in grid_t],
                                  colorscale="RdBu", zmid=0, zmin=-lim, zmax=lim,
                                  colorbar=dict(title="pts"),
-                                 hovertemplate="K/F %{x:.0f}% · %{y}<br>IBIT−Deribit %{z:+.1f} pts<extra></extra>"))
+                                 hovertemplate="K/F %{x:.1f}% · %{y}<br>IBIT−Deribit %{z:+.2f} pts<extra></extra>"))
         show(sty(f, 380, "IBIT − Deribit implied vol (pts) — blue = IBIT richer, red = Deribit richer",
                  "Strike vs forward (%)").update_layout(hovermode="closest"), "hm_diff")
 
@@ -545,12 +556,14 @@ if _view == _VIEWS[0]:
                           subplot_titles=("Deribit BTC", "IBIT"))
         for j, o in enumerate((oD, oI), start=1):
             f.add_bar(x=o["mid"] * 100, y=o["C_pct"], name="Calls", marker_color=CALL,
-                      showlegend=(j == 1), row=1, col=j)
+                      showlegend=(j == 1), row=1, col=j,
+                      hovertemplate="%{x:.0f}%<br>%{y:.1f}% of OI<extra>%{fullData.name}</extra>")
             f.add_bar(x=o["mid"] * 100, y=-o["P_pct"], name="Puts", marker_color=PUT,
-                      showlegend=(j == 1), row=1, col=j)
+                      showlegend=(j == 1), row=1, col=j,
+                      hovertemplate="%{x:.0f}%<br>%{y:.1f}% of OI<extra>%{fullData.name}</extra>")
         f.update_layout(barmode="relative")
-        f.update_xaxes(title_text="Strike vs spot (%)")
-        show(sty(f, 400, yt="% of venue OI"), "oi_m")
+        f.update_xaxes(title_text="Strike vs spot (%)", tickformat=".0f")
+        show(sty(f, 400, yt="% of venue OI", yfmt=".0f"), "oi_m")
         st.caption("Outer buckets are open-ended (≤ −30% / ≥ +30%). Calls up, puts down.")
 
         c1, c2 = st.columns(2)
@@ -558,18 +571,22 @@ if _view == _VIEWS[0]:
         with c1:
             f = go.Figure()
             for nm, o, cc in (("Deribit BTC", tD_, DER), ("IBIT", tI_, IB)):
-                f.add_bar(x=o.bucket, y=o.call_pct + o.put_pct, name=nm, marker_color=cc)
+                f.add_bar(x=o.bucket, y=o.call_pct + o.put_pct, name=nm, marker_color=cc,
+                          hovertemplate="%{x}<br>%{y:.1f}% of OI<extra>%{fullData.name}</extra>")
             f.update_layout(barmode="group")
-            show(sty(f, 360, "Where the OI sits by tenor (% of venue OI)", None, "%"), "oi_t")
+            show(sty(f, 360, "Where the OI sits by tenor (% of venue OI)", None, "%", yfmt=".0f"), "oi_t")
         with c2:
             f = go.Figure()
             for nm, o, cc in (("Deribit BTC", tD_, DER), ("IBIT", tI_, IB)):
                 f.add_scatter(x=o.bucket, y=o.pc_oi, name=f"{nm} OI", mode="lines+markers",
-                              line=dict(color=cc, width=3))
+                              line=dict(color=cc, width=3),
+                              hovertemplate="%{x}<br>%{y:.2f}<extra>%{fullData.name}</extra>")
                 f.add_scatter(x=o.bucket, y=o.pc_vol, name=f"{nm} volume", mode="lines+markers",
-                              line=dict(color=cc, width=2, dash="dot"))
+                              line=dict(color=cc, width=2, dash="dot"),
+                              hovertemplate="%{x}<br>%{y:.2f}<extra>%{fullData.name}</extra>")
             f.add_hline(y=1, line=dict(color=MUTED, dash="dash"))
-            show(sty(f, 360, "Put/call ratio by tenor (solid = OI, dotted = volume)", None, "P/C"), "pc_t")
+            show(sty(f, 360, "Put/call ratio by tenor (solid = OI, dotted = volume)", None, "P/C",
+                     yfmt=".2f"), "pc_t")
 
         # -- implied distribution ------------------------------------------------------
         sec("Market-implied distribution", f"Breeden-Litzenberger on each venue's smoothed smile, nearest expiry to {tenor}d",
@@ -596,27 +613,33 @@ if _view == _VIEWS[0]:
                         (xx, ff, _), dte_, _ = dens[nm]
                         f.add_scatter(x=(np.exp(xx) - 1) * 100, y=ff, name=f"{nm} ({dte_:.0f}d)",
                                       mode="lines", line=dict(color=cc, width=3),
-                                      fill="tozeroy", fillcolor="rgba(120,140,170,.10)")
+                                      fill="tozeroy", fillcolor="rgba(120,140,170,.10)",
+                                      hovertemplate="%{x:.1f}%<br>density %{y:.4f}<extra>%{fullData.name}</extra>")
                 f.add_vline(x=0, line=dict(color=MUTED, dash="dot"))
-                show(sty(f, 400, xt="Terminal return vs forward (%)", yt="Probability density"), "dens")
+                show(sty(f, 400, xt="Terminal return vs forward (%)", yt="Probability density",
+                         xfmt=".0f"), "dens")
             with c2:
                 rows = []
                 for nm, (rr_, dte_, tp) in dens.items():
                     rows.append({"Venue": nm, "Expiry (d)": round(dte_), "P(≤ −10%)": tp["down"] * 100,
                                  "P(≥ +10%)": tp["up"] * 100,
                                  "Down/Up": tp["down"] / tp["up"] if tp["up"] else np.nan})
-                st.dataframe(pd.DataFrame(rows).style.format(
-                    {"P(≤ −10%)": "{:.1f}%", "P(≥ +10%)": "{:.1f}%", "Down/Up": "{:.2f}x"}, na_rep="–"),
-                    hide_index=True, width="stretch")
+                dist = pd.DataFrame(rows)
+                dist_fmt = {"Expiry (d)": "{:.0f}", "P(≤ −10%)": "{:.1f}%",
+                            "P(≥ +10%)": "{:.1f}%", "Down/Up": "{:.2f}x"}
+                show_df(dist, formats=dist_fmt)
                 st.caption("Risk-neutral (not real-world) probabilities, normalised inside the quoted strike range — "
                            "indicative only. Different expiry lengths will move the numbers.")
 
         sec("Size & activity", "Notional open interest and volume in USD", MUTED)
         f = make_subplots(rows=1, cols=2, subplot_titles=("Open interest (USD)", "Volume today (USD)"))
         for nm, df_, cc in (("Deribit BTC", der, DER), ("IBIT", ib, IB)):
-            f.add_bar(x=[nm], y=[df_.oi_usd.sum()], marker_color=cc, showlegend=False, row=1, col=1)
-            f.add_bar(x=[nm], y=[df_.vol_usd.sum()], marker_color=cc, showlegend=False, row=1, col=2)
-        show(sty(f, 320).update_layout(hovermode="closest"), "size")
+            f.add_bar(x=[nm], y=[df_.oi_usd.sum()], marker_color=cc, showlegend=False, row=1, col=1,
+                      hovertemplate="%{x}<br>%{y:$,.0f}<extra>Open interest</extra>")
+            f.add_bar(x=[nm], y=[df_.vol_usd.sum()], marker_color=cc, showlegend=False, row=1, col=2,
+                      hovertemplate="%{x}<br>%{y:$,.0f}<extra>Volume</extra>")
+        show(sty(f, 320, yfmt="~s").update_layout(hovermode="closest")
+             .update_yaxes(tickprefix="$"), "size")
         st.caption(f"1 IBIT share = {btc_per_share:.6f} BTC ({_share_phrase(share_ratio)}). "
                    "1 IBIT option = 100 shares, so that many BTC is one Deribit contract. "
                    "Deribit volume is rolling 24h; IBIT volume is the latest US session.")
@@ -631,7 +654,7 @@ if _view == _VIEWS[1]:
     f = go.Figure(go.Surface(x=zw.columns * 100, y=zw.index, z=zw.values * 100, colorscale="Turbo",
                              connectgaps=False,
                              colorbar=dict(title="IV %", len=0.7),
-                             hovertemplate="K/F %{x:.0f}%<br>%{y:.0f}d<br>IV %{z:.1f}%<extra></extra>"))
+                             hovertemplate="K/F %{x:.1f}%<br>%{y:.0f}d<br>IV %{z:.2f}%<extra></extra>"))
     f.update_layout(height=560, margin=dict(l=0, r=0, t=10, b=0),
                     scene=dict(xaxis_title="Strike vs fwd (%)", yaxis_title="DTE", zaxis_title="IV %",
                                camera=dict(eye=dict(x=1.7, y=-1.6, z=0.9))))
@@ -651,37 +674,44 @@ if _view == _VIEWS[1]:
             s = L.otm_smile(ib[ib.expiry == e])
             s = s[np.abs(s.k) <= kmax]
             f.add_scatter(x=s.k * 100, y=s.iv * 100, mode="lines+markers", name=f"{e:%d %b %y}",
-                          line=dict(color=pal[i % len(pal)], width=2), marker=dict(size=4))
+                          line=dict(color=pal[i % len(pal)], width=2), marker=dict(size=4),
+                          hovertemplate="%{x:.1f}%<br>%{y:.2f}%<extra>%{fullData.name}</extra>")
         f.add_vline(x=0, line=dict(color=MUTED, dash="dot"))
-        show(sty(f, 420, xt="Strike vs forward (%)", yt="IV (%)"), "smiles")
+        show(sty(f, 420, xt="Strike vs forward (%)", yt="IV (%)", xfmt=".1f", yfmt=".1f"), "smiles")
     with c2:
         sec("Term structure", "ATM, 25Δ call and 25Δ put IV by expiry", VIO)
         s = mI[mI.dte >= 2]
         f = go.Figure()
-        f.add_scatter(x=s.dte, y=s.p25 * 100, name="25Δ put", line=dict(color=PUT, width=2))
-        f.add_scatter(x=s.dte, y=s.atm * 100, name="ATM", line=dict(color="#7f8fa6", width=3))
-        f.add_scatter(x=s.dte, y=s.c25 * 100, name="25Δ call", line=dict(color=CALL, width=2))
+        ht = "%{x:.1f}d<br>%{y:.2f}%<extra>%{fullData.name}</extra>"
+        f.add_scatter(x=s.dte, y=s.p25 * 100, name="25Δ put", line=dict(color=PUT, width=2), hovertemplate=ht)
+        f.add_scatter(x=s.dte, y=s.atm * 100, name="ATM", line=dict(color="#7f8fa6", width=3), hovertemplate=ht)
+        f.add_scatter(x=s.dte, y=s.c25 * 100, name="25Δ call", line=dict(color=CALL, width=2), hovertemplate=ht)
         f.add_scatter(x=[30], y=[ibm["iv30"]], name="Cboe iv30", mode="markers",
-                      marker=dict(symbol="diamond", size=12, color=IB, line=dict(color="#13314F", width=1)))
-        show(sty(f, 420, xt="Days to expiry", yt="IV (%)").update_xaxes(type="log"), "ib_ts")
+                      marker=dict(symbol="diamond", size=12, color=IB, line=dict(color="#13314F", width=1)),
+                      hovertemplate="30d<br>%{y:.2f}%<extra>Cboe iv30</extra>")
+        show(sty(f, 420, xt="Days to expiry", yt="IV (%)", yfmt=".1f").update_xaxes(type="log"), "ib_ts")
 
     c1, c2 = st.columns(2)
     with c1:
         s = mI[(mI.dte >= 2)]
         f = make_subplots(specs=[[{"secondary_y": True}]])
-        f.add_bar(x=s.dte, y=s.rr25 * 100, name="RR25 (pts)", marker_color=np.where(s.rr25 >= 0, CALL, PUT))
+        f.add_bar(x=s.dte, y=s.rr25 * 100, name="RR25 (pts)", marker_color=np.where(s.rr25 >= 0, CALL, PUT),
+                  hovertemplate="%{x:.1f}d<br>%{y:+.2f} pts<extra>RR25</extra>")
         f.add_scatter(x=s.dte, y=s.fly25 * 100, name="Fly25 (pts)", mode="lines+markers",
-                      line=dict(color=VIO, width=3), secondary_y=True)
-        show(sty(f, 380, "Skew (bars) and wing premium (line) by expiry", "Days to expiry", None)
-             .update_xaxes(type="log"), "ib_skew")
+                      line=dict(color=VIO, width=3), secondary_y=True,
+                      hovertemplate="%{x:.1f}d<br>%{y:+.2f} pts<extra>Fly25</extra>")
+        show(sty(f, 380, "Skew (bars) and wing premium (line) by expiry", "Days to expiry", None, yfmt=".1f")
+             .update_xaxes(type="log").update_yaxes(tickformat=".1f", secondary_y=True), "ib_skew")
     with c2:
         g = ib[ib.ok & (ib.dte >= 2) & (np.abs(ib.k) <= kmax)].copy()
         g["sp"] = (g.ask - g.bid) / ((g.ask + g.bid) / 2) * 100
         g = g[g.sp.between(0, 60)]
         f = go.Figure(go.Scattergl(x=g.k * 100, y=g.sp, mode="markers",
                                    marker=dict(size=5, color=np.log10(g.dte.clip(lower=1)), colorscale="Viridis",
-                                               opacity=.6, colorbar=dict(title="log10 DTE"))))
-        show(sty(f, 380, "Quote quality: bid-ask spread (% of mid) by strike", "Strike vs forward (%)", "%")
+                                               opacity=.6, colorbar=dict(title="log10 DTE")),
+                                   hovertemplate="K/F %{x:.1f}%<br>spread %{y:.1f}%<extra></extra>"))
+        show(sty(f, 380, "Quote quality: bid-ask spread (% of mid) by strike", "Strike vs forward (%)", "%",
+                 xfmt=".1f", yfmt=".0f")
              .update_layout(hovermode="closest"), "ib_q")
 
 # ===========================================================================
@@ -700,45 +730,52 @@ if _view == _VIEWS[2]:
             if c not in t_:
                 t_[c] = 0
     f = go.Figure()
-    f.add_bar(x=byk.index, y=byk.C, name="Call OI", marker_color=CALL)
-    f.add_bar(x=byk.index, y=-byk.P, name="Put OI", marker_color=PUT)
+    ht_oi = "K %{x:.2f}<br>%{y:,.0f} contracts<extra>%{fullData.name}</extra>"
+    f.add_bar(x=byk.index, y=byk.C, name="Call OI", marker_color=CALL, hovertemplate=ht_oi)
+    f.add_bar(x=byk.index, y=-byk.P, name="Put OI", marker_color=PUT, hovertemplate=ht_oi)
     f.add_vline(x=ibm["spot"], line=dict(color=MUTED, dash="dash"),
                 annotation_text=f"spot {ibm['spot']:.2f}")
     mp = L.max_pain(sub if pick != "All expiries" else ib[ib.dte > 0])
     if pick != "All expiries" and len(mp):
         f.add_vline(x=float(mp.max_pain.iloc[0]), line=dict(color=VIO, dash="dot"),
-                    annotation_text=f"max pain {mp.max_pain.iloc[0]:.1f}", annotation_position="bottom")
+                    annotation_text=f"max pain {mp.max_pain.iloc[0]:.2f}", annotation_position="bottom")
     f.update_layout(barmode="relative")
-    show(sty(f, 440, xt="Strike", yt="Open interest (contracts)"), "oi_k")
+    show(sty(f, 440, xt="Strike", yt="Open interest (contracts)", xfmt=".2f", yfmt=",.0f"), "oi_k")
 
     c1, c2 = st.columns(2)
     with c1:
         e = ib.groupby(["expiry", "type"]).oi_usd.sum().unstack().fillna(0)
         e = e[e.index.map(lambda x: (x - pd.Timestamp(now)).days) <= 450]
         f = go.Figure()
-        f.add_bar(x=e.index, y=e.get("C", 0), name="Calls", marker_color=CALL)
-        f.add_bar(x=e.index, y=e.get("P", 0), name="Puts", marker_color=PUT)
+        ht_usd = "%{x|%d %b %y}<br>%{y:$,.0f}<extra>%{fullData.name}</extra>"
+        f.add_bar(x=e.index, y=e.get("C", 0), name="Calls", marker_color=CALL, hovertemplate=ht_usd)
+        f.add_bar(x=e.index, y=e.get("P", 0), name="Puts", marker_color=PUT, hovertemplate=ht_usd)
         f.update_layout(barmode="stack")
-        show(sty(f, 380, "Notional OI by expiry (USD)", None, "USD"), "oi_e")
+        show(sty(f, 380, "Notional OI by expiry (USD)", None, "USD", yfmt="~s")
+             .update_yaxes(tickprefix="$"), "oi_e")
     with c2:
         e = ib.groupby(["expiry", "type"]).vol_usd.sum().unstack().fillna(0)
         e = e[e.index.map(lambda x: (x - pd.Timestamp(now)).days) <= 120]
         f = go.Figure()
-        f.add_bar(x=e.index, y=e.get("C", 0), name="Calls", marker_color=CALL)
-        f.add_bar(x=e.index, y=e.get("P", 0), name="Puts", marker_color=PUT)
+        ht_usd = "%{x|%d %b %y}<br>%{y:$,.0f}<extra>%{fullData.name}</extra>"
+        f.add_bar(x=e.index, y=e.get("C", 0), name="Calls", marker_color=CALL, hovertemplate=ht_usd)
+        f.add_bar(x=e.index, y=e.get("P", 0), name="Puts", marker_color=PUT, hovertemplate=ht_usd)
         f.update_layout(barmode="stack")
-        show(sty(f, 380, "Notional volume by expiry (USD, last session)", None, "USD"), "vol_e")
+        show(sty(f, 380, "Notional volume by expiry (USD, last session)", None, "USD", yfmt="~s")
+             .update_yaxes(tickprefix="$"), "vol_e")
 
     c1, c2 = st.columns(2)
     with c1:
         mm = mI[mI.dte >= 1].copy()
         mm = mm[mm.dte <= 450]
         f = go.Figure()
-        f.add_scatter(x=mm.expiry, y=mm.pc_oi, name="P/C OI", mode="lines+markers", line=dict(color=IB, width=3))
+        ht_pc = "%{x|%d %b %y}<br>%{y:.2f}<extra>%{fullData.name}</extra>"
+        f.add_scatter(x=mm.expiry, y=mm.pc_oi, name="P/C OI", mode="lines+markers", line=dict(color=IB, width=3),
+                      hovertemplate=ht_pc)
         f.add_scatter(x=mm.expiry, y=mm.pc_vol, name="P/C volume", mode="lines+markers",
-                      line=dict(color=DER, width=2, dash="dot"))
+                      line=dict(color=DER, width=2, dash="dot"), hovertemplate=ht_pc)
         f.add_hline(y=1, line=dict(color=MUTED, dash="dash"))
-        show(sty(f, 360, "Put/call ratios by expiry", None, "P/C"), "ib_pc")
+        show(sty(f, 360, "Put/call ratios by expiry", None, "P/C", yfmt=".2f"), "ib_pc")
     with c2:
         hh = ib[(ib.dte >= 1) & (ib.dte <= 120) & (np.abs(ib.m - 1) <= 0.3)]
         hp = hh.pivot_table(index="strike", columns=hh.expiry.dt.strftime("%d %b"), values="oi",
@@ -747,7 +784,7 @@ if _view == _VIEWS[2]:
         hp = hp[[pd.Timestamp(x).strftime("%d %b") for x in order if pd.Timestamp(x).strftime("%d %b") in hp.columns]]
         f = go.Figure(go.Heatmap(z=np.log10(hp.values + 1), x=hp.columns, y=hp.index, colorscale="Magma",
                                  colorbar=dict(title="log10 OI"),
-                                 hovertext=hp.values, hovertemplate="%{x} · K=%{y}<br>OI %{hovertext:,.0f}<extra></extra>"))
+                                 hovertext=hp.values, hovertemplate="%{x} · K=%{y:.2f}<br>OI %{hovertext:,.0f}<extra></extra>"))
         f.add_hline(y=ibm["spot"], line=dict(color="white", dash="dash"))
         show(sty(f, 360, "OI heatmap: strike × expiry (≤120d)", None, "Strike").update_layout(hovermode="closest"),
              "oi_hm")
@@ -759,9 +796,10 @@ if _view == _VIEWS[2]:
     for c, nm, cc in (("C", "Calls", CALL), ("P", "Puts", PUT)):
         if c in cum:
             f.add_scatter(x=cum.index, y=cum[c].cumsum() / cum[c].sum() * 100, name=nm,
-                          line=dict(color=cc, width=3, shape="hv"))
+                          line=dict(color=cc, width=3, shape="hv"),
+                          hovertemplate="K %{x:.2f}<br>%{y:.1f}% of OI<extra>%{fullData.name}</extra>")
     f.add_vline(x=ibm["spot"], line=dict(color=MUTED, dash="dash"))
-    show(sty(f, 340, xt="Strike", yt="Cumulative % of OI"), "cum")
+    show(sty(f, 340, xt="Strike", yt="Cumulative % of OI", xfmt=".2f", yfmt=".0f"), "cum")
 
 # ===========================================================================
 # TAB 4 — Gamma & max pain
@@ -775,15 +813,17 @@ if _view == _VIEWS[3]:
     gz = g[np.abs(g.strike / ibm["spot"] - 1) <= max(kmax, 0.3)]
     flip = L.gamma_flip(g)
     kpis([("Net GEX", usd(g.gex.sum()), "per 1% move, within horizon", VIO, "up" if g.gex.sum() >= 0 else "dn"),
-          ("Gamma flip strike", f"{flip:.1f}" if np.isfinite(flip) else "–",
+          ("Gamma flip strike", f"{flip:.2f}" if np.isfinite(flip) else "–",
            "cumulative GEX crosses zero", IB),
-          ("Largest +GEX strike", f"{gz.loc[gz.gex.idxmax(), 'strike']:.1f}" if len(gz) else "–", "call wall", CALL),
-          ("Largest −GEX strike", f"{gz.loc[gz.gex.idxmin(), 'strike']:.1f}" if len(gz) else "–", "put wall", PUT)])
-    f = go.Figure(go.Bar(x=gz.strike, y=gz.gex, marker_color=np.where(gz.gex >= 0, CALL, PUT)))
+          ("Largest +GEX strike", f"{gz.loc[gz.gex.idxmax(), 'strike']:.2f}" if len(gz) else "–", "call wall", CALL),
+          ("Largest −GEX strike", f"{gz.loc[gz.gex.idxmin(), 'strike']:.2f}" if len(gz) else "–", "put wall", PUT)])
+    f = go.Figure(go.Bar(x=gz.strike, y=gz.gex, marker_color=np.where(gz.gex >= 0, CALL, PUT),
+                         hovertemplate="K %{x:.2f}<br>%{y:$,.0f}<extra></extra>"))
     f.add_vline(x=ibm["spot"], line=dict(color=MUTED, dash="dash"), annotation_text="spot")
     if np.isfinite(flip):
         f.add_vline(x=flip, line=dict(color=VIO, dash="dot"), annotation_text="flip", annotation_position="bottom")
-    show(sty(f, 420, xt="Strike", yt="GEX ($ per 1% move)"), "gex")
+    show(sty(f, 420, xt="Strike", yt="GEX ($ per 1% move)", xfmt=".2f", yfmt="~s")
+         .update_yaxes(tickprefix="$"), "gex")
 
     c1, c2 = st.columns(2)
     with c1:
@@ -792,24 +832,34 @@ if _view == _VIEWS[3]:
         x["gex"] = x.gamma * x.oi * x.mult * x.spot ** 2 * 0.01 * sgn
         x["vega"] = x.gamma * x.fwd ** 2 * x.iv * x["T"] * x.oi * x.mult / 100
         ge = x.groupby("expiry")[["gex", "vega"]].sum()
-        f = go.Figure(go.Bar(x=ge.index, y=ge.gex, marker_color=np.where(ge.gex >= 0, CALL, PUT)))
-        show(sty(f, 360, "Net GEX by expiry", None, "$ per 1%"), "gex_e")
+        f = go.Figure(go.Bar(x=ge.index, y=ge.gex, marker_color=np.where(ge.gex >= 0, CALL, PUT),
+                             hovertemplate="%{x|%d %b %y}<br>%{y:$,.0f}<extra></extra>"))
+        show(sty(f, 360, "Net GEX by expiry", None, "$ per 1%", yfmt="~s")
+             .update_yaxes(tickprefix="$"), "gex_e")
     with c2:
-        f = go.Figure(go.Bar(x=ge.index, y=ge.vega, marker_color=IB))
-        show(sty(f, 360, "Vega notional by expiry ($ per 1 vol pt, gross OI)", None, "$"), "vega_e")
+        f = go.Figure(go.Bar(x=ge.index, y=ge.vega, marker_color=IB,
+                             hovertemplate="%{x|%d %b %y}<br>%{y:$,.0f}<extra></extra>"))
+        show(sty(f, 360, "Vega notional by expiry ($ per 1 vol pt, gross OI)", None, "$", yfmt="~s")
+             .update_yaxes(tickprefix="$"), "vega_e")
 
     sec("Max pain", "Strike at which option holders collectively lose the most (OI-based)", DER)
     mp = L.max_pain(ib)
     mp = mp[(mp.dte >= 1) & (mp.dte <= 120) & (mp.oi_usd > 5e6)]
     f = go.Figure()
-    f.add_scatter(x=mp.expiry, y=mp.max_pain, name="Max pain", mode="lines+markers", line=dict(color=DER, width=3))
+    f.add_scatter(x=mp.expiry, y=mp.max_pain, name="Max pain", mode="lines+markers",
+                  line=dict(color=DER, width=3),
+                  hovertemplate="%{x|%d %b %y}<br>max pain %{y:.2f}<extra></extra>")
     f.add_hline(y=ibm["spot"], line=dict(color=MUTED, dash="dash"), annotation_text="spot")
-    show(sty(f, 360, xt=None, yt="Strike"), "pain")
-    mp2 = mp.assign(expiry=mp.expiry.dt.strftime("%d %b %y"), dte=mp.dte.round(0))
-    st.dataframe(mp2[["expiry", "dte", "max_pain", "pain_vs_spot", "oi_usd"]].rename(columns={
-        "expiry": "Expiry", "dte": "DTE", "max_pain": "Max pain", "pain_vs_spot": "vs spot", "oi_usd": "OI (USD)"})
-        .style.format({"Max pain": "{:.1f}", "vs spot": "{:+.1%}", "OI (USD)": "${:,.0f}"}),
-        hide_index=True, width="stretch")
+    show(sty(f, 360, xt=None, yt="Strike", yfmt=".2f"), "pain")
+    mp2 = pd.DataFrame({
+        "Expiry": mp.expiry.dt.strftime("%d %b %y"),
+        "DTE": mp.dte,
+        "Max pain": mp.max_pain,
+        "vs spot %": mp.pain_vs_spot * 100,
+        "OI (USD)": mp.oi_usd,
+    })
+    show_df(mp2, formats={"DTE": "{:.1f}", "Max pain": "{:.2f}",
+                          "vs spot %": "{:+.1f}%", "OI (USD)": "${:,.0f}"})
 
 # ===========================================================================
 # TAB 5 — Activity
@@ -824,10 +874,12 @@ if _view == _VIEWS[4]:
         top = act.head(40).copy()
         top["Contract"] = top.expiry.dt.strftime("%d %b %y") + " " + top.strike.map("{:g}".format) + top.type
         f = go.Figure(go.Bar(y=top.Contract.head(15)[::-1], x=top.vol_usd.head(15)[::-1], orientation="h",
-                             marker_color=np.where(top.type.head(15)[::-1] == "C", CALL, PUT)))
+                             marker_color=np.where(top.type.head(15)[::-1] == "C", CALL, PUT),
+                             hovertemplate="%{y}<br>%{x:$,.0f}<extra></extra>"))
         c1, c2 = st.columns(2)
         with c1:
-            show(sty(f, 440, "Top 15 by notional volume (USD)").update_layout(hovermode="closest"), "act_bar")
+            show(sty(f, 440, "Top 15 by notional volume (USD)", xfmt="~s")
+                 .update_xaxes(tickprefix="$").update_layout(hovermode="closest"), "act_bar")
         with c2:
             size_by = st.radio(
                 "Bubble size", ["IBIT contracts", "BTC equivalent"], horizontal=True,
@@ -913,25 +965,26 @@ if _view == _VIEWS[4]:
             "vol_usd": "Notional vol", "spread_pct": "Spread %"})
         st.dataframe(
             tbl, hide_index=True, width="stretch",
-            column_config={"DTE": st.column_config.NumberColumn(format="%.0f"),
-                           "Volume": st.column_config.NumberColumn(format="%d"),
-                           "OI": st.column_config.NumberColumn(format="%d"),
+            column_config={"DTE": st.column_config.NumberColumn(format="%.1f"),
+                           "Volume": st.column_config.NumberColumn(format="%,.0f"),
+                           "OI": st.column_config.NumberColumn(format="%,.0f"),
                            "Vol/OI": st.column_config.ProgressColumn(format="%.2f", min_value=0, max_value=5),
-                           "IV": st.column_config.NumberColumn(format="%.1f"),
-                           "Notional vol": st.column_config.NumberColumn(format="$%d"),
+                           "IV": st.column_config.NumberColumn(format="%.2f"),
+                           "Notional vol": st.column_config.NumberColumn(format="$%,.0f"),
                            "Spread %": st.column_config.NumberColumn(format="%.1f")})
 
     sec("Volume by strike", "Calls up, puts down (contracts, all expiries)", "#FF8A5C")
     vv = ib[np.abs(ib.m - 1) <= 0.35].pivot_table(index="strike", columns="type", values="volume",
                                                   aggfunc="sum").fillna(0)
     f = go.Figure()
+    ht_vol = "K %{x:.2f}<br>%{y:,.0f} contracts<extra>%{fullData.name}</extra>"
     if "C" in vv:
-        f.add_bar(x=vv.index, y=vv.C, name="Calls", marker_color=CALL)
+        f.add_bar(x=vv.index, y=vv.C, name="Calls", marker_color=CALL, hovertemplate=ht_vol)
     if "P" in vv:
-        f.add_bar(x=vv.index, y=-vv.P, name="Puts", marker_color=PUT)
+        f.add_bar(x=vv.index, y=-vv.P, name="Puts", marker_color=PUT, hovertemplate=ht_vol)
     f.add_vline(x=ibm["spot"], line=dict(color=MUTED, dash="dash"))
     f.update_layout(barmode="relative")
-    show(sty(f, 380, xt="Strike", yt="Volume (contracts)"), "vol_k")
+    show(sty(f, 380, xt="Strike", yt="Volume (contracts)", xfmt=".2f", yfmt=",.0f"), "vol_k")
 
 # ===========================================================================
 # TAB 6 — Large tickets (snapshot, not a tape)
@@ -1041,12 +1094,12 @@ if _view == _VIEWS[5]:
             })
             st.dataframe(show_m, hide_index=True, width="stretch",
                          column_config={
-                             "OI": st.column_config.NumberColumn(format="%.0f"),
-                             "Prior OI": st.column_config.NumberColumn(format="%.0f"),
-                             "Change": st.column_config.NumberColumn(format="%+d"),
+                             "OI": st.column_config.NumberColumn(format="%,.0f"),
+                             "Prior OI": st.column_config.NumberColumn(format="%,.0f"),
+                             "Change": st.column_config.NumberColumn(format="%+,.0f"),
                              "Change BTC": st.column_config.NumberColumn(format="%+.2f"),
-                             "Change USD": st.column_config.NumberColumn(format="$%d"),
-                             "Volume": st.column_config.NumberColumn(format="%.0f"),
+                             "Change USD": st.column_config.NumberColumn(format="$%,.0f"),
+                             "Volume": st.column_config.NumberColumn(format="%,.0f"),
                          })
         if n_expired:
             st.caption(f"{n_expired:,} contract{'s' if n_expired != 1 else ''} expired and left the chain. "
@@ -1070,8 +1123,9 @@ if _view == _VIEWS[5]:
             x=(top["delta_usd"].abs() if rank_by.startswith("|") else top["premium"])[::-1],
             orientation="h",
             marker_color=np.where(top["type"][::-1] == "C", CALL, PUT),
-            hovertemplate="%{y}<br>%{x:,.0f}<extra></extra>"))
-        show(sty(f, 440, f"Top 15 by {'|delta notional|' if rank_by.startswith('|') else 'premium'} (USD)")
+            hovertemplate="%{y}<br>%{x:$,.0f}<extra></extra>"))
+        show(sty(f, 440, f"Top 15 by {'|delta notional|' if rank_by.startswith('|') else 'premium'} (USD)",
+                 xfmt="~s").update_xaxes(tickprefix="$")
              .update_layout(hovermode="closest"), "unusual_bar")
         tbl = pd.DataFrame({
             "Contract": screen["Contract"],
@@ -1095,17 +1149,17 @@ if _view == _VIEWS[5]:
         st.dataframe(
             tbl, hide_index=True, width="stretch",
             column_config={
-                "DTE": st.column_config.NumberColumn(format="%.0f"),
-                "Volume": st.column_config.NumberColumn(format="%.0f"),
-                "OI": st.column_config.NumberColumn(format="%.0f"),
-                "Prior OI": st.column_config.NumberColumn(format="%.0f"),
-                "OI change": st.column_config.NumberColumn(format="%+.0f"),
+                "DTE": st.column_config.NumberColumn(format="%.1f"),
+                "Volume": st.column_config.NumberColumn(format="%,.0f"),
+                "OI": st.column_config.NumberColumn(format="%,.0f"),
+                "Prior OI": st.column_config.NumberColumn(format="%,.0f"),
+                "OI change": st.column_config.NumberColumn(format="%+,.0f"),
                 "Vol/OI": st.column_config.NumberColumn(format="%.2f"),
-                "Premium": st.column_config.NumberColumn(format="$%.0f"),
+                "Premium": st.column_config.NumberColumn(format="$%,.0f"),
                 "BTC equiv": st.column_config.NumberColumn(format="%.2f"),
-                "Delta shares": st.column_config.NumberColumn(format="%+.0f"),
+                "Delta shares": st.column_config.NumberColumn(format="%+,.0f"),
                 "Delta BTC": st.column_config.NumberColumn(format="%+.2f"),
-                "Delta USD": st.column_config.NumberColumn(format="$%+.0f"),
+                "Delta USD": st.column_config.NumberColumn(format="$%+,.0f"),
                 "Last": st.column_config.NumberColumn(format="%.2f"),
                 "Bid": st.column_config.NumberColumn(format="%.2f"),
                 "Ask": st.column_config.NumberColumn(format="%.2f"),
@@ -1131,20 +1185,23 @@ if _view == _VIEWS[5]:
     c1, c2 = st.columns(2)
     with c1:
         f = go.Figure()
+        ht_usd = "%{x}<br>%{y:$,.0f}<extra>%{fullData.name}</extra>"
         f.add_bar(x=["Calls", "Puts"], y=[lean.loc["Calls", "bought_premium"], lean.loc["Puts", "bought_premium"]],
-                  name="Bought (paid)", marker_color=CALL)
+                  name="Bought (paid)", marker_color=CALL, hovertemplate=ht_usd)
         f.add_bar(x=["Calls", "Puts"], y=[-lean.loc["Calls", "sold_premium"], -lean.loc["Puts", "sold_premium"]],
-                  name="Sold (received)", marker_color=PUT)
+                  name="Sold (received)", marker_color=PUT, hovertemplate=ht_usd)
         f.add_hline(y=0, line=dict(color=MUTED, dash="dot"))
-        show(sty(f, 380, "Premium by last-print side", None, "USD"), "lean_prem")
+        show(sty(f, 380, "Premium by last-print side", None, "USD", yfmt="~s")
+             .update_yaxes(tickprefix="$"), "lean_prem")
     with c2:
         f = go.Figure(go.Bar(
             x=["Calls", "Puts", "Total"],
             y=[lean.loc[s, "net_delta_usd"] for s in ("Calls", "Puts", "Total")],
             marker_color=[CALL, PUT, VIO],
-            hovertemplate="%{x}<br>%{y:,.0f}<extra></extra>"))
+            hovertemplate="%{x}<br>%{y:$,.0f}<extra></extra>"))
         f.add_hline(y=0, line=dict(color=MUTED, dash="dot"))
-        show(sty(f, 380, "Estimated net delta (USD)", None, "USD")
+        show(sty(f, 380, "Estimated net delta (USD)", None, "USD", yfmt="~s")
+             .update_yaxes(tickprefix="$")
              .update_layout(hovermode="closest"), "lean_delta")
     st.caption("Bought premium is what the last-print rule calls customer buying; sold premium is "
                "shown negative. Net delta uses the same sign × Black-Scholes delta × 100 × spot. "
@@ -1162,14 +1219,18 @@ if _view == _VIEWS[5]:
     with c1:
         f = go.Figure()
         f.add_bar(x=["Calls", "Puts"], y=[split["call_premium"], split["put_premium"]],
-                  name="Premium", marker_color=[CALL, PUT])
-        show(sty(f, 360, "Premium by put/call", None, "USD"), "flow_prem")
+                  name="Premium", marker_color=[CALL, PUT],
+                  hovertemplate="%{x}<br>%{y:$,.0f}<extra></extra>")
+        show(sty(f, 360, "Premium by put/call", None, "USD", yfmt="~s")
+             .update_yaxes(tickprefix="$"), "flow_prem")
     with c2:
         f = go.Figure()
         f.add_bar(x=["Calls", "Puts"],
                   y=[split["call_abs_delta_usd"], split["put_abs_delta_usd"]],
-                  name="|Delta| notional", marker_color=[CALL, PUT])
-        show(sty(f, 360, "Absolute delta notional by put/call", None, "USD"), "flow_dd")
+                  name="|Delta| notional", marker_color=[CALL, PUT],
+                  hovertemplate="%{x}<br>%{y:$,.0f}<extra></extra>")
+        show(sty(f, 360, "Absolute delta notional by put/call", None, "USD", yfmt="~s")
+             .update_yaxes(tickprefix="$"), "flow_dd")
     st.caption(f"Signed delta notional (puts carry negative delta): calls {susd(split['call_delta_usd'])}, "
                f"puts {susd(split['put_delta_usd'])}, net {susd(split['delta_usd'])}. "
                f"Share delta {split['delta_shares']:+,.0f}.")
@@ -1196,8 +1257,8 @@ if _view == _VIEWS[5]:
             z=pivot.to_numpy(), x=labels, y=strikes, colorscale="RdBu", zmid=0,
             zmin=-lim, zmax=lim, colorbar=dict(title="USD"),
             customdata=np.dstack([call_p.to_numpy(), put_p.to_numpy()]),
-            hovertemplate="%{x} · K=%{y}<br>call premium %{customdata[0]:,.0f}"
-                          "<br>put premium %{customdata[1]:,.0f}<br>net %{z:,.0f}<extra></extra>"))
+            hovertemplate="%{x} · K=%{y:.2f}<br>call premium $%{customdata[0]:,.0f}"
+                          "<br>put premium $%{customdata[1]:,.0f}<br>net $%{z:,.0f}<extra></extra>"))
         f.add_hline(y=ibm["spot"], line=dict(color="white", dash="dash"))
         show(sty(f, 460, "Session premium by strike × expiry (≤120d, ±30% of spot) — blue calls, red puts",
                  None, "Strike").update_layout(hovermode="closest"), "flow_heat")
@@ -1243,23 +1304,24 @@ if _view == _VIEWS[5]:
             {"Metric": "Net delta USD", ibit_col: susd(lean.loc["Total", "net_delta_usd"]),
              der_col: susd(der_sum["net_delta_usd"])},
             {"Metric": "Net delta BTC",
-             ibit_col: f"{ibit_btc:+,.1f} BTC" if np.isfinite(ibit_btc) else "–",
-             der_col: (f"{der_sum['net_delta_btc']:+,.1f} BTC"
+             ibit_col: f"{ibit_btc:+,.2f} BTC" if np.isfinite(ibit_btc) else "–",
+             der_col: (f"{der_sum['net_delta_btc']:+,.2f} BTC"
                        if np.isfinite(der_sum["net_delta_btc"]) else "–")},
             {"Metric": "Prints", ibit_col: "not on the free feed",
              der_col: f"{der_sum['blocks']:,} blocks"},
         ])
         st.dataframe(cmp, hide_index=True, width="stretch")
         f = go.Figure()
+        ht_cmp = "%{x}<br>%{y:$,.0f}<extra>%{fullData.name}</extra>"
         f.add_bar(name="IBIT session", x=["Call premium", "Put premium"],
-                  y=[split["call_premium"], split["put_premium"]], marker_color=IB)
+                  y=[split["call_premium"], split["put_premium"]], marker_color=IB, hovertemplate=ht_cmp)
         f.add_bar(name="Deribit blocks", x=["Call premium", "Put premium"],
-                  y=[der_sum["call_premium"], der_sum["put_premium"]], marker_color=DER)
+                  y=[der_sum["call_premium"], der_sum["put_premium"]], marker_color=DER, hovertemplate=ht_cmp)
         f.update_layout(barmode="group")
         cmp_title = ("Call vs put premium — IBIT session and Deribit last 24h"
                      if used_fallback else
                      "Call vs put premium — IBIT session and Deribit blocks")
-        show(sty(f, 360, cmp_title, None, "USD"), "flow_cmp")
+        show(sty(f, 360, cmp_title, None, "USD", yfmt="~s").update_yaxes(tickprefix="$"), "flow_cmp")
         der_when = "over the last 24 hours" if used_fallback else "in that US session"
         st.caption(
             "IBIT net premium and net delta attribute every contract's session volume to the side of its "
@@ -1281,7 +1343,8 @@ if _view == _VIEWS[6]:
     d = ib if which == "IBIT" else der
     show_d = d.copy()
     show_d["expiry"] = show_d.expiry.dt.strftime("%Y-%m-%d %H:%M UTC")
-    st.dataframe(show_d, hide_index=True, width="stretch", height=380)
+    chain_fmt = L.chain_display_formats(show_d)
+    show_df(show_d, formats=chain_fmt, height=380)
     st.download_button("⬇️ Download CSV", show_d.to_csv(index=False).encode(),
                        file_name=f"{which.split()[0].lower()}_options_chain.csv", mime="text/csv")
     sec("Methodology & caveats", "", MUTED)
