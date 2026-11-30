@@ -58,7 +58,7 @@ TENORS = {"1 Mo": "1M", "3 Mo": "3M", "6 Mo": "6M", "1 Yr": "1Y", "2 Yr": "2Y", 
           "5 Yr": "5Y", "7 Yr": "7Y", "10 Yr": "10Y", "20 Yr": "20Y", "30 Yr": "30Y"}
 
 # The Daily Shot's section names, in the order the newsletter runs them.
-SECTIONS = ("United States", "Canada", "United Kingdom", "Euro Area", "Japan", "Asia-Pacific", "China",
+SECTIONS = ("United States", "Canada", "United Kingdom", "Euro Area", "Europe", "Japan", "Asia-Pacific", "China",
             "India", "Emerging Markets", "Equities", "Rates", "Credit", "Commodities", "Energy",
             "Alternatives", "Cryptocurrency", "Global Developments")
 
@@ -99,6 +99,9 @@ CHARTS: tuple[Chart, ...] = (
       {"series": [("A191RL1Q225SBEA", "Real GDP")], "years": 6, "bar": True, "suffix": "%", "clip": (-10, 15)}),
     C("us_mortgage", "United States", "30-year mortgage rate (%)", "fred", "Freddie Mac 30-year fixed rate, weekly.",
       {"series": [("MORTGAGE30US", "30y mortgage")], "years": 5, "suffix": "%"}),
+    C("us_housing", "United States", "US housing starts and new home sales (k, annualised)", "fred",
+      "Housing starts and new single-family home sales, thousands at a seasonally adjusted annual rate.",
+      {"series": [("HOUST", "Housing starts"), ("HSN1F", "New home sales")], "years": 10}),
     # ----------------------------------------------------------------------- Canada
     C("ca_tsx_cad", "Canada", "TSX and the Canadian dollar", "dual",
       "S&P/TSX Composite (left) and USD/CAD on an inverted right axis (up = stronger loonie).",
@@ -111,6 +114,11 @@ CHARTS: tuple[Chart, ...] = (
       {"left": ("^STOXX50E", "Euro Stoxx 50"), "right": ("EURUSD=X", "EUR/USD"), "years": 2}),
     C("ea_ecb", "Euro Area", "ECB deposit facility rate (%)", "fred", "The ECB's deposit rate.",
       {"series": [("ECBDFR", "Deposit rate")], "years": 10, "suffix": "%", "step": True}),
+    # ----------------------------------------------------------------------- Europe
+    C("eu_fx_vs_eur", "Europe", "Swiss franc, Nordic currencies and zloty vs the euro", "lines",
+      "EUR/CHF, EUR/SEK, EUR/NOK and EUR/PLN, rebased to 100 a year ago (up = weaker local currency).",
+      {"syms": [("EURCHF=X", "CHF"), ("EURSEK=X", "SEK"), ("EURNOK=X", "NOK"), ("EURPLN=X", "PLN")], "years": 1,
+       "rebase": True}),
     # ------------------------------------------------------------------------ Japan
     C("jp_nikkei_jpy", "Japan", "Nikkei 225 and the yen", "dual",
       "Nikkei 225 (left) and USD/JPY on an inverted right axis (up = stronger yen).",
@@ -156,6 +164,12 @@ CHARTS: tuple[Chart, ...] = (
       {"num": "IWM", "den": "SPY", "years": 3, "ma": 200}),
     C("eq_growth_value", "Equities", "Growth vs value", "ratio", "Russell 1000 Growth / Value (IWF / IWD).",
       {"num": "IWF", "den": "IWD", "years": 3, "ma": 200}),
+    C("eq_semis", "Equities", "Semiconductors vs the S&P 500", "ratio",
+      "SMH / SPY price ratio: rising = chip stocks leading the market.",
+      {"num": "SMH", "den": "SPY", "years": 3, "ma": 200}),
+    C("eq_beta_lowvol", "Equities", "High beta vs low volatility stocks", "ratio",
+      "SPHB / SPLV: falling = investors rotating into defensive, low-volatility names.",
+      {"num": "SPHB", "den": "SPLV", "years": 3, "ma": 200}),
     C("eq_ndx_dd", "Equities", "Nasdaq 100 drawdown from its high (%)", "drawdown",
       "Distance of the Nasdaq 100 from its running peak.", {"sym": "^NDX", "years": 5}),
     # ------------------------------------------------------------------------ Rates
@@ -169,6 +183,13 @@ CHARTS: tuple[Chart, ...] = (
       {"a": "10Y", "b": "3M", "years": 5}),
     C("rt_real", "Rates", "10-year real yield (TIPS, %)", "fred", "10-year Treasury inflation-indexed yield.",
       {"series": [("DFII10", "10y real yield")], "years": 5, "suffix": "%"}),
+    C("rt_fed_2y", "Rates", "Fed funds target and the 2-year Treasury yield (%)", "fred",
+      "Upper bound of the Fed funds target range against the 2-year yield (2-year below = cuts priced in).",
+      {"series": [("DFEDTARU", "Fed funds target (upper)"), ("DGS2", "2-year yield")], "years": 5, "suffix": "%",
+       "step": True}),
+    C("rt_breakevens", "Rates", "US inflation breakevens (%)", "fred",
+      "Market-implied inflation: 5-year and 10-year breakevens and the 5-year, 5-year forward rate.",
+      {"series": [("T5YIE", "5-year"), ("T10YIE", "10-year"), ("T5YIFR", "5y5y forward")], "years": 5, "suffix": "%"}),
     # ----------------------------------------------------------------------- Credit
     C("cr_hy_oas", "Credit", "US high-yield spread (%)", "fred",
       "ICE BofA US High Yield option-adjusted spread (FRED carries 3 years).",
