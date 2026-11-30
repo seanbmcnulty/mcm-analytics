@@ -173,9 +173,10 @@ def figure_btc_gold_flows(cum: pd.DataFrame, gold_note: str | None) -> go.Figure
     return fig
 
 
-def figure_flow_scenarios(sc, display_from=None) -> go.Figure:
+def figure_flow_scenarios(sc, display_from=None, *, title=None, highlight=None, subtitle=None,
+                          notes=None) -> go.Figure:
     fig = go.Figure()
-    notes = (f"Notes: ARIMA{sc.order} on {sc.fit_sessions} daily flows, {sc.n_paths:,} paths, thirds by outcome; "
+    notes = notes or (f"Notes: ARIMA{sc.order} on {sc.fit_sessions} daily flows, {sc.n_paths:,} paths, thirds by outcome; "
              "median and 5th-95th band. Will not match Ecoinometrics' 1M-path numbers. Source: Farside, Deribit.")
     act = sc.actual.dropna(subset=["roll"])
     if display_from is not None:
@@ -205,13 +206,42 @@ def figure_flow_scenarios(sc, display_from=None) -> go.Figure:
                            font=dict(family=es.SERIF, size=13, color=colour))
     fig.add_hline(y=0, line_color=es.INK, line_width=1.2)
     last = float(act["roll"].iloc[-1]) if len(act) else float("nan")
-    es.style(fig, "Bitcoin ETF Flow Scenarios", "Scenarios",
-             f"30-session net flow is {last:+,.0f} BTC. Median 30-session flow 30 weekdays ahead: "
-             f"upside {sc.finals['upside']:+,.0f}, continuation {sc.finals['continuation']:+,.0f}, "
-             f"downside {sc.finals['downside']:+,.0f} BTC.", notes, yfmt=",.0f")
+    es.style(fig, title or "Bitcoin ETF Flow Scenarios", highlight or "Scenarios",
+             subtitle or (f"30-session net flow is {last:+,.0f} BTC. Median 30-session flow 30 weekdays ahead: "
+                          f"upside {sc.finals['upside']:+,.0f}, continuation {sc.finals['continuation']:+,.0f}, "
+                          f"downside {sc.finals['downside']:+,.0f} BTC."), notes, yfmt=",.0f")
     fig.update_yaxes(title_text="30-session net flow (BTC)")
     x0 = act["date"].min() if len(act) else sc.future_dates[0]
     fig.update_xaxes(range=[x0, pd.Timestamp(sc.future_dates[-1]) + pd.Timedelta(days=4)])
     fig.update_layout(showlegend=True, legend=dict(orientation="h", y=1.02, x=0.45, bgcolor="rgba(0,0,0,0)"),
                       margin=dict(r=170))
+    return fig
+
+
+def figure_flow_scenario_backtest(bt) -> go.Figure:
+    """Month-start scenarios (fitted with data to ``bt.as_of``) with the actual path since."""
+    sc = bt.scenarios
+    as_of = pd.Timestamp(bt.as_of)
+    last = float(bt.after["roll"].iloc[-1]) if len(bt.after) else float("nan")
+    where = "no sessions yet since the fit"
+    if len(bt.after):
+        k = min(len(bt.after) - 1, len(sc.bands["downside"]) - 1)
+        lo, hi = float(sc.bands["downside"]["p5"].iloc[k]), float(sc.bands["upside"]["p95"].iloc[k])
+        near = SCENARIO_LABELS.get(bt.closest, "n/a").lower()
+        where = (f"below even the downside band (5th percentile {lo:+,.0f})" if last < lo
+                 else f"above even the upside band (95th percentile {hi:+,.0f})" if last > hi
+                 else f"closest to the {near} median")
+    sub = (f"Scenarios fitted on flows to {as_of:%d %b %Y} only. {len(bt.after)} sessions on, the actual "
+           f"30-session flow is {last:+,.0f} BTC, {where}.")
+    notes = (f"Notes: ARIMA{sc.order} on {sc.fit_sessions} daily flows to {as_of:%d %b %Y}, "
+             f"{sc.n_paths:,} paths, thirds by outcome; median and 5th-95th band. Source: Farside, Deribit.")
+    fig = figure_flow_scenarios(sc, display_from=as_of - pd.Timedelta(days=75),
+                                title="Bitcoin ETF Flows Against The Month-Start Scenarios",
+                                highlight="Month-Start Scenarios", subtitle=sub, notes=notes)
+    if len(bt.after):
+        fig.add_trace(go.Scatter(x=bt.after["date"], y=bt.after["roll"], mode="lines+markers",
+                                 name=f"Actual since {as_of:%d %b}",
+                                 line=dict(color=es.INK, width=3), marker=dict(size=5),
+                                 hovertemplate="%{x|%d %b %Y}: %{y:,.0f} BTC<extra>Actual</extra>"))
+    fig.add_vline(x=as_of, line_dash="dash", line_color=es.MUTED)
     return fig

@@ -55,10 +55,13 @@ CHARTS: tuple[Chart, ...] = (
       "Year-on-year change in the CPI for all items and for all items less food and energy.",
       ("CPIAUCSL", "CPILFESL"),
       dict(series=[("CPIAUCSL", "Headline CPI"), ("CPILFESL", "Core CPI")], years=6, target=None)),
-    C("pce", "Inflation", "The Fed's gauge: headline and core PCE prices (% y/y)", "yoy",
-      "Year-on-year change in the PCE price index, headline and excluding food and energy, against the Fed's 2% goal.",
-      ("PCEPI", "PCEPILFE"),
-      dict(series=[("PCEPI", "Headline PCE"), ("PCEPILFE", "Core PCE")], years=6, target=2.0)),
+    C("pce", "Inflation", "The Fed's gauge: headline, core and core services PCE prices (% y/y)", "yoy",
+      "Year-on-year change in the PCE price index: headline, excluding food and energy, and services excluding "
+      "energy and housing (\"supercore\"), against the Fed's 2% goal. Core services added 30 Nov 2026 after the "
+      "27 Nov Ecoinometrics issue flagged all three rising for a third month.",
+      ("PCEPI", "PCEPILFE", "IA001260M"),
+      dict(series=[("PCEPI", "Headline PCE"), ("PCEPILFE", "Core PCE"),
+                   ("IA001260M", "Core services ex-housing")], years=8, target=2.0)),
     C("cleveland", "Inflation", "Underlying inflation: Cleveland Fed trimmed-mean and median CPI", "cleveland",
       "Cleveland Fed trimmed-mean and median CPI, which strip out the most extreme price moves. "
       "Lines are 12-month averages of the monthly annualised rates; the faint lines are the monthly rates.",

@@ -475,3 +475,58 @@ def simulate_flow_scenarios(flows_btc: pd.DataFrame, *, horizon: int = 30, windo
     return FlowScenarios(d[["date", "flow", "roll"]], future, bands, finals, (float(q1), float(q2)),
                          tuple(order), float(res.aic), int(n_paths), int(len(fit)),
                          pd.Timestamp(fit["date"].iloc[0]), pd.Timestamp(fit["date"].iloc[-1]), seed, params)
+
+
+# ------------------------------------------------- scenario backtest (27 Nov 2026)
+@dataclass
+class ScenarioBacktest:
+    scenarios: FlowScenarios                 # fitted on sessions up to ``as_of`` only
+    as_of: pd.Timestamp                      # last session used for the fit
+    after: pd.DataFrame                      # date, roll: actual 30-session flow after ``as_of``
+    gaps: dict                               # name -> actual minus that scenario's median, latest shared date
+    closest: str                             # scenario whose median the actual is nearest
+    compare_date: pd.Timestamp | None
+
+
+def backtest_as_of(dates, min_after: int = 5) -> pd.Timestamp:
+    """Last session before the latest month began, stepping back one month while
+    fewer than ``min_after`` sessions follow it (so on 1-4 Dec it uses end-Oct)."""
+    ds = pd.Series(pd.to_datetime(pd.Series(dates))).dropna().sort_values().reset_index(drop=True)
+    if ds.empty:
+        raise ValueError("no flow dates")
+    month = ds.iloc[-1].to_period("M")
+    for _ in range(3):
+        start = month.to_timestamp()
+        before, after = ds[ds < start], ds[ds >= start]
+        if len(before) and len(after) >= min_after:
+            return pd.Timestamp(before.iloc[-1])
+        month -= 1
+    raise ValueError("not enough sessions for a month-start backtest")
+
+
+def flow_scenario_backtest(flows_btc: pd.DataFrame, as_of=None, *, n_paths: int = 10_000,
+                           **kw) -> ScenarioBacktest:
+    """Scenarios as they stood at a month start, and the actual path since.
+
+    The ARIMA scenarios are fitted on the sessions up to ``as_of`` only (no look
+    ahead), then the actual rolling 30-session flow after that date is laid over
+    them. Inspired by the 27 Nov 2026 Ecoinometrics chart that put November's
+    actual flows against the scenarios it ran at the start of the month.
+    """
+    d = flows_btc[["date", "flow"]].copy()
+    d["date"] = pd.to_datetime(d["date"])
+    d = d.sort_values("date").reset_index(drop=True)
+    as_of = backtest_as_of(d["date"]) if as_of is None else pd.Timestamp(as_of)
+    sc = simulate_flow_scenarios(d[d["date"] <= as_of], n_paths=n_paths, **kw)
+    d["roll"] = d["flow"].rolling(30, min_periods=30).sum()
+    after = d.loc[d["date"] > as_of, ["date", "roll"]].dropna().head(len(sc.future_dates)).reset_index(drop=True)
+    gaps, closest, when = {}, "", None
+    if len(after):
+        # Scenario dates are weekdays; compare on the k-th session after as_of.
+        k = len(after) - 1
+        when = pd.Timestamp(after["date"].iloc[-1])
+        actual = float(after["roll"].iloc[-1])
+        for name, band in sc.bands.items():
+            gaps[name] = actual - float(band["median"].iloc[min(k, len(band) - 1)])
+        closest = min(gaps, key=lambda n: abs(gaps[n]))
+    return ScenarioBacktest(sc, as_of, after, gaps, closest, when)

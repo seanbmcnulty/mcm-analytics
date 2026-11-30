@@ -41,10 +41,9 @@ module_guard.ensure(module_guard.hub_spec())   # shared fetch layer first (stale
 importlib.reload(tenx)
 importlib.reload(tenx_charts)
 
-st.set_page_config(page_title="10x Research", page_icon="🔟", layout="wide",
-                   initial_sidebar_state="expanded")
-st.title("🔟 10x Research charts")
-st.caption("Our own rebuilds of the charts in 10x Research's emails, on one scrolling page, "
+# Section of pages/13_MCM_Macro_Charts.py (30 Nov 2026): the combined page sets the page
+# config and draws the part heading.
+st.caption("Our own rebuilds of the charts in 10x Research's emails, "
            "newest post first, drawn from public data (Yahoo Finance daily closes). "
            "Signals and channel lines are MCM's reading of each chart, not 10x's model. "
            "Each section links the original post.")
@@ -70,7 +69,8 @@ def _prices_live():
 
 with st.expander("Refresh data", expanded=False):
     st.caption("Clears cached Yahoo fetches across the app and redraws every chart on this page.")
-    cache_lib.render_refresh_button(help="Clears cached fetches across the app and reloads this page.")
+    cache_lib.render_refresh_button(help="Clears cached fetches across the app and reloads this page.",
+                                    key="tenx_clear_all")
 
 _live, _state = data_hub.topup("tenx", _prices_live, ttl=TTL_DAILY_EXTERNAL)
 groups = tenx.charts_by_post()

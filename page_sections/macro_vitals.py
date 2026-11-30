@@ -32,9 +32,9 @@ module_guard.ensure(module_guard.hub_spec())   # data_hub reloads only when stal
 for _m in (mv, mvc):
     importlib.reload(_m)
 
-st.set_page_config(page_title="Macro Vitals", page_icon="🩺", layout="wide", initial_sidebar_state="expanded")
-st.title("🩺 Macro Vitals")
-st.caption("A standing US macro dashboard on one scrolling page, from free public data "
+# Section of pages/13_MCM_Macro_Charts.py (30 Nov 2026): the combined page sets the page
+# config and draws the part heading.
+st.caption("A standing US macro dashboard from free public data "
            "(FRED and Kalshi's public FOMC markets). Each chart names its source and latest reading. "
            "The committed data draws at once and live data replaces it in the background; "
            "live data is cached for up to an hour.")

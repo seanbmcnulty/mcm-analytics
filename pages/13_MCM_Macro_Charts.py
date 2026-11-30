@@ -1,0 +1,79 @@
+"""
+MCM Macro Charts: Macro Vitals, Ecoinometrics-style charts and 10x Research rebuilds
+on one scrolling page.
+
+Sean (30 Nov 2026) asked to fold the three pages (Ecoinometrics Charts, 10x Research
+and Macro Vitals, formerly pages 13, 15 and 17) into one. Each part is its own script in
+page_sections/ (run in a fresh namespace every rerun, exactly as a page would
+be), drawn in order: Macro Vitals first (it draws at once from the committed
+FRED CSV, so the first chart appears fast), then Ecoinometrics, then 10x.
+Every part reads the committed CSVs first and tops up live data in the
+background through lib/data_hub.topup, so the three live fetches run in
+parallel threads while the page is drawing. One part failing does not stop
+the others.
+
+Duplicates removed when the pages were merged: the Ecoinometrics "Inflation &
+yields" chart (headline CPI y/y and the 10-year yield level) repeated Macro
+Vitals' CPI and Treasury-yield charts, so only the Macro Vitals copies remain.
+
+Home chart blast: the "eco" step (lib/blast.py) points at this page; while it
+runs, only the Ecoinometrics part is drawn, sent, and the blast moves on.
+"""
+import runpy
+import sys
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+
+import streamlit as st
+
+from lib import blast
+
+st.set_page_config(page_title="MCM Macro Charts", page_icon="📈", layout="wide",
+                   initial_sidebar_state="expanded")
+
+# (key, heading, anchor, script, one-line description)
+PARTS = (
+    ("mv", "🩺 Macro Vitals", "part-macro-vitals", "macro_vitals.py",
+     "US inflation, labour, growth, rates and the Fed, Fed path odds, the dollar and financial conditions "
+     "(FRED, Kalshi)."),
+    ("eco", "📰 Ecoinometrics", "part-ecoinometrics", "ecoinometrics.py",
+     "Bitcoin ETF flows, BTC price structure and BTC against macro, inspired by the Ecoinometrics newsletter "
+     "(Farside, Deribit, FRED, Treasury, SPDR, SEC EDGAR, federalreserve.gov)."),
+    ("tenx", "🔟 10x Research", "part-10x-research", "tenx.py",
+     "Our own rebuilds of the charts in 10x Research's emails, newest post first (Yahoo Finance)."),
+)
+
+
+def _run(key: str, script: str) -> None:
+    """Run one part's script like a page: a fresh namespace every rerun."""
+    t0 = time.perf_counter()
+    try:
+        runpy.run_path(str(ROOT / "page_sections" / script), run_name=f"mcm_macro_charts_{key}")
+    except Exception as ex:   # one part must not take the page down (st.rerun/stop are BaseException)
+        st.error(f"This section could not be drawn: {type(ex).__name__}: {ex}")
+    st.session_state.setdefault("mcm_macro_part_seconds", {})[key] = round(time.perf_counter() - t0, 2)
+
+
+if blast.active_step("eco") is not None:
+    # Home chart blast: draw and send only the Ecoinometrics charts, then hand on.
+    st.title("📈 MCM Macro Charts")
+    st.title(PARTS[1][1], anchor=PARTS[1][2])
+    _run("eco", PARTS[1][3])
+    st.stop()
+
+st.title("📈 MCM Macro Charts")
+st.caption("Macro Vitals, our Ecoinometrics-style charts and our 10x Research rebuilds on one scrolling page. "
+           "Each part draws from committed data at once and swaps in live data in the background; every chart "
+           "names its source. Use the links below (or the sidebar) to jump to a part.")
+st.markdown("  \n".join(f"**[{h}](#{a})**: {d}" for _k, h, a, _s, d in PARTS))
+with st.sidebar:
+    st.header("MCM Macro Charts")
+    st.markdown("\n".join(f"- [{h}](#{a})" for _k, h, a, _s, _d in PARTS))
+
+for _key, _head, _anchor, _script, _desc in PARTS:
+    st.divider()
+    st.title(_head, anchor=_anchor)
+    _run(_key, _script)
