@@ -13,22 +13,24 @@ PAGE = ROOT / "pages" / "13_MCM_Macro_Charts.py"
 
 
 def test_old_pages_are_gone_and_sections_exist():
-    for old in ("13_Ecoinometrics_Charts.py", "15_10x_Research.py", "17_Macro_Vitals.py"):
+    for old in ("13_Ecoinometrics_Charts.py", "15_10x_Research.py", "17_Macro_Vitals.py", "16_Daily_Shot.py"):
         assert not (ROOT / "pages" / old).exists(), old
     src = PAGE.read_text(encoding="utf-8")
     ast.parse(src)
-    for script in ("macro_vitals.py", "ecoinometrics.py", "tenx.py"):
+    for script in ("macro_vitals.py", "daily_shot.py", "ecoinometrics.py", "tenx.py"):
         assert (ROOT / "page_sections" / script).is_file()
         assert f'"{script}"' in src
         sec = (ROOT / "page_sections" / script).read_text(encoding="utf-8")
         assert "st.set_page_config(" not in sec, script      # only the combined page sets it
     # Macro Vitals first: it draws from the committed CSV at once (fast first chart).
-    assert src.index('"macro_vitals.py"') < src.index('"ecoinometrics.py"') < src.index('"tenx.py"')
+    assert (src.index('"macro_vitals.py"') < src.index('"daily_shot.py"') < src.index('"ecoinometrics.py"')
+            < src.index('"tenx.py"'))
+    assert not list((ROOT / "pages").glob("*Daily_Shot*"))   # one macro page only
     assert src.count("st.set_page_config(") == 1
 
 
 def test_no_reference_to_removed_pages():
-    pat = re.compile(r"13_Ecoinometrics_Charts|15_10x_Research|17_Macro_Vitals")
+    pat = re.compile(r"13_Ecoinometrics_Charts|15_10x_Research|17_Macro_Vitals|16_Daily_Shot")
     paths = list(ROOT.glob("*.py"))
     for folder in ("lib", "pages", "page_sections", "tools", "scripts"):
         paths += list((ROOT / folder).glob("*.py"))
@@ -45,7 +47,7 @@ def test_blast_eco_step_targets_combined_page():
 
 def test_widget_keys_do_not_collide_across_sections():
     keys = []
-    for script in ("macro_vitals.py", "ecoinometrics.py", "tenx.py"):
+    for script in ("macro_vitals.py", "daily_shot.py", "ecoinometrics.py", "tenx.py"):
         keys += re.findall(r'key="([^"]+)"', (ROOT / "page_sections" / script).read_text(encoding="utf-8"))
     assert len(keys) == len(set(keys))
 
@@ -100,3 +102,38 @@ def test_backtest_figure_says_where_actual_sits():
     texts = " ".join(a.text or "" for a in fig.layout.annotations) + str(fig.layout.title.text)
     assert "Month-Start Scenarios" in texts and "below even the downside band" in texts
     assert any(t.name and t.name.startswith("Actual since") for t in fig.data)
+
+
+def _fred_sig(series, transform=None):
+    return frozenset((sid, transform or "level") for sid, _ in series)
+
+
+def test_daily_shot_has_no_duplicates_of_other_parts():
+    """No Daily Shot chart repeats a Macro Vitals series + transform (Sean, 30 Nov 2026)."""
+    from lib import dailyshot as ds
+    keys = {c.key for c in ds.CHARTS}
+    assert not keys & set(ds.DUPLICATES), keys & set(ds.DUPLICATES)
+    assert len(ds.DUPLICATES) == 16
+    mv_sigs = []
+    for c in mv.CHARTS:
+        t = "yoy" if c.kind == "yoy" else ("diff" if c.args.get("mode") == "diff" else "level")
+        mv_sigs.append({(i, t) for i in c.ids})
+    for c in ds.CHARTS:
+        if c.kind != "fred":
+            continue
+        sig = _fred_sig(c.args["series"], c.args.get("transform"))
+        # every series of this chart (same transform) already drawn on one Macro Vitals chart
+        # is a duplicate; a pairing Macro Vitals never draws together (Fed target vs 2-year) is kept
+        assert not any(sig <= m for m in mv_sigs), (c.key, sorted(sig))
+    # Bitcoin vs 200-day average, BTC-Nasdaq correlation and the Treasury curve live in Ecoinometrics
+    kinds = {c.kind for c in ds.CHARTS}
+    assert not kinds & {"curve", "yields", "yspread", "corr"}
+    assert not any(c.args.get("syms") == [("BTC-USD", "Bitcoin")] for c in ds.CHARTS)
+
+
+def test_breakevens_carry_the_10_year_and_csv_column():
+    be = next(c for c in mv.CHARTS if c.key == "breakevens")
+    assert be.ids == ("T5YIE", "T10YIE", "T5YIFR")
+    head = (ROOT / "data" / mv.FRED_CSV).read_text(encoding="utf-8").splitlines()[0].split(",")
+    assert "T10YIE" in head
+

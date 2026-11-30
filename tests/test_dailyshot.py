@@ -28,8 +28,10 @@ def test_symbols_and_ids():
     assert "BTC-USD" in syms and "^GSPC" in syms and "10Y" not in syms
     assert len(syms) == len(set(syms))
     ids = ds.fred_ids()
-    assert "CPIAUCSL" in ids
-    for sid in ("MICH", "EXHOSLUSM495S", "PERMIT", "MSACSR", "CSUSHPISA",
+    assert "UMCSENT" in ids
+    # US CPI and UMich inflation expectations moved to Macro Vitals (duplicates removed 30 Nov 2026)
+    assert "CPIAUCSL" not in ids and "MICH" not in ids
+    for sid in ("EXHOSLUSM495S", "PERMIT", "MSACSR", "CSUSHPISA",
                 "XTEXVA01CNM667S", "XTIMVA01CNM667S", "IMPCH", "EXPCH"):
         assert sid in ids, sid
 
@@ -38,7 +40,6 @@ def test_free_data_substitute_fallbacks():
     """Committed FRED values for the 30 Nov 2026 free-data substitutes."""
     fr = ds.load_fred(live=False)
     last = {
-        "MICH": ("2026-10-01", 4.7),
         "EXHOSLUSM495S": ("2026-10-01", 3_750_000),
         "PERMIT": ("2026-10-01", 1297),
         "MSACSR": ("2026-10-01", 8.0),

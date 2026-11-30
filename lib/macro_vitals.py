@@ -67,11 +67,13 @@ CHARTS: tuple[Chart, ...] = (
       "Lines are 12-month averages of the monthly annualised rates; the faint lines are the monthly rates.",
       ("TRMMEANCPIM158SFRBCLE", "MEDCPIM158SFRBCLE"),
       dict(trim="TRMMEANCPIM158SFRBCLE", med="MEDCPIM158SFRBCLE", years=6)),
-    C("breakevens", "Inflation", "Market inflation expectations: 5-year breakeven and 5y5y forward", "lines",
-      "What the Treasury/TIPS market prices for average inflation over the next 5 years (T5YIE) "
-      "and for the 5 years starting 5 years out (T5YIFR).",
-      ("T5YIE", "T5YIFR"),
-      dict(series=[("T5YIE", "5-year breakeven"), ("T5YIFR", "5y5y forward"),], years=5, unit="%", target=2.0)),
+    C("breakevens", "Inflation", "Market inflation expectations: 5-year and 10-year breakevens and 5y5y forward",
+      "lines",
+      "What the Treasury/TIPS market prices for average inflation over the next 5 years (T5YIE), "
+      "the next 10 years (T10YIE) and the 5 years starting 5 years out (T5YIFR).",
+      ("T5YIE", "T10YIE", "T5YIFR"),
+      dict(series=[("T5YIE", "5-year breakeven"), ("T10YIE", "10-year breakeven"), ("T5YIFR", "5y5y forward")],
+           years=5, unit="%", target=2.0)),
     C("survey_exp", "Inflation", "Households and models: 1-year inflation expectations", "lines",
       "University of Michigan consumers' median expected inflation over the next year (MICH) "
       "and the Cleveland Fed's model-based 1-year expectation (EXPINF1YR).",

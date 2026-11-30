@@ -357,6 +357,8 @@ page_info = [
     ("10 Macro Event Impact", "CPI/FOMC/NFP surprise z-scores + price reactions"),
     ("11 Fear & Greed Signal", "Contrarian delta-lean backtest vs alternative.me Fear & Greed Index"),
     ("12 IBIT", "IBIT (iShares Bitcoin ETF) options vs Deribit BTC: vol surface, skew, OI, gamma, implied distribution (Cboe delayed chain)"),
+    ("13 MCM Macro Charts", "Every macro chart on one scrolling page, no repeats: Macro Vitals (US macro, Fed, rates), "
+                            "Daily Shot-style global markets, Ecoinometrics-style Bitcoin/ETF charts and 10x Research rebuilds"),
     ("15 Base Effect", "How much of a DVOL move is the spot denominator: dollar vol, fitted beta, out-of-sample test, vol by spot level (BTC/ETH)"),
 ]
 

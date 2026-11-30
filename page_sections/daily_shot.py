@@ -1,12 +1,18 @@
 """
-Daily Shot — a standing, Daily Shot-style chart book.
+Daily Shot — a Daily Shot-style chart book, as a part of the MCM Macro Charts page.
 
-Sean (27 Nov 2026): one long page laid out like The Daily Shot newsletter,
-with its sections in order and a bunch of charts under each, refreshed on
-demand, not tied to any issue. Every chart is our own, from free public data
-on a rolling window ending at the latest data point (Yahoo Finance, FRED, US
-Treasury, Deribit), with committed CSVs of real values as fallbacks.
-Chart list, loaders and maths: lib/dailyshot.py; figures: lib/dailyshot_charts.py.
+Sean (27 Nov 2026): charts laid out like The Daily Shot newsletter, with its
+sections in order and a bunch of charts under each, refreshed on demand, not
+tied to any issue. Every chart is our own, from free public data on a rolling
+window ending at the latest data point (Yahoo Finance, FRED, Deribit), with
+committed CSVs of real values as fallbacks. Holds none of The Daily Shot's text
+or images.
+
+Sean (30 Nov 2026) folded it into pages/13_MCM_Macro_Charts.py ("one big page")
+and asked for duplicates to be removed: charts that repeat a Macro Vitals or
+Ecoinometrics chart are gone (lib/dailyshot.DUPLICATES names each and the copy
+kept). Chart list, loaders and maths: lib/dailyshot.py; figures:
+lib/dailyshot_charts.py.
 """
 import importlib
 import sys
@@ -15,7 +21,6 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-import pandas as pd
 import streamlit as st
 
 from lib import fx_style
@@ -29,9 +34,6 @@ from lib import module_guard
 module_guard.ensure(module_guard.hub_spec())   # shared fetch layer first (stale-module guard)
 importlib.reload(dailyshot)
 importlib.reload(dailyshot_charts)
-
-st.set_page_config(page_title="Daily Shot", page_icon="📈", layout="wide", initial_sidebar_state="expanded")
-
 
 KEYS = ("prices", "fred", "yields", "dvol")
 
@@ -54,14 +56,18 @@ def _load_live():
     return _tuples(dailyshot.load_all(live=True)), fx_style.local_now(), time.time() - t0
 
 
-st.title("📈 Daily Shot charts")
-st.caption("A standing chart book in the style of The Daily Shot, section by section, from public data "
-           "(Yahoo Finance, FRED, US Treasury, Deribit). Each chart runs to the latest data point; "
-           "press Refresh to pull fresh data.")
+# Section of pages/13_MCM_Macro_Charts.py: the combined page sets the page
+# config and draws the part heading.
+st.caption("Global markets in the style of The Daily Shot, region by region and asset by asset, from public data "
+           "(Yahoo Finance, FRED, Deribit). Each chart runs to the latest data point. US macro, rates and "
+           "Bitcoin charts that the Macro Vitals and Ecoinometrics parts already cover are not repeated here.")
 
 with st.sidebar:
     st.header("Daily Shot")
-    if st.button("🔄 Refresh data", width="stretch", help="Re-fetch every source for this page and redraw."):
+
+with st.expander("Refresh data", expanded=False):
+    st.caption("Re-fetches the Yahoo Finance, FRED and Deribit data for this part and redraws.")
+    if st.button("🔄 Refresh data", width="stretch", key="ds_refresh"):
         data_hub.clear_jobs(["dailyshot"])
         data_hub.store_clear()
         _load_csv.clear()
@@ -79,26 +85,32 @@ if state in ("started", "running"):
     data_hub.autorefresh_when_ready("dailyshot")
 elif state == "failed" and live is None:
     st.info("Live sources did not answer; every chart uses the committed CSV of earlier real values. "
-            "Press Refresh to try again.")
+            "Use Refresh data to try again.")
 
 ctx = dailyshot_charts.Ctx(*(dailyshot.Dataset(*data[k]) for k in KEYS))
 groups = dailyshot.sections()
 st.sidebar.caption(f"{len(dailyshot.CHARTS)} charts in {len(groups)} sections.")
-notes = [e for k in ("prices", "fred", "yields", "dvol") for e in data[k][2]]
+notes = [e for k in KEYS for e in data[k][2]]
 if notes:
     st.info("Some live sources did not answer, so those charts use the committed CSV of earlier real values "
             "(see each chart's source line): " + "; ".join(notes[:6]) + (" …" if len(notes) > 6 else ""))
 
-st.markdown("#### Contents\n" + " · ".join(f"[{s}](#{dailyshot.anchor(s)})" for s, _ in groups))
+_contents = []
+for section, charts in groups:
+    bits = " · ".join(f"[{c.title}](#{dailyshot.anchor(section, c.key)})" for c in charts)
+    _contents.append(f"**[{section}](#{dailyshot.anchor(section)})** — {bits}")
+st.markdown("#### Contents\n" + "\n\n".join(_contents))
 
 for section, charts in groups:
     st.divider()
     st.header(section, anchor=dailyshot.anchor(section))
     for chart in charts:
+        st.subheader(chart.title, anchor=dailyshot.anchor(section, chart.key))
         try:
             fig, info = dailyshot_charts.build(chart, ctx)
         except Exception as ex:   # one bad chart must not take the page down
-            st.caption(f"**{chart.title}**: not drawn ({type(ex).__name__}: {ex}).")
+            st.caption(f":red[Not drawn: {type(ex).__name__}: {ex}]")
             continue
+        fig.update_layout(title_text="")   # the subheader above is the title (and the anchor)
         st.plotly_chart(fig, theme=None, width="stretch", config={"displaylogo": False}, key=f"ds_{chart.key}")
         st.caption(f"{chart.caption} Source: {info['source']}. Data to {info['as_of']:%d %b %Y}.")
