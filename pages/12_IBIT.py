@@ -157,8 +157,12 @@ def show_df(data, *, heat_delta=False, formats=None, height=None, **kw):
         formats = L.vol_table_formatters(data.columns)
     view = L.style_vol_comparison(data) if heat_delta else (
         data.style.format(formats, na_rep="–") if formats else data)
-    st.dataframe(view, hide_index=True, width="stretch", height=height,
-                 column_config=_col_cfg(formats) if formats else None, **kw)
+    kwargs = dict(hide_index=True, width="stretch", **kw)
+    if formats:
+        kwargs["column_config"] = _col_cfg(formats)
+    if height is not None:
+        kwargs["height"] = height
+    st.dataframe(view, **kwargs)
 
 
 # Home chart blast (lib/blast.py): while a step runs, every chart shown is
