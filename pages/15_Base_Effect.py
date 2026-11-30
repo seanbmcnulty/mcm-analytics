@@ -29,6 +29,9 @@ freshness.reload_if_changed(be)
 
 st.set_page_config(page_title="Base Effect", page_icon="➗", layout="wide", initial_sidebar_state="expanded")
 
+# Chart heights in px (~1.5x the first version, 30 Nov 2026, at Sean's request).
+H = {"history": 840, "scatter": 650, "beta": 650, "tracking": 650, "residual": 550, "grid": 720,
+     "decomp": 600, "annual": 650, "horizon_beta": 560, "corr": 560}
 ASSET_NAMES = {"BTC": "₿ Bitcoin (BTC)", "ETH": "⟠ Ethereum (ETH)"}
 COL = {"fitted": "#3790C7", "paper": "#FFC107", "const_dollar": "#F44336", "no_effect": "#9aa4b2",
        "actual": "#E91E63", "accent": "#AB47BC"}   # mid-tone colours: readable on light and dark themes
@@ -74,7 +77,7 @@ def fig_history(res: dict, asset: str) -> go.Figure:
     fig.add_trace(go.Scatter(x=f.index, y=f["dollar_vol"], name="Dollar vol (USD per root-year)",
                              line=dict(color="#4CAF50", width=1.6), fill="tozeroy", fillcolor="rgba(76,175,80,0.12)",
                              hovertemplate="Dollar vol $%{y:,.2f}<extra></extra>"), row=2, col=1)
-    fig.update_layout(**PLOTLY_LAYOUT, height=560, hovermode="x unified",
+    fig.update_layout(**PLOTLY_LAYOUT, height=H['history'], hovermode="x unified",
                       title=f"{asset}: DVOL, spot and dollar vol (DVOL × spot)",
                       legend=dict(orientation="h", y=-0.08))
     fig.update_yaxes(title_text="DVOL (vol pts)", row=1, col=1, secondary_y=False)
@@ -98,7 +101,7 @@ def fig_scatter(res: dict, asset: str) -> go.Figure:
     fig.add_trace(go.Scatter(x=[last["spot"]], y=[last["dollar_vol"]], mode="markers", name="Latest",
                              marker=dict(symbol="star", size=16, color=COL["actual"], line=dict(color="white", width=1)),
                              hovertemplate=f"Latest {f.index[-1]:%d %b %Y}<br>Spot $%{{x:,.2f}}<br>Dollar vol $%{{y:,.2f}}<extra></extra>"))
-    fig.update_layout(**PLOTLY_LAYOUT, height=460, title=f"{asset}: dollar vol vs spot, log-log (slope = beta)",
+    fig.update_layout(**PLOTLY_LAYOUT, height=H['scatter'], title=f"{asset}: dollar vol vs spot, log-log (slope = beta)",
                       xaxis_title="Spot (USD, log scale)", yaxis_title="Dollar vol (USD per root-year, log scale)",
                       xaxis_type="log", yaxis_type="log")
     return fig
@@ -119,7 +122,7 @@ def fig_tracking(res: dict, asset: str) -> go.Figure:
                                      hovertemplate=f"{be.MODELS[k]} %{{y:.2f}}<extra></extra>", visible="legendonly"))
     fig.add_trace(go.Scatter(x=x, y=wf["actual"], name="Actual DVOL", line=dict(color=COL["actual"], width=1.3),
                              hovertemplate="Actual %{y:.2f}<extra></extra>"))
-    fig.update_layout(**PLOTLY_LAYOUT, height=440, hovermode="x unified",
+    fig.update_layout(**PLOTLY_LAYOUT, height=H['tracking'], hovermode="x unified",
                       title=f"{asset}: actual DVOL vs out-of-sample base-effect forecast made {h} days earlier (given the realized spot move)",
                       xaxis_title="Target date", yaxis_title="DVOL (vol pts)", legend=dict(orientation="h", y=-0.15))
     return fig
@@ -136,7 +139,7 @@ def fig_residual(res: dict, asset: str) -> go.Figure:
     fig.add_trace(go.Scatter(x=roll.index, y=roll.values, name="90-day average", line=dict(color="#FFC107", width=2),
                              hovertemplate="90d avg %{y:+.2f}<extra></extra>"))
     fig.add_hline(y=0, line_color="#9aa4b2", line_width=1)
-    fig.update_layout(**PLOTLY_LAYOUT, height=340, hovermode="x unified", bargap=0,
+    fig.update_layout(**PLOTLY_LAYOUT, height=H['residual'], hovermode="x unified", bargap=0,
                       title=f"{asset}: residual, actual DVOL minus {h}-day {be.MODELS[res['model']]} forecast (red = more vol than the base effect explains)",
                       xaxis_title="Target date", yaxis_title="Vol pts", legend=dict(orientation="h", y=-0.2))
     return fig
@@ -153,7 +156,7 @@ def fig_beta(res: dict, asset: str) -> go.Figure:
                       (1.0, "beta 1 = constant % vol (no base effect)", COL["no_effect"]),
                       (0.0, "beta 0 = constant dollar vol", COL["const_dollar"])):
         fig.add_hline(y=y, line_dash="dot", line_color=c, annotation_text=txt, annotation_position="top left")
-    fig.update_layout(**PLOTLY_LAYOUT, height=380, hovermode="x unified", title=f"{asset}: base-effect elasticity (beta) over time",
+    fig.update_layout(**PLOTLY_LAYOUT, height=H['beta'], hovermode="x unified", title=f"{asset}: base-effect elasticity (beta) over time",
                       xaxis_title="Date", yaxis_title="beta", legend=dict(orientation="h", y=-0.2))
     return fig
 
@@ -178,12 +181,92 @@ def fig_grid(res: dict, asset: str) -> go.Figure:
                              hovertemplate="Const $ vol %{y:.2f}<extra></extra>"))
     fig.add_trace(go.Scatter(x=x, y=g["no_effect"], name="No base effect (beta 1)", mode="lines", line=dict(color=COL["no_effect"], width=1, dash="dot"),
                              hovertemplate="No effect %{y:.2f}<extra></extra>"))
+    for x_, dash in zip(be.SHOCKS, ("dashdot", "longdashdot")):
+        c = f"shock_{int(round(x_ * 100))}"
+        if c in g:
+            fig.add_trace(go.Scatter(x=x, y=g[c], mode="lines", name=f"Scenario: +{x_:.0%} dollar-vol shock (not a forecast)",
+                                     line=dict(color="#8D6E63", width=1.6, dash=dash),
+                                     hovertemplate=f"Scenario +{x_:.0%} %{{y:.2f}}<extra></extra>"))
     now = g.loc[g["move_pct"] == 0].iloc[0]
     fig.add_trace(go.Scatter(x=[now["spot"]], y=[now["fitted"]], mode="markers", name="Today",
                              marker=dict(symbol="star", size=16, color=COL["actual"]), hoverinfo="skip"))
-    fig.update_layout(**PLOTLY_LAYOUT, height=480, hovermode="x unified",
+    fig.update_layout(**PLOTLY_LAYOUT, height=H['grid'], hovermode="x unified",
                       title=f"{asset}: where DVOL should settle by spot level ({h}-day bands from out-of-sample errors)",
                       xaxis_title="Spot (USD)", yaxis_title="DVOL (vol pts)", legend=dict(orientation="h", y=-0.18))
+    return fig
+
+
+def fig_decomp(res: dict, asset: str) -> go.Figure:
+    d, h = res["rolling_decomp"], res["horizon"]
+    fig = go.Figure()
+    fig.add_trace(go.Scatter(x=d.index, y=d["base"], name="Base effect: ln(S1/S2)", mode="lines",
+                             line=dict(color="#FF9800", width=1.2), fill="tozeroy", fillcolor="rgba(255,152,0,0.25)",
+                             hovertemplate="Base effect %{y:+.2f}<extra></extra>"))
+    fig.add_trace(go.Scatter(x=d.index, y=d["dollar"], name="Dollar-vol change: ln(D2/D1)", mode="lines",
+                             line=dict(color="#4CAF50", width=1.2), fill="tozeroy", fillcolor="rgba(76,175,80,0.25)",
+                             hovertemplate="Dollar-vol change %{y:+.2f}<extra></extra>"))
+    fig.add_trace(go.Scatter(x=d.index, y=d["total"], name="Total DVOL change: ln(iv2/iv1)", mode="lines",
+                             line=dict(color=COL["actual"], width=1.8), hovertemplate="Total %{y:+.2f}<extra></extra>"))
+    fig.add_hline(y=0, line_color="#9aa4b2", line_width=1)
+    fig.update_layout(**PLOTLY_LAYOUT, height=H["decomp"], hovermode="x unified",
+                      title=f"{asset}: rolling {h}-day DVOL change split into base effect and genuine dollar-vol change (log points × 100)",
+                      xaxis_title="Window end date", yaxis_title="Log change × 100 (≈ %)", legend=dict(orientation="h", y=-0.15))
+    return fig
+
+
+def fig_corr(res: dict, asset: str) -> go.Figure:
+    c = res["rolling_corr"].dropna()
+    fig = go.Figure(go.Scatter(x=c.index, y=c.values, mode="lines", name=f"{be.CORR_DAYS}-day correlation",
+                               line=dict(color=COL["accent"], width=1.8), fill="tozeroy", fillcolor="rgba(171,71,188,0.15)",
+                               hovertemplate="%{x|%d %b %Y}<br>Corr %{y:+.2f}<extra></extra>"))
+    fig.add_hline(y=0, line_color="#9aa4b2", line_width=1)
+    fig.update_layout(**PLOTLY_LAYOUT, height=H["corr"], hovermode="x unified", yaxis_range=[-1, 1],
+                      title=f"{asset}: rolling {be.CORR_DAYS}-day spot-vol correlation (daily log spot return vs daily log DVOL change)",
+                      xaxis_title="Date", yaxis_title="Correlation")
+    return fig
+
+
+def fig_horizon_beta(res: dict, asset: str) -> go.Figure:
+    t = res["horizon_betas"]
+    fig = go.Figure()
+    fig.add_trace(go.Bar(x=t["Horizon"], y=t["beta"], name="All moves", marker_color=COL["fitted"],
+                         error_y=dict(type="data", array=1.96 * t["SE"].fillna(0)),
+                         hovertemplate="%{x}<br>beta %{y:.2f}<extra></extra>"))
+    fig.add_trace(go.Bar(x=t["Horizon"], y=t["beta (spot down only)"], name="Spot down only", marker_color="#FF9800",
+                         error_y=dict(type="data", array=1.96 * t["SE (down)"].fillna(0)),
+                         hovertemplate="%{x}<br>beta (down) %{y:.2f}<extra></extra>"))
+    for y, txt, c in ((be.PAPER_BETA, f"note {be.PAPER_BETA:.2f}", COL["paper"]), (1.0, "beta 1 (no base effect)", COL["no_effect"]),
+                      (0.0, "beta 0 (constant dollar vol)", COL["const_dollar"])):
+        fig.add_hline(y=y, line_dash="dot", line_color=c, annotation_text=txt, annotation_position="top right")
+    fig.update_layout(**PLOTLY_LAYOUT, height=H["horizon_beta"], barmode="group",
+                      title=f"{asset}: beta by horizon, from implied dollar vol (DVOL × spot); bars = ±1.96 SE",
+                      xaxis_title="", yaxis_title="beta", legend=dict(orientation="h", y=-0.15))
+    return fig
+
+
+def fig_annual(res: dict, asset: str) -> go.Figure:
+    t, fit = res["annual"], res["annual_fit"]
+    fig = go.Figure()
+    fig.add_trace(go.Scatter(x=t["Mean spot"], y=t["Realized $ vol"], mode="markers+text", text=t["Year"].astype(str),
+                             textposition="top center", name="Realized dollar vol (year)",
+                             marker=dict(size=11, color=COL["fitted"]),
+                             hovertemplate="%{text}<br>Mean spot $%{x:,.2f}<br>Realized $ vol $%{y:,.2f}<extra></extra>"))
+    if "Implied $ vol" in t and t["Implied $ vol"].notna().any():
+        ti = t.dropna(subset=["Implied $ vol"])
+        fig.add_trace(go.Scatter(x=ti["Mean spot"], y=ti["Implied $ vol"], mode="markers", name="Implied dollar vol (avg DVOL × spot)",
+                                 marker=dict(size=10, symbol="diamond", color=COL["actual"]),
+                                 hovertemplate="Implied $ vol $%{y:,.2f}<extra></extra>"))
+    for f_, name, dash, y0 in ((fit, "all years", "dash", 0), (res.get("annual_fit_2017"), "2017 onward", "dot", 2017)):
+        sub = t[t["Year"] >= y0]
+        xs = np.exp(np.linspace(np.log(sub["Mean spot"].min()), np.log(sub["Mean spot"].max()), 50)) if len(sub) else []
+        if f_ and len(xs) and np.isfinite(f_.get("beta", np.nan)) and (name == "all years" or f_["label"] != fit["label"]):
+            fig.add_trace(go.Scatter(x=xs, y=np.exp(f_["alpha"]) * xs ** f_["beta"], mode="lines",
+                                     name=f"CEV fit {name}: beta {f_['beta']:.2f} ± {f_['se']:.2f}",
+                                     line=dict(color=COL["accent"], width=2, dash=dash), hoverinfo="skip"))
+    fig.update_layout(**PLOTLY_LAYOUT, height=H["annual"], xaxis_type="log", yaxis_type="log",
+                      title=f"{asset}: annual regimes, dollar vol vs mean spot (log-log CEV fit)",
+                      xaxis_title="Mean spot in year (USD, log scale)", yaxis_title="Annual dollar vol (USD per root-year, log scale)",
+                      legend=dict(orientation="h", y=-0.15))
     return fig
 
 
@@ -214,9 +297,56 @@ def grid_table(res: dict) -> "pd.io.formats.style.Styler":
         f"Note beta {be.PAPER_BETA:.2f}": g["paper"], "Constant $ vol": g["const_dollar"],
         "Dollar vol at fitted (USD)": g["dollar_vol"],
     })
+    for x_ in be.SHOCKS:
+        c = f"shock_{int(round(x_ * 100))}"
+        if c in g:
+            t[f"Scenario +{x_:.0%} $-vol shock"] = g[c]
     fmt = {c: "{:.2f}" for c in t.columns if c != "Spot move"}
     fmt["Spot (USD)"] = "{:,.2f}"
     fmt["Dollar vol at fitted (USD)"] = "{:,.2f}"
+    return t.style.format(fmt)
+
+
+def decomp_table(res: dict) -> pd.DataFrame:
+    t = res["decomp_table"]
+    return pd.DataFrame({
+        "Window": t["h"].map(lambda h: f"{h}d"),
+        "Dates": [f"{a:%d %b %Y} → {b:%d %b %Y}" for a, b in zip(t["start"], t["end"])],
+        "Spot": [f"{a:,.2f} → {b:,.2f} ({(b / a - 1) * 100:+.2f}%)" for a, b in zip(t["spot1"], t["spot2"])],
+        "DVOL": [f"{a:.2f} → {b:.2f} ({b - a:+.2f})" for a, b in zip(t["iv1"], t["iv2"])],
+        "Dollar vol": [f"{a:,.2f} → {b:,.2f} ({(b / a - 1) * 100:+.2f}%)" for a, b in zip(t["dv1"], t["dv2"])],
+        "Total log chg": t["total_log"].map("{:+.2f}".format),
+        "Base effect ln(S1/S2)": t["base_log"].map("{:+.2f}".format),
+        "Dollar-vol ln(D2/D1)": t["dollar_log"].map("{:+.2f}".format),
+        "Base effect (pts)": t["base_pts"].map("{:+.2f}".format),
+        "Dollar-vol (pts)": t["dollar_pts"].map("{:+.2f}".format),
+        "Driver": t["driver"],
+    })
+
+
+def horizon_beta_table(res: dict) -> pd.DataFrame:
+    t = res["horizon_betas"].copy()
+    for c in ("beta", "SE", "beta (spot down only)", "SE (down)"):
+        t[c] = t[c].map(lambda v: "—" if pd.isna(v) else f"{v:.2f}")
+    t["Obs"] = t["Obs"].map(lambda v: f"{v:,}")
+    return t
+
+
+def annual_table(res: dict) -> pd.DataFrame:
+    t = res["annual"].copy()
+    t["Year"] = t["Year"].astype(str)
+    for c in t.columns:
+        if c not in ("Year", "Days"):
+            t[c] = t[c].map(lambda v: "—" if pd.isna(v) else f"{v:,.2f}")
+    return t
+
+
+def projections_table(res: dict) -> "pd.io.formats.style.Styler":
+    t = res["projections"].rename(columns={"beta 0.65": "beta 0.65 (note)",
+                                           "Fitted beta": f"Fitted beta {res['beta_now']:.2f}"})
+    fmt = {c: "{:.2f}" for c in t.columns if c.startswith(("beta", "Fitted"))}
+    fmt["Spot"] = "{:,.2f}"
+    fmt["$ vol at fitted"] = "{:,.2f}"
     return t.style.format(fmt)
 
 
@@ -258,6 +388,14 @@ horizon ({horizon} days), over the selected evaluation window. Over the full his
 over the last 12 months the note's beta {be.PAPER_BETA:.2f} (and at 7–30 days constant dollar vol) has done better, so
 switch the model and window to compare.
 
+**Further reading.** Gemini Deep Research report, *The Base Effect and Lognormality in Bitcoin Volatility: Normal vs.
+Lognormal Scaling Across Spot Regimes (2017–2026)*. It informed the base-effect / dollar-vol split, the annual-regime CEV
+fit, horizon-dependent beta, rolling spot-vol correlation, the dollar-vol shock scenarios and the fixed-level projections.
+Every number on this page is computed from our own data, not taken from the report.
+
+**Decomposition.** Because DVOL = dollar vol ÷ spot, ln(DVOL2/DVOL1) = ln(S1/S2) + ln(D2/D1) exactly: the first term is the
+pure base effect (what constant dollar vol gives), the second the genuine change in dollar vol.
+
 **Reading the bands.** The grid is conditional: *if* spot is at that level in {horizon} days, this is where DVOL has tended to settle.
 It is not a forecast of spot. Overlapping windows mean the forecasts are not independent; treat the stats as indicative.
 """)
@@ -285,9 +423,13 @@ def render_asset(asset: str, res: dict) -> None:
     (st.error if res["verdict"].startswith("New risk") else st.warning if res["verdict"].startswith(("Contraction", "Mostly"))
      else st.success)(f"**{res['verdict'].split(':')[0]}.** {res['verdict'].split(':', 1)[1].strip()}")
     st.caption(f"Data {res['start']:%d %b %Y} – {res['as_of']:%d %b %Y} (UTC daily closes) · source: {res['source']}.")
+    st.markdown("**Base effect vs genuine dollar-vol change, latest windows** "
+                "(exact log split: ln(DVOL2/DVOL1) = ln(S1/S2) + ln(D2/D1))")
+    st.dataframe(decomp_table(res), hide_index=True, width="stretch")
 
     st.subheader("Empirical tracking")
     _show(fig_history(res, asset), f"be_hist_{asset}")
+    _show(fig_decomp(res, asset), f"be_decomp_{asset}")
     l, r = st.columns(2)
     with l:
         _show(fig_scatter(res, asset), f"be_scatter_{asset}")
@@ -302,13 +444,38 @@ def render_asset(asset: str, res: dict) -> None:
                + ". Bands, residuals and the reading use the selected forecast model.")
     st.markdown("**By calendar year** (spot-vol corr = daily log spot return vs daily log DVOL change)")
     st.dataframe(yearly_table(res), hide_index=True, width="stretch")
+    _show(fig_corr(res, asset), f"be_corr_{asset}")
+
+    st.subheader("Beta by horizon and across annual regimes")
+    _show(fig_horizon_beta(res, asset), f"be_hbeta_{asset}")
+    st.dataframe(horizon_beta_table(res), hide_index=True, width="stretch")
+    st.caption("Local beta: h-day change in log implied dollar vol regressed on h-day change in log spot (overlapping windows, "
+               "Newey-West SE). 'Spot down only' keeps windows where spot fell. Multi-year: daily levels. "
+               "Annual regimes: one point per calendar year (realized dollar vol vs mean spot).")
+    _show(fig_annual(res, asset), f"be_annual_{asset}")
+    af, af17, afi = res["annual_fit"], res.get("annual_fit_2017") or {}, res.get("annual_fit_implied") or {}
+    parts = [f"all years ({af['label']}): beta **{af['beta']:.2f} ± {af['se']:.2f}**, R² {af['r2']:.2f}, "
+             f"t vs beta 0 = {af['t0']:.2f}, t vs beta 1 = {af['t1']:.2f}"] if np.isfinite(af.get("beta", np.nan)) else []
+    if af17.get("label") and af17["label"] != af.get("label") and np.isfinite(af17.get("beta", np.nan)):
+        parts.append(f"2017 onward ({af17['label']}): **{af17['beta']:.2f} ± {af17['se']:.2f}**, R² {af17['r2']:.2f}")
+    if np.isfinite(afi.get("beta", np.nan)):
+        parts.append(f"implied dollar vol ({afi['label']}): {afi['beta']:.2f} ± {afi['se']:.2f}")
+    if parts:
+        st.markdown("**Annual-regime CEV fit (our data):** " + "; ".join(parts) + ".")
+    st.dataframe(annual_table(res), hide_index=True, width="stretch", height=_height(len(res["annual"])))
+    st.caption(f"Realized dollar vol = SD(daily $ change) × √365; realized % vol = SD(daily log return) × √365, consecutive "
+               f"days only. Source: {res.get('annual_source', 'Deribit perpetual daily closes')}. The current year is year to date.")
 
     st.subheader(f"Forecast: where DVOL should settle by spot level ({h} days)")
     _show(fig_grid(res, asset), f"be_grid_{asset}")
     st.dataframe(grid_table(res), hide_index=True, width="stretch", height=_height(len(res["grid"])))
     st.caption(f"Settle = DVOL_now × (S ÷ S_now)^(beta − 1) with beta {res['beta']:.2f} ({be.MODELS[res['model']]}); percentile "
                f"columns apply that model's out-of-sample {h}-day log-error percentiles ({_window(res)}) to it. "
-               "Note beta and constant-dollar columns follow the note's grid.")
+               "Note beta and constant-dollar columns follow the note's grid. **Scenario columns/lines are not forecasts:** "
+               "they apply a +25% / +50% liquidation-style dollar-vol shock on top of the settle path (% vol × 1.25 / × 1.50).")
+    st.markdown("**Projections at fixed spot levels** (anchored at today's spot and DVOL; closest year = the year in our "
+                "DVOL history whose average spot is nearest that level, for reference)")
+    st.dataframe(projections_table(res), hide_index=True, width="stretch")
     st.markdown("---")
 
 

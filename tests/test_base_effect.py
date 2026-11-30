@@ -128,6 +128,59 @@ def test_real_btc_history():
     assert set(res["yearly"]["Year"]) >= {"2024", "2025", "2026"}
 
 
+def test_decomposition_is_exact():
+    f = be.build_frame(*_synthetic(beta=0.4, noise=0.05, seed=4))
+    d = be.decompose_window(f, 30)
+    _approx(d["total_log"], np.log(d["iv2"] / d["iv1"]), 1e-12)
+    _approx(d["base_log"], np.log(d["spot1"] / d["spot2"]), 1e-12)
+    _approx(d["base_pts"] + d["dollar_pts"], d["iv2"] - d["iv1"], 1e-9)
+    roll = be.rolling_decomposition(f, 30)
+    _approx(roll["total"].iloc[-1], 100 * d["total_log"], 1e-9)
+    assert list(be.decomposition_table(f)["h"]) == [7, 30, 90, 180]
+
+
+def test_local_beta_recovers_exact_elasticity():
+    f = be.build_frame(*_synthetic(beta=0.3, noise=0.0, seed=5))
+    for h in (1, 30):
+        _approx(be.local_beta(f, h)["beta"], 0.3, 1e-8)
+    _approx(be.local_beta(f, 7, down_only=True)["beta"], 0.3, 1e-8)
+    hb = be.horizon_betas(f)
+    assert len(hb) == len(be.LOCAL_BETA_HORIZONS) + 1
+
+
+def test_annual_regimes_and_cev_fit():
+    # 6 years, each at a constant-ish price level with dollar vol = 0.02 * spot^0.7 per day
+    rng = np.random.default_rng(6)
+    parts = []
+    for i, lvl in enumerate((1_000, 3_000, 10_000, 20_000, 50_000, 90_000)):
+        idx = pd.date_range(f"{2015 + i}-01-01", f"{2015 + i}-12-31", freq="D")
+        sd = 2.0 * lvl ** 0.7
+        parts.append(pd.Series(lvl + rng.normal(0, sd, len(idx)), index=idx))
+    spot = pd.concat(parts)
+    t = be.annual_regimes(spot)
+    assert list(t["Year"]) == list(range(2015, 2021))
+    fit = be.annual_cev_fit(t)
+    assert abs(fit["beta"] - 0.7) < 0.05 and fit["n"] == 6
+    assert be.annual_cev_fit(t, years=(2017, 2100))["n"] == 4
+
+
+def test_shocks_and_projections():
+    g = be.add_shock_scenarios(be.forecast_grid(60_000, 52.2, 0.65, {0.1: -0.2, 0.9: 0.2}))
+    _approx(g["shock_50"].iloc[0], g["fitted"].iloc[0] * 1.5)
+    p = be.projections(60_000, 52.2, 0.78, (100_000, 60_000, 40_000, 20_000))
+    _approx(p.loc[3, "beta 0"], 156.6, 0.05)
+    _approx(p.loc[3, "beta 0.65"], 76.65, 0.06)
+    _approx(p.loc[1, "Fitted beta"], 52.2)
+    assert (p["beta 1"] == 52.2).all()
+
+
+def test_long_btc_spot_one_source_per_year():
+    s = be.long_btc_spot()
+    assert s.index[0] <= pd.Timestamp("2013-01-02") and s.index.is_monotonic_increasing
+    t = be.annual_regimes(s)
+    assert {2017, 2022, 2025} <= set(t["Year"])
+
+
 def test_page_registered():
     src = (ROOT / "pages" / "15_Base_Effect.py").read_text(encoding="utf-8")
     assert src.count("st.set_page_config(") == 1 and "be.cached_analysis" in src
@@ -143,4 +196,4 @@ def test_page_renders_on_real_data(monkeypatch):
     assert not at.exception, at.exception
     assert not [e for e in at.error if "❌" in e.value], [e.value for e in at.error]
     assert len(at.dataframe) >= 4
-    assert len(at.get("plotly_chart")) >= 12       # 6 charts x BTC + ETH
+    assert len(at.get("plotly_chart")) >= 20       # 10 charts x BTC + ETH
