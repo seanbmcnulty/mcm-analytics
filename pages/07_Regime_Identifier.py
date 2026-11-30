@@ -12,8 +12,6 @@ import sys
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
-from datetime import datetime
-
 import numpy as np
 import pandas as pd
 import plotly.graph_objects as go
@@ -349,7 +347,7 @@ def main() -> None:
         window = st.selectbox("Fit window", list(vr.FIT_WINDOWS), index=list(vr.FIT_WINDOWS).index(vr.DEFAULT_WINDOW),
                               help="History each model is fitted on. 3 years is the default (see Method).")
     with c2:
-        st.caption(f"📅 Page loaded {datetime.now():%Y-%m-%d %H:%M} (server time). Fits are cached for up to 6 hours.")
+        st.caption(f"📅 Page loaded {pd.Timestamp.now(tz='Asia/Singapore'):%d %b %Y %H:%M} SGT. Fits are cached for up to 6 hours.")
 
     results, errors = {}, {}
     with st.spinner("Fitting regime models…"):
