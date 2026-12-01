@@ -147,7 +147,7 @@ def test_run_parallel_returns_results_and_exceptions():
 # ------------------------------------------------------------ macro_vitals
 def test_chart_list_shape():
     keys = [c.key for c in mv.CHARTS]
-    assert len(keys) == len(set(keys)) and 20 <= len(keys) <= 25
+    assert len(keys) == len(set(keys)) and 20 <= len(keys) <= 30
     for c in mv.CHARTS:
         assert c.section in mv.SECTIONS and c.kind in mvc.KINDS and c.title and c.caption, c.key
         if not c.kind.startswith("kalshi"):
@@ -233,7 +233,7 @@ def _ctx(meetings=None, drop=()):
         elif sid in ("ICSA", "WALCL", "NFCI"):
             idx = idx_w
         elif sid in ("PAYEMS", "CPIAUCSL", "CPILFESL", "PCEPI", "PCEPILFE", "INDPRO", "RSAFS", "UNRATE", "JTSJOL",
-                     "JTSQUR", "MICH", "EXPINF1YR", "TRMMEANCPIM158SFRBCLE", "MEDCPIM158SFRBCLE") or sid.startswith("IRLT"):
+                     "JTSQUR", "JTSJOR", "JTS1000HIR", "JTS1000TSR", "UNEMPLOY", "LNS12300060", "JTSHIR", "MICH", "EXPINF1YR", "TRMMEANCPIM158SFRBCLE", "MEDCPIM158SFRBCLE") or sid.startswith("IRLT"):
             idx = idx_m
         else:
             idx = idx_d
@@ -281,3 +281,27 @@ def test_source_line_names_how_data_arrived():
     chart = next(c for c in mv.CHARTS if c.key == "unrate")
     _, info = mvc.build(chart, ctx)
     assert "UNRATE" in info["source"] and "committed CSV" in info["source"]
+
+
+# ------------------------------------------------ JOLTS charts (EconVitals 1 Dec 2026 issue)
+def test_jolts_charts_have_csv_columns_and_build():
+    import pathlib
+    head = (pathlib.Path(__file__).resolve().parent.parent / "data" / mv.FRED_CSV).read_text(
+        encoding="utf-8").splitlines()[0].split(",")
+    ctx = _ctx()
+    for key in ("jolts_flows", "openings_per_unemployed", "beveridge", "tightness"):
+        c = next(c for c in mv.CHARTS if c.key == key)
+        assert c.section == "Labor" and set(c.ids) <= set(head), key
+        fig, info = mvc.build(c, ctx)
+        assert len(fig.data) >= 1 and info["latest"], key
+
+
+def test_ratio_and_sd_from_base():
+    a = _monthly([10, 12, 14, 16], "2020-01-01")
+    b = _monthly([5, 4, 7, 8], "2020-01-01")
+    assert mv.ratio(a, b).tolist() == [2.0, 3.0, 2.0, 2.0]
+    s = _monthly([1.0, 2.0, 3.0, 5.0], "2020-01-01")
+    z = mv.sd_from_base(s, "2020-02-01", "2020-01-01")
+    assert z.loc["2020-02-01"] == 0 and np.isclose(z.loc["2020-04-01"], 3.0 / s.std())
+    zi = mv.sd_from_base(s, "2020-02-01", "2020-01-01", sign=-1)     # inverted: a rise reads as looser
+    assert np.isclose(zi.loc["2020-04-01"], -z.loc["2020-04-01"])
