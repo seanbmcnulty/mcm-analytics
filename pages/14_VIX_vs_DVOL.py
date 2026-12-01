@@ -5,8 +5,10 @@ crypto vol rich or cheap vs TradFi vol right now?
 
 Data (free, public, no tokens): Deribit DVOL (hourly, snapped to the 16:00
 New York close), Cboe VIX/VVIX/VIX9D/VIX3M, Yahoo ^MOVE / DX-Y.NYB / ^NDX,
-FRED BAMLH0A0HYM2. Committed CSVs data/vl_*.csv, refreshed by the buttons
-below (this machine only) and weekly by .github/workflows/update_vol_lead_data.yml.
+FRED BAMLH0A0HYM2. Committed CSVs data/vl_*.csv are the fallback, topped up live every
+15 minutes on the page (DVOL incrementally; VIX family / MOVE / FRED on a
+full rebuild). The buttons rewrite the file on this machine; the weekly
+GitHub Action (.github/workflows/update_vol_lead_data.yml) commits them.
 Analysis lives in lib/vol_lead.py (tests/test_vol_lead.py).
 """
 import sys
@@ -26,7 +28,7 @@ from lib import vol_lead_explain as vx
 
 # Streamlit Cloud keeps old lib modules in memory after a deploy.
 from lib import module_guard
-module_guard.ensure(module_guard.hub_spec() + [(vld, ("build_yahoo_frame", "build_fred_frame"))])   # hub first, then vol_lead_data
+module_guard.ensure(module_guard.hub_spec() + [(vld, ("build_yahoo_frame", "build_fred_frame", "top_up", "latest_dvol_print", "extend_dvol_frame"))])   # hub first, then vol_lead_data
 _RELOADED = freshness.reload_if_changed(fx_style, vld, vl, vi, vx, vlc) + freshness.reload_if_changed(blast)
 
 st.set_page_config(page_title="TradFi Vol vs DVOL", page_icon="📉", layout="wide",
@@ -35,7 +37,8 @@ st.title("📉 TradFi vol vs crypto vol (VIX → DVOL)")
 st.caption("Two questions: does traditional-market vol (VIX, MOVE and friends) lead BTC / ETH DVOL, and is crypto "
            "vol rich or cheap vs TradFi vol right now? Read top to bottom: verdict → rich/cheap → intraday → daily → "
            "deeper stats. Sources: Deribit DVOL, Cboe (VIX, VVIX, VIX9D, VIX3M), Yahoo (VIX intraday, MOVE, DXY, "
-           "Nasdaq-100), FRED (HY OAS). Daily rows are US trading days with DVOL at the 16:00 New York close.")
+           "Nasdaq-100), FRED (HY OAS). Daily rows are US trading days with DVOL at the 16:00 New York close; "
+           "the headline DVOL figure is the live Deribit index, with an as-of time.")
 
 # ------------------------------------------------------------------ blast step
 _blast_step = blast.active_step("vixdvol")
@@ -120,6 +123,18 @@ def _get(key):
     return _load(key, _mtime(key))
 
 
+@st.cache_data(ttl=900, show_spinner="Topping up daily VIX / DVOL…")
+def _daily(bump: int):
+    """Committed CSVs + live top-up (Deribit / Cboe / Yahoo / FRED). Falls back to the file."""
+    return {k: vld.top_up(k) for k in vld.DATASETS}
+
+
+@st.cache_data(ttl=60, show_spinner=False)
+def _live_dvol(asset: str, bump: int):
+    """Latest Deribit DVOL print (1-minute candles, including the open minute)."""
+    return vld.latest_dvol_print(asset)
+
+
 def _refresh(keys):
     msgs = []
     with st.spinner("Refreshing " + ", ".join(vld.DATASETS[k][1] for k in keys) + "…"):
@@ -129,14 +144,19 @@ def _refresh(keys):
             if res.ok:
                 st.session_state.setdefault("vl_good", {})[k] = res
                 _load.clear()
+    st.session_state["vl_bump"] = st.session_state.get("vl_bump", 0) + 1
+    _load.clear()
+    _daily.clear()
+    _live_dvol.clear()
     for ok, m in msgs:
         (st.success if ok else st.error)(m)
 
 
 with st.expander("🔄 Data sources and refresh", expanded=False):
-    st.caption("Each button fetches live from the public source and rewrites the CSV on this machine "
-               "(a redeploy goes back to the committed file; the weekly GitHub Action commits fresh ones). "
-               "No tokens are used.")
+    st.caption("Daily series are topped up live every 15 minutes from the public source "
+               "(a redeploy goes back to the committed file, then the next load tops it up again; "
+               "the weekly GitHub Action commits fresh ones). The buttons force a full rebuild "
+               "on this machine. No tokens are used.")
     cols = st.columns(len(vld.DATASETS) + 1)
     for i, (k, (_f, label)) in enumerate(vld.DATASETS.items()):
         if cols[i].button(label.split(" (")[0].replace("Cboe VIX / VVIX / VIX9D / VIX3M", "Cboe VIX family")
@@ -145,8 +165,10 @@ with st.expander("🔄 Data sources and refresh", expanded=False):
             _refresh([k])
     if cols[-1].button("Refresh all", key="vl_refresh_all", width="stretch", type="primary"):
         _refresh(list(vld.DATASETS))
+    _bump = st.session_state.get("vl_bump", 0)
+    DAILY = _daily(_bump)
     for k in vld.DATASETS:
-        r = _get(k)
+        r = DAILY[k]
         tag = "✅" if r.ok else "⚠️"
         asof = f", latest {r.as_of:%d %b %Y}" if r.as_of is not None else ""
         st.markdown(f"- {tag} {r.message}{asof} ({r.source})")
@@ -175,7 +197,7 @@ with st.expander("⏱️ Intraday data (5-min and hourly)", expanded=False):
     for r_ in (I5, I1):
         st.markdown(f"- {'✅' if r_.ok else '⚠️'} {r_.message} ({r_.source})")
 
-frames = {k: (_get(k).df if _get(k).ok else pd.DataFrame()) for k in vld.DATASETS}
+frames = {k: (DAILY[k].df if DAILY[k].ok else pd.DataFrame()) for k in vld.DATASETS}
 if frames["dvol"].empty or frames["cboe"].empty:
     st.error("DVOL or VIX data is missing. Use Refresh all above.")
     blast.stop("vixdvol", "DVOL/VIX data missing")
@@ -269,9 +291,12 @@ _s5 = (len(M5), str(M5.index.max()) if len(M5) else "")
 _s1 = (len(H1), str(H1.index.max()) if len(H1) else "")
 B = _intraday_analysis(asset, WIN_DAYS, _s5, _s1, M5, H1)
 
+_live_cap = _live_dvol(asset, st.session_state.get("vl_bump", 0))
+_live_txt = f" Live {asset} DVOL: {_live_cap.message}." if _live_cap.ok else ""
 st.caption(f"Daily sample: {df.index.min():%d %b %Y} → {df.index.max():%d %b %Y}, {len(df)} trading days "
            f"(out-of-sample tests train on at least {min_train}). Intraday: "
-           f"{B.get('n_sessions5', 0)} sessions of 5-min bars, {B.get('n_sessions1', 0)} sessions of hourly bars.")
+           f"{B.get('n_sessions5', 0)} sessions of 5-min bars, {B.get('n_sessions1', 0)} sessions of hourly bars."
+           f"{_live_txt}")
 if len(df) - min_train < 40:
     st.warning("This window leaves fewer than 40 out-of-sample days, so the out-of-sample numbers are very noisy. "
                "Use 1 year or 2 years for the forecast tests.")
@@ -308,7 +333,20 @@ else:
     with st.expander("How to read this"):
         st.markdown(_md(vx.HOW["gauge"]))
     c = st.columns(5)
-    c[0].metric(f"{asset} DVOL", f"{full['DVOL'].iloc[-1]:.1f}")
+    live = _live_dvol(asset, st.session_state.get("vl_bump", 0))
+    ny_val = float(full["DVOL"].iloc[-1])
+    ny_dt = full.index[-1]
+    if live.ok:
+        c[0].metric(f"{asset} DVOL (live)", f"{live.value:.1f}",
+                    f"{live.value - ny_val:+.1f} vs {ny_dt:%d %b} 16:00 NY close {ny_val:.1f}",
+                    delta_color="off",
+                    help=(f"{live.message}. The rich/cheap reading and daily charts use the "
+                          f"{ny_dt:%d %b %Y} 16:00 New York close ({ny_val:.1f}) so they stay aligned with VIX."))
+    else:
+        c[0].metric(f"{asset} DVOL", f"{ny_val:.1f}",
+                    f"16:00 NY close {ny_dt:%d %b %Y}",
+                    delta_color="off",
+                    help=f"Last New York close. Live DVOL unavailable ({live.message}).")
     c[1].metric("TradFi fair value", f"{r['fair']:.1f}", f"{r['resid']:+.1f} vols ({'rich' if r['resid'] > 0 else 'cheap'})",
                 delta_color="off", help=f"Rolling {fv_label} regression of DVOL on VIX and MOVE (fit R² {r['fv_r2']:.2f}).")
     c[2].metric("Composite score", f"{r['score']:+.2f} sd", help="Average of the three component z-scores below; "
