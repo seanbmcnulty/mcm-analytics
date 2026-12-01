@@ -91,6 +91,28 @@ CHARTS: tuple[Chart, ...] = (
       "JOLTS job openings (bars, millions) and the quits rate (line, % of employment), "
       "a gauge of workers' confidence in finding a new job.",
       ("JTSJOL", "JTSQUR"), dict(openings="JTSJOL", quits="JTSQUR", years=8)),
+    C("jolts_flows", "Labor", "Job flows: private-sector hires and separations rates", "lines",
+      "JOLTS private-sector hires and total separations (quits, layoffs and other), each as a % of employment. "
+      "Added 2 Dec 2026 after the JOLTS release; when hires run below separations, employment is shrinking.",
+      ("JTS1000HIR", "JTS1000TSR"),
+      dict(series=[("JTS1000HIR", "Hires rate"), ("JTS1000TSR", "Separations rate")], years=8, unit="%")),
+    C("openings_per_unemployed", "Labor", "Slack check: job openings per unemployed worker", "ratio",
+      "JOLTS job openings divided by the number of unemployed people (BLS). Above 1 means more vacancies than "
+      "jobseekers; the dotted line marks 1.0.",
+      ("JTSJOL", "UNEMPLOY"), dict(num="JTSJOL", den="UNEMPLOY", years=12, label="Openings per unemployed worker")),
+    C("beveridge", "Labor", "Beveridge curve: vacancies vs unemployment", "beveridge",
+      "Each dot is a month since Dec 2000: unemployment rate (x) against the JOLTS job openings rate (y), "
+      "coloured by year. Moves up and to the left mean more vacancies with less unemployment at once; the last "
+      "12 months are outlined.",
+      ("UNRATE", "JTSJOR"), dict(x="UNRATE", y="JTSJOR", recent=12)),
+    C("tightness", "Labor", "Labour market tightness: five gauges against February 2020", "tightness",
+      "Each gauge is measured in standard deviations (of its monthly values since 2015) from its February 2020 "
+      "level, so 0 is the pre-pandemic market and higher is tighter. The unemployment rate is inverted so that "
+      "up always means tighter.",
+      ("LNS12300060", "UNRATE", "JTSJOL", "UNEMPLOY", "JTSQUR", "JTSHIR"),
+      dict(base="2020-02-01", since="2015-01-01", years=4.5,
+           lines=[("LNS12300060", "Employment rate, 25-54", 1), ("UNRATE", "Unemployment rate (inverted)", -1),
+                  ("RATIO", "Openings per unemployed", 1), ("JTSQUR", "Quits rate", 1), ("JTSHIR", "Hires rate", 1)])),
     C("claims", "Labor", "Layoffs: initial jobless claims", "lines",
       "Weekly new unemployment insurance claims (seasonally adjusted) and their 4-week average.",
       ("ICSA",), dict(series=[("ICSA", "Initial claims")], years=3, unit="k", scale=1e-3, ma=4)),
@@ -181,6 +203,23 @@ def yoy(s: pd.Series) -> pd.Series:
     s = s.dropna()
     prev = s.reindex(s.index - pd.DateOffset(years=1))
     return pd.Series((s.values / prev.values - 1) * 100, index=s.index).dropna()
+
+
+def ratio(num: pd.Series, den: pd.Series) -> pd.Series:
+    """num / den on the dates both have a value (no fill)."""
+    both = pd.concat([num.dropna(), den.dropna()], axis=1, join="inner")
+    return (both.iloc[:, 0] / both.iloc[:, 1]).dropna()
+
+
+def sd_from_base(s: pd.Series, base, since, sign: int = 1) -> pd.Series:
+    """Standard deviations from the value at ``base`` (nearest month on or before), using the standard deviation of
+    the series since ``since``. ``sign`` -1 flips the series first (unemployment: higher is looser)."""
+    s = s.dropna() * sign
+    ref = s[s.index <= pd.Timestamp(base)]
+    sd = s[s.index >= pd.Timestamp(since)].std()
+    if ref.empty or not sd or np.isnan(sd):
+        return pd.Series(dtype=float)
+    return (s - ref.iloc[-1]) / sd
 
 
 def monthly_change(s: pd.Series) -> pd.Series:

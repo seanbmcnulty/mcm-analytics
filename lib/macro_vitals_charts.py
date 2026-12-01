@@ -198,6 +198,69 @@ def k_jolts(c, ctx):
                       f"Openings {op.iloc[-1]:.1f}m, quits rate {qu.iloc[-1]:.1f}% ({_dstr(end, True)})")
 
 
+def k_ratio(c, ctx):
+    a = c.args
+    r = mv.window(mv.ratio(_s(ctx, a["num"]), _s(ctx, a["den"])), a["years"])
+    if r.empty:
+        raise NoData(f"{a['num']}/{a['den']}: no overlapping data")
+    fig = go.Figure()
+    fig.add_scatter(x=r.index, y=r, name=a["label"], line=dict(color=PALETTE[0], width=2.2))
+    fig.add_hline(y=1.0, line=dict(color=MUTED, width=1, dash="dot"))
+    _tag_all(fig, [(r, PALETTE[0], f"{r.iloc[-1]:.2f}")])
+    style(fig, c.title)
+    _pad_right(fig)
+    peak = r.max()
+    return fig, _info(r.index[-1], _fred_src(ctx, c.ids),
+                      f"{r.iloc[-1]:.2f} openings per unemployed worker ({_dstr(r.index[-1], True)}); "
+                      f"{peak:.2f} at the {_dstr(r.idxmax(), True)} peak of the window")
+
+
+def k_beveridge(c, ctx):
+    a = c.args
+    both = pd.concat([_s(ctx, a["x"]).rename("x"), _s(ctx, a["y"]).rename("y")], axis=1, join="inner").dropna()
+    if len(both) < 3:
+        raise NoData("Beveridge curve: not enough overlapping months")
+    rec = both.iloc[-a["recent"]:]
+    fig = go.Figure()
+    fig.add_scatter(x=both["x"], y=both["y"], mode="lines", line=dict(color="#C9CED6", width=0.8),
+                    hoverinfo="skip", showlegend=False)
+    fig.add_scatter(x=both["x"], y=both["y"], mode="markers", name="Month",
+                    marker=dict(size=6, color=both.index.year, colorscale="Viridis", showscale=True,
+                                colorbar=dict(title="Year", thickness=12, len=0.7)),
+                    customdata=[f"{d:%b %Y}" for d in both.index],
+                    hovertemplate="%{customdata}<br>Unemployment %{x:.1f}%<br>Openings rate %{y:.1f}%<extra></extra>")
+    fig.add_scatter(x=rec["x"], y=rec["y"], mode="lines+markers", name=f"Last {a['recent']} months",
+                    line=dict(color=NEG, width=2), marker=dict(size=7, color=NEG))
+    fig.add_scatter(x=[rec["x"].iloc[-1]], y=[rec["y"].iloc[-1]], mode="markers+text",
+                    text=[f"{both.index[-1]:%b %Y}"], textposition="top right", showlegend=False, hoverinfo="skip",
+                    marker=dict(size=11, color=NEG, line=dict(color=INK, width=1.5)), cliponaxis=False)
+    style(fig, c.title)
+    fig.update_xaxes(title_text="Unemployment rate (%)", ticksuffix="%")
+    fig.update_yaxes(title_text="Job openings rate (%)", ticksuffix="%")
+    end = both.index[-1]
+    return fig, _info(end, _fred_src(ctx, c.ids),
+                      f"unemployment {both['x'].iloc[-1]:.1f}%, openings rate {both['y'].iloc[-1]:.1f}% ({_dstr(end, True)})")
+
+
+def k_tightness(c, ctx):
+    a = c.args
+    ratio = mv.ratio(_s(ctx, "JTSJOL"), _s(ctx, "UNEMPLOY"))
+    fig = go.Figure()
+    ends, parts, tags = [], [], []
+    for i, (sid, lab, sign) in enumerate(a["lines"]):
+        raw = ratio if sid == "RATIO" else _s(ctx, sid)
+        z = mv.window(mv.sd_from_base(raw, a["base"], a["since"], sign), a["years"])
+        if z.empty:
+            raise NoData(f"{sid}: no data for the tightness gauge")
+        fig.add_scatter(x=z.index, y=z, name=lab, line=dict(color=PALETTE[i % 6], width=2))
+        ends.append(z.index[-1])
+        parts.append(f"{lab} {z.iloc[-1]:+.1f}")
+    fig.add_hline(y=0, line=dict(color=MUTED, width=1))
+    style(fig, c.title)     # no end labels: five lines finish close together; the caption lists each value
+    fig.update_yaxes(title_text="Standard deviations from Feb 2020")
+    return fig, _info(max(ends), _fred_src(ctx, c.ids), f"{'; '.join(parts)} sd ({_dstr(max(ends), True)})")
+
+
 def k_gdpnow(c, ctx):
     a = c.args
     act = mv.window(_s(ctx, a["actual"]), a["years"])
@@ -307,7 +370,8 @@ def k_kalshi_next(c, ctx):
 
 KINDS = {"lines": k_lines, "yoy": k_yoy, "cleveland": k_cleveland, "bars": k_bars, "jolts": k_jolts,
          "gdpnow": k_gdpnow, "fedrange": k_fedrange, "g10": k_g10, "kalshi_path": k_kalshi_path,
-         "kalshi_next": k_kalshi_next}
+         "kalshi_next": k_kalshi_next,
+         "ratio": k_ratio, "beveridge": k_beveridge, "tightness": k_tightness}
 
 
 def build(chart: mv.Chart, ctx: Ctx):
