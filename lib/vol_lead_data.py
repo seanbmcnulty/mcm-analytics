@@ -80,6 +80,22 @@ def _as_of(df: pd.DataFrame) -> pd.Timestamp | None:
     return pd.to_datetime(df["date"]).max()
 
 
+def _utc_now(now=None) -> pd.Timestamp:
+    if now is None:
+        return pd.Timestamp.now(tz="UTC")
+    ts = pd.Timestamp(now)
+    return ts.tz_convert("UTC") if ts.tzinfo is not None else ts.tz_localize("UTC")
+
+
+@dataclass
+class LivePrint:
+    value: float
+    as_of: pd.Timestamp | None
+    currency: str
+    ok: bool
+    message: str = ""
+
+
 # ---------------------------------------------------------------- Deribit
 def snap_to_ny_close(hourly: pd.DataFrame, hour: int = 16) -> pd.Series:
     """Hourly DVOL (``ts`` UTC ms, ``close``) -> one value per NY calendar day.
@@ -105,9 +121,9 @@ def snap_to_ny_close(hourly: pd.DataFrame, hour: int = 16) -> pd.Series:
 
 
 def fetch_dvol_hourly(currency: str, start: str = DVOL_START, get=None,
-                      max_pages: int = 120, pause: float = 0.12) -> pd.DataFrame:
+                      max_pages: int = 120, pause: float = 0.12, now=None) -> pd.DataFrame:
     start_ms = int(pd.Timestamp(start, tz="UTC").timestamp() * 1000)
-    end_ms = int(time.time() * 1000)
+    end_ms = int(_utc_now(now).timestamp() * 1000)
     if get is None:   # lib.deribit: shared cache, 10 req/s limiter, pooled session, auth
         df = deribit.dvol_history(currency, "3600", start_ms, end_ms, max_pages=max_pages)
         if df.empty:
@@ -135,10 +151,11 @@ def fetch_dvol_hourly(currency: str, start: str = DVOL_START, get=None,
     return df.drop_duplicates("ts").sort_values("ts").reset_index(drop=True)
 
 
-def fetch_dvol_daily(currency: str, start: str = DVOL_START, get=None) -> pd.Series:
+def fetch_dvol_daily(currency: str, start: str = DVOL_START, get=None, now=None) -> pd.Series:
     """Deribit 1D candles; close = 00:00 UTC of the next day. Index = UTC date."""
+    now_utc = _utc_now(now)
     start_ms = int(pd.Timestamp(start, tz="UTC").timestamp() * 1000)
-    end_ms = int(time.time() * 1000)
+    end_ms = int(now_utc.timestamp() * 1000)
     rows: list = []
     if get is None:   # lib.deribit: shared cache, limiter, pooled session, auth
         rows = deribit.dvol_history(currency, "1D", start_ms, end_ms, max_pages=10).values.tolist()
@@ -155,16 +172,17 @@ def fetch_dvol_daily(currency: str, start: str = DVOL_START, get=None) -> pd.Ser
     df = pd.DataFrame(rows, columns=["ts", "open", "high", "low", "close"]).drop_duplicates("ts")
     s = pd.Series(df["close"].astype(float).values,
                   index=pd.to_datetime(df["ts"], unit="ms").dt.normalize(), name=currency).sort_index()
-    s = s[s.index < pd.Timestamp.now(tz="UTC").tz_localize(None).normalize()]   # today's candle is unfinished
+    today = now_utc.tz_convert("UTC").normalize().tz_localize(None)
+    s = s[s.index < today]   # today's UTC candle is unfinished until 00:00 tomorrow
     s.index.name = "date"
     return s
 
 
-def build_dvol_frame(get=None) -> pd.DataFrame:
+def build_dvol_frame(get=None, now=None, start: str = DVOL_START) -> pd.DataFrame:
     cols = {}
     for cur in ("BTC", "ETH"):
-        cols[f"DVOL_{cur}"] = snap_to_ny_close(fetch_dvol_hourly(cur, get=get))
-        cols[f"DVOL_{cur}_UTC"] = fetch_dvol_daily(cur, get=get)
+        cols[f"DVOL_{cur}"] = snap_to_ny_close(fetch_dvol_hourly(cur, start=start, get=get, now=now))
+        cols[f"DVOL_{cur}_UTC"] = fetch_dvol_daily(cur, start=start, get=get, now=now)
     df = pd.DataFrame(cols).sort_index()
     df.index.name = "date"
     return df.reset_index()
@@ -281,6 +299,104 @@ def refresh(key: str, *, write: bool = True, data_dir: Path | None = None, get=N
         df = BUILDERS[key](get=get)
     except Exception as ex:
         return Result(pd.DataFrame(), False, "none", f"{label}: refresh failed ({ex}).")
+    errs = df.attrs.get("errors") or []
+    msg = f"{label}: live, {len(df)} rows to {_as_of(df):%d %b %Y}"
+    if errs:
+        msg += " (partial: " + "; ".join(errs) + ")"
+    if write:
+        try:
+            write_csv(df, csv_path(key, data_dir))
+            msg += f"; wrote {csv_path(key, data_dir).name} on this machine"
+        except Exception as ex:
+            msg += f"; in-session only ({ex})"
+    return Result(df, True, "live", msg, _as_of(df))
+
+
+def extend_dvol_frame(existing: pd.DataFrame | None, get=None, now=None,
+                      lookback_days: int = 7) -> pd.DataFrame:
+    """Rebuild the recent DVOL window and append it onto ``existing``.
+
+    Fetches only from a few days before the last stored date (or from
+    ``DVOL_START`` when there is no file), so a page-load top-up does not
+    page all the way back to 2021. Live values overwrite the overlap.
+    Unfinished UTC daily candles and unfinished New York sessions are
+    dropped by ``fetch_dvol_daily`` / ``snap_to_ny_close``.
+    """
+    start = DVOL_START
+    if existing is not None and not existing.empty and "date" in existing.columns:
+        last = pd.to_datetime(existing["date"]).max()
+        if pd.notna(last):
+            start = (last - pd.Timedelta(days=int(lookback_days))).strftime("%Y-%m-%d")
+    fresh = build_dvol_frame(get=get, now=now, start=start)
+    if fresh is None or fresh.empty:
+        raise RuntimeError("Deribit DVOL top-up returned no rows")
+    if existing is None or existing.empty:
+        return fresh
+    old = existing.copy()
+    old["date"] = pd.to_datetime(old["date"])
+    fresh = fresh.copy()
+    fresh["date"] = pd.to_datetime(fresh["date"])
+    both = pd.concat([old.set_index("date"), fresh.set_index("date")])
+    both = both[~both.index.duplicated(keep="last")].sort_index()
+    both.index.name = "date"
+    return both.reset_index()
+
+
+def latest_dvol_print(currency: str, get=None, now=None,
+                      lookback_hours: int = 6) -> LivePrint:
+    """Latest DVOL index print from 1-minute candles.
+
+    The in-progress last minute's close is the current index, not a daily
+    close; ``as_of`` is the observation time (now, if that minute is still
+    open). A failure returns ``ok=False`` and no value.
+    """
+    now_utc = _utc_now(now)
+    end_ms = int(now_utc.timestamp() * 1000)
+    start_ms = end_ms - int(lookback_hours * 3600 * 1000)
+    try:
+        candles = _deribit_candles(currency, "60", start_ms, end_ms, get=get, max_pages=5)
+    except Exception as ex:
+        return LivePrint(float("nan"), None, currency, False,
+                         f"{currency} DVOL live print failed ({ex}).")
+    if candles is None or candles.empty:
+        return LivePrint(float("nan"), None, currency, False,
+                         f"{currency} DVOL live print: no recent candles.")
+    ts = pd.to_datetime(candles["ts"], unit="ms", utc=True)
+    started = candles.loc[ts <= now_utc]
+    if started.empty:
+        return LivePrint(float("nan"), None, currency, False,
+                         f"{currency} DVOL live print: no candle has started yet.")
+    last = started.iloc[-1]
+    value = float(last["close"])
+    start = pd.to_datetime(last["ts"], unit="ms", utc=True)
+    as_of = min(start + pd.Timedelta(minutes=1), now_utc)
+    sgt = as_of.tz_convert("Asia/Singapore")
+    return LivePrint(value, as_of, currency, True,
+                     f"{currency} DVOL {value:.2f} as of {sgt:%d %b %Y %H:%M} SGT")
+
+
+def top_up(key: str, *, write: bool = True, data_dir: Path | None = None, get=None,
+           now=None) -> Result:
+    """Live top-up of one daily dataset, falling back to the committed CSV.
+
+    DVOL is extended incrementally from the last stored date. The other
+    sources are cheap full rebuilds (one request each). A failure leaves
+    the existing file alone.
+    """
+    label = DATASETS[key][1]
+    old = load_csv(key, data_dir)
+    try:
+        if key == "dvol":
+            df = extend_dvol_frame(old.df if old.ok else None, get=get, now=now)
+        else:
+            df = BUILDERS[key](get=get)
+    except Exception as ex:
+        extra = f"{len(old.df)} rows" if old.ok else "no stored file"
+        if old.as_of is not None:
+            extra += f", latest {old.as_of:%d %b %Y}"
+        return Result(old.df, old.ok, "csv" if old.ok else "none",
+                      f"{label}: live top-up failed ({ex}); using the stored file ({extra}).",
+                      old.as_of)
     errs = df.attrs.get("errors") or []
     msg = f"{label}: live, {len(df)} rows to {_as_of(df):%d %b %Y}"
     if errs:

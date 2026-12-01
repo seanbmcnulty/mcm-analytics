@@ -239,6 +239,145 @@ def test_committed_csvs_load():
         assert r.ok and len(r.df) > 500, k
 
 
+class _Resp:
+    def __init__(self, payload):
+        self._payload = payload
+
+    def raise_for_status(self):
+        return None
+
+    def json(self):
+        return self._payload
+
+
+def _ms(s):
+    return int(pd.Timestamp(s, tz="UTC").timestamp() * 1000)
+
+
+def _candle(ts, close, open_=None):
+    o = close if open_ is None else open_
+    return [int(ts), o, max(o, close), min(o, close), close]
+
+
+def _dvol_get(hourly=None, daily=None, minute=None):
+    """Fake Deribit ``get`` for get_volatility_index_data."""
+    def get(url, params=None, timeout=20, headers=None, **k):
+        params = params or {}
+        cur = params.get("currency")
+        res = str(params.get("resolution"))
+        start = int(params.get("start_timestamp", 0))
+        end = int(params.get("end_timestamp", 10**18))
+        if res in ("3600", "3600.0"):
+            rows = (hourly or {}).get(cur, [])
+        elif res in ("1D", "1d"):
+            rows = (daily or {}).get(cur, [])
+        elif res in ("60", "60.0"):
+            rows = (minute or {}).get(cur, [])
+        else:
+            rows = []
+        data = [r for r in rows if start <= r[0] <= end]
+        return _Resp({"result": {"data": data, "continuation": None}})
+    return get
+
+
+def _hourly_around_ny_close(day, close, pre=1.0):
+    """A few winter hourly candles, including the 20:00 UTC bar (16:00 NY close)."""
+    # 18:00, 19:00, 20:00, 21:00 UTC on ``day`` (naive UTC date string YYYY-MM-DD)
+    rows = []
+    for h, val in ((18, close - pre), (19, close - pre / 2), (20, close), (21, close + 0.2)):
+        rows.append(_candle(_ms(f"{day} {h:02d}:00"), val))
+    return rows
+
+
+def test_extend_dvol_frame_appends_and_keeps_history():
+    existing = pd.DataFrame({
+        "date": pd.to_datetime(["2026-01-10", "2026-01-13", "2026-01-14", "2026-01-15"]),
+        "DVOL_BTC": [40.0, 41.0, 42.0, 43.0],
+        "DVOL_BTC_UTC": [40.5, 41.5, 42.5, 43.5],
+        "DVOL_ETH": [50.0, 51.0, 52.0, 53.0],
+        "DVOL_ETH_UTC": [50.5, 51.5, 52.5, 53.5],
+    })
+    # Live overlap on 15 Jan (revised) plus 16 Jan NY close. 17 Jan is still
+    # morning in New York (now = 17 Jan 15:00 UTC = 10:00 EST), so no close yet.
+    hourly = {
+        "BTC": _hourly_around_ny_close("2026-01-15", 44.0) + _hourly_around_ny_close("2026-01-16", 45.5)
+               + [_candle(_ms("2026-01-17 10:00"), 46.0)],
+        "ETH": _hourly_around_ny_close("2026-01-15", 54.0) + _hourly_around_ny_close("2026-01-16", 55.5)
+               + [_candle(_ms("2026-01-17 10:00"), 56.0)],
+    }
+    daily = {
+        "BTC": [_candle(_ms("2026-01-15"), 44.2), _candle(_ms("2026-01-16"), 45.7),
+                _candle(_ms("2026-01-17"), 46.9)],  # 17 Jan UTC candle is unfinished
+        "ETH": [_candle(_ms("2026-01-15"), 54.2), _candle(_ms("2026-01-16"), 55.7),
+                _candle(_ms("2026-01-17"), 56.9)],
+    }
+    now = pd.Timestamp("2026-01-17 15:00", tz="UTC")
+    out = vld.extend_dvol_frame(existing, get=_dvol_get(hourly, daily), now=now)
+    out = out.set_index(pd.to_datetime(out["date"]))
+    assert list(out.index.strftime("%Y-%m-%d")) == [
+        "2026-01-10", "2026-01-13", "2026-01-14", "2026-01-15", "2026-01-16",
+    ]
+    assert out.loc["2026-01-10", "DVOL_BTC"] == 40.0          # history kept
+    assert out.loc["2026-01-15", "DVOL_BTC"] == 44.0          # overlap overwritten
+    assert out.loc["2026-01-16", "DVOL_BTC"] == 45.5          # new NY close
+    assert "2026-01-17" not in out.index                       # unfinished NY session dropped
+    assert pd.isna(out.loc["2026-01-16", "DVOL_BTC_UTC"]) or out.loc["2026-01-16", "DVOL_BTC_UTC"] == 45.7
+    # unfinished 17 Jan UTC daily close must not appear
+    utc_dates = out.index[out["DVOL_BTC_UTC"].notna()]
+    assert pd.Timestamp("2026-01-17") not in utc_dates
+    assert out.loc["2026-01-16", "DVOL_BTC_UTC"] == 45.7
+
+
+def test_extend_dvol_frame_includes_ny_close_after_1600():
+    hourly = {
+        "BTC": _hourly_around_ny_close("2026-01-16", 45.5),
+        "ETH": _hourly_around_ny_close("2026-01-16", 55.5),
+    }
+    daily = {
+        "BTC": [_candle(_ms("2026-01-16"), 45.7)],
+        "ETH": [_candle(_ms("2026-01-16"), 55.7)],
+    }
+    now = pd.Timestamp("2026-01-16 21:05", tz="UTC")   # 16:05 EST, close is in
+    out = vld.extend_dvol_frame(None, get=_dvol_get(hourly, daily), now=now)
+    out = out.set_index(pd.to_datetime(out["date"]))
+    assert out.loc["2026-01-16", "DVOL_BTC"] == 45.5
+    # the 16 Jan UTC daily candle is still open until 00:00 17 Jan
+    assert "DVOL_BTC_UTC" in out and (pd.isna(out.loc["2026-01-16", "DVOL_BTC_UTC"])
+                                      if "2026-01-16" in out.index else True)
+    assert out["DVOL_BTC_UTC"].dropna().empty
+
+
+def test_top_up_dvol_failure_keeps_csv():
+    import tempfile
+    d = Path(tempfile.mkdtemp())
+    existing = pd.DataFrame({"date": ["2026-01-15"], "DVOL_BTC": [43.0],
+                             "DVOL_BTC_UTC": [43.5], "DVOL_ETH": [53.0], "DVOL_ETH_UTC": [53.5]})
+    existing.to_csv(d / "vl_dvol.csv", index=False)
+
+    def boom(*a, **k):
+        raise RuntimeError("offline")
+    r = vld.top_up("dvol", data_dir=d, get=boom)
+    assert r.ok and r.source == "csv" and "live top-up failed" in r.message
+    stored = pd.read_csv(d / "vl_dvol.csv")
+    assert list(stored["DVOL_BTC"]) == [43.0]
+
+
+def test_latest_dvol_print_uses_in_progress_minute_close():
+    now = pd.Timestamp("2026-12-01 22:19:30", tz="UTC")
+    minute = {"BTC": [
+        _candle(_ms("2026-12-01 22:17:00"), 47.80),
+        _candle(_ms("2026-12-01 22:18:00"), 47.76),  # completed at 22:19
+        _candle(_ms("2026-12-01 22:19:00"), 47.75),  # in-progress minute
+        _candle(_ms("2026-12-01 22:20:00"), 99.00),  # has not started
+    ]}
+    live = vld.latest_dvol_print("BTC", get=_dvol_get(minute=minute), now=now)
+    assert live.ok and live.value == 47.75
+    assert live.as_of == now
+    assert "02 Dec 2026 06:19 SGT" in live.message
+    missing = vld.latest_dvol_print("ETH", get=_dvol_get(minute={"ETH": []}), now=now)
+    assert not missing.ok and missing.as_of is None
+
+
 # -------------------------------------------------------------- intraday
 from lib import vol_lead_intraday as vi  # noqa: E402
 
