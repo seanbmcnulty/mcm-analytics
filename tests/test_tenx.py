@@ -179,3 +179,11 @@ def test_white_theme_and_scroll_page():
     assert "tenx.anchor(" in src
     for c in tenx.REGISTRY:
         assert c.key in tenx_charts.BUILDERS
+
+def test_range_frame_bands():
+    idx = pd.date_range("2026-01-01", periods=80)
+    c = pd.Series(np.linspace(100, 180, 80), index=idx)
+    df, st = tenx.range_frame(c, fast=3, slow=5, band=10)
+    d = df.dropna(); assert len(d) and (d["hi"] >= d["close"]).all() and (d["lo"] <= d["close"]).all()
+    assert st["close"] == 180 and st["fast_n"] == 3
+    assert tenx.has_post("2026-12-01", "Could Bitcoin Fall Into an Air Pocket?")
