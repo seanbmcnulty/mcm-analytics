@@ -21,7 +21,6 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-import pandas as pd
 import streamlit as st
 
 from lib.constants import TTL_DAILY_EXTERNAL
@@ -90,16 +89,14 @@ if prices.errors:
 
 _contents = []
 for pid, charts in groups.items():
-    day = pd.Timestamp(charts[0].post_date)
-    sec = f"{day:%d %b %Y} — {charts[0].post_title}"
+    sec = charts[0].post_title
     bits = " · ".join(f"[{c.tab}](#{tenx.anchor(pid, c.tab)})" for c in charts)
     _contents.append(f"**[{sec}](#{tenx.anchor(pid)})** — {bits}")
 st.markdown("#### Contents\n" + "\n\n".join(_contents))
 
 for pid, charts in groups.items():
     st.divider()
-    day = pd.Timestamp(charts[0].post_date)
-    st.header(f"{day:%d %b %Y} — {charts[0].post_title}", anchor=tenx.anchor(pid))
+    st.header(charts[0].post_title, anchor=tenx.anchor(pid))
     st.caption(f"Original post: [{charts[0].post_title}]({charts[0].post_url})")
     for chart in charts:
         st.subheader(chart.tab, anchor=tenx.anchor(pid, chart.tab))
@@ -114,6 +111,5 @@ for pid, charts in groups.items():
             continue
         st.plotly_chart(fig, theme=None, width="stretch", config={"displaylogo": False},
                         key=f"tenx_{chart.key}")
-        post_day = pd.Timestamp(chart.post_date)
-        st.caption(f"Rebuilt from 10x Research {chart.exhibit} in [{chart.post_title}]({chart.post_url}), "
-                   f"{post_day:%d %b %Y}. {chart.summary}")
+        st.caption(f"Rebuilt from 10x Research {chart.exhibit} in [{chart.post_title}]({chart.post_url}). "
+                   f"{chart.summary}")

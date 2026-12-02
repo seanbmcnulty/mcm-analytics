@@ -1,5 +1,6 @@
 """Offline tests for lib/tenx.py (no network)."""
 import json
+import re
 import tempfile
 from pathlib import Path
 
@@ -177,6 +178,9 @@ def test_white_theme_and_scroll_page():
     assert "#### Contents" in src
     assert "tenx.charts_by_post()" in src
     assert "tenx.anchor(" in src
+    assert "data_hub.topup" in src
+    assert "st.header(charts[0].post_title" in src
+    assert "day:%d %b %Y" not in src and "post_day:%d %b %Y" not in src
     for c in tenx.REGISTRY:
         assert c.key in tenx_charts.BUILDERS
 
@@ -187,3 +191,63 @@ def test_range_frame_bands():
     d = df.dropna(); assert len(d) and (d["hi"] >= d["close"]).all() and (d["lo"] <= d["close"]).all()
     assert st["close"] == 180 and st["fast_n"] == 3
     assert tenx.has_post("2026-12-01", "Could Bitcoin Fall Into an Air Pocket?")
+
+_DATE_IN_LABEL = re.compile(
+    r"as of\b|\b\d{1,2}\s+(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\s+\d{4}\b"
+    r"|\(\s*(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\s+\d{4}\s*\)",
+    re.I,
+)
+
+
+def _title_and_subtitle(fig):
+    title = str(fig.layout.title.text or "")
+    subs = []
+    for a in fig.layout.annotations or []:
+        # subtitle sits above the plot (y=1, yanchor=bottom); skip source notes and the wordmark
+        if a.y == 1.0 and (a.yanchor or "") == "bottom":
+            subs.append(a.text or "")
+    return title, " ".join(subs)
+
+
+def test_chart_titles_and_subtitles_are_undated():
+    """Sean (2 Dec 2026): keep the descriptive title only; do not date the charts."""
+    from lib import tenx_charts
+    pr = tenx.load_prices(live=False)
+    for c in tenx.REGISTRY:
+        fig, _st = tenx_charts.BUILDERS[c.key](pr)
+        title, sub = _title_and_subtitle(fig)
+        assert title, c.key
+        assert not _DATE_IN_LABEL.search(title), (c.key, title)
+        assert "as of" not in sub.lower()
+        assert not _DATE_IN_LABEL.search(sub), (c.key, sub)
+
+
+def test_builders_run_through_latest_close():
+    """Charts are not frozen at the post date; a newer close in the frame is drawn."""
+    from lib import tenx_charts
+    pr = tenx.load_prices(live=False)
+    last = {col: pr.df[col].dropna().index.max() for col in tenx.YAHOO_SYMBOLS}
+    _, st_tri = tenx_charts.build_btc_triangle(pr)
+    _, st_rsi = tenx_charts.build_btc_rsi(pr)
+    _, st_gold = tenx_charts.build_gold_channel(pr)
+    _, st_coin = tenx_charts.build_btc_coin(pr)
+    assert st_tri["date"] == last["BTC"] and st_rsi["date"] == last["BTC"]
+    assert st_gold["date"] == last["GOLD"]
+    # pair_frame is on Coinbase trading days
+    assert st_coin["date"] == last["COIN"]
+
+    ext = pr.df.copy()
+    nxt_btc = last["BTC"] + pd.Timedelta(days=3)
+    nxt_gold = last["GOLD"] + pd.Timedelta(days=3)
+    nxt_coin = last["COIN"] + pd.Timedelta(days=3)
+    ext.loc[nxt_btc, "BTC"] = float(pr.df["BTC"].dropna().iloc[-1]) * 1.01
+    ext.loc[nxt_gold, "GOLD"] = float(pr.df["GOLD"].dropna().iloc[-1]) * 1.01
+    ext.loc[nxt_coin, ["COIN", "BTC"]] = [
+        float(pr.df["COIN"].dropna().iloc[-1]) * 1.01,
+        float(pr.df["BTC"].dropna().iloc[-1]) * 1.01,
+    ]
+    pr2 = tenx.Prices(ext, dict(pr.source), list(pr.errors))
+    assert tenx_charts.build_btc_triangle(pr2)[1]["date"] == nxt_btc
+    assert tenx_charts.build_btc_rsi(pr2)[1]["date"] == nxt_btc
+    assert tenx_charts.build_gold_channel(pr2)[1]["date"] == nxt_gold
+    assert tenx_charts.build_btc_coin(pr2)[1]["date"] == nxt_coin

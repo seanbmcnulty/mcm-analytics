@@ -27,8 +27,10 @@ Data
 Daily closes come from Yahoo Finance's chart API through ``lib.data_hub``
 (the app's one shared, cached Yahoo client). ``data/tenx_prices.csv`` is a committed copy of
 those same real Yahoo closes. The page uses live data where it gets it and
-the CSV for anything live did not return. Nothing is filled or invented: a
-missing day stays missing.
+the CSV for anything live did not return. Chart windows have a fixed left
+edge and run through the latest live close (not the post date); titles and
+section headers are the descriptive name only, with no as-of or post date.
+Nothing is filled or invented: a missing day stays missing.
 """
 from __future__ import annotations
 

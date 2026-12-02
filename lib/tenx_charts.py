@@ -77,7 +77,7 @@ def figure_btc_rsi(df: pd.DataFrame, stats: dict, source: str) -> go.Figure:
                                  customdata=sig["rsi"], hovertemplate="RSI %{customdata:.1f}"), secondary_y=True)
     st = stats
     sub = (f"Level {st['level']:,.0f} · RSI {st['rsi']:.1f} · Avg. {st['ma']:.1f} · Dif. {st['diff']:+.1f} · "
-           f"View: {st['view']}  (as of {st['date']:%d %b %Y})")
+           f"View: {st['view']}")
     notes = (f"RSI: Wilder {st['n']}-day on daily closes; MA: {st['ma_n']}-day average of the RSI. Arrow = buy reversal: "
              f"RSI at or below {st['lo']:g} crosses up through its MA (one per 20 days). Source: {source}.")
     style(fig, title, sub, notes)
@@ -113,7 +113,7 @@ def figure_gold_channel(df: pd.DataFrame, stats: dict, source: str) -> go.Figure
     if ch is not None:
         sub += (f" · channel {st['chan_lower']:,.0f}–{st['chan_upper']:,.0f} "
                 f"({st['chan_pos'] * 100:.0f}% up from the lower line)")
-    sub += f" · gold vs BTC 1y: {st['relative']:+.0f} pp  (as of {st['date']:%d %b %Y})"
+    sub += f" · gold vs BTC 1y: {st['relative']:+.0f} pp"
     notes = ("Channel: least-squares trend of the daily close from the highest close of the last 400 days, with "
              "parallel lines through the largest move above and below it. Relative to BTC: gold's trailing "
              f"{st['rel_days']}-day return minus Bitcoin's, percentage points. Source: {source}.")
@@ -139,7 +139,6 @@ def figure_btc_coin(df: pd.DataFrame, stats: dict, source: str) -> go.Figure:
         sub += f" · last {st['chg_days']}d: BTC {st['btc_chg']:+.0f}%, COIN {st['other_chg']:+.0f}%"
     if np.isfinite(st.get("corr", np.nan)):
         sub += f" · {st['corr_days']}d return correlation {st['corr']:.2f}"
-    sub += f"  (as of {st['date']:%d %b %Y})"
     notes = ("BTC shown on Coinbase trading days only (no weekend points). Correlation of daily log returns. "
              f"Source: {source}.")
     style(fig, title, sub, notes)
@@ -168,8 +167,7 @@ def figure_btc_triangle(df: pd.DataFrame, stats: dict, source: str) -> go.Figure
                   annotation_text="$58,000 support", annotation_position="bottom right")
     st = stats
     sub = (f"BTC {st['close']:,.0f} · {st['to_support']:+.1f}% vs $58,000 · "
-           f"{st['fast_n']}d avg {st['fast']:,.0f} · {st['slow_n']}d avg {st['slow']:,.0f}  "
-           f"(as of {st['date']:%d %b %Y})")
+           f"{st['fast_n']}d avg {st['fast']:,.0f} · {st['slow_n']}d avg {st['slow']:,.0f}")
     style(fig, title, sub, f"Daily closes only. Bands use closes, not intraday highs and lows. Source: {source}.")
     fig.update_yaxes(tickformat=",.0f")
     return fig
@@ -185,6 +183,9 @@ def _source(prices: "tenx.Prices", cols) -> str:
     return "; ".join(parts)
 
 
+# Window starts are fixed so each chart keeps the same left edge as the 10x
+# original; the right edge is always the latest close in ``prices`` (live
+# Yahoo, falling back to the committed CSV). No chart is cut off at the post date.
 def build_btc_rsi(prices):
     df, st = tenx.rsi_frame(prices.df["BTC"], start="2024-07-01")
     return figure_btc_rsi(df, st, _source(prices, ["BTC"])), st
