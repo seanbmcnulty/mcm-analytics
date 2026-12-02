@@ -73,6 +73,18 @@ class TenXChart:
 
 REGISTRY: tuple[TenXChart, ...] = (
     TenXChart(
+        key="btc_triangle",
+        tab="BTC range",
+        exhibit="Bitcoin narrowing triangle, $58,000 support",
+        post_title="Could Bitcoin Fall Into an Air Pocket?",
+        post_date="2026-12-01",
+        post_url="https://update.10xresearch.com/p/could-bitcoin-fall-into-an-air-pocket",
+        summary=("Bitcoin daily closes since Aug 2026 with short and medium moving averages and the "
+                 "52-day closing high / low band, plus the $58,000 support level 10x flagged as price "
+                 "squeezes into a narrowing range."),
+        series=("BTC",),
+    ),
+    TenXChart(
         key="btc_rsi",
         tab="BTC daily RSI",
         exhibit="Exhibit 2: Bitcoin daily RSI",
@@ -220,6 +232,27 @@ def rsi(close: pd.Series, n: int = 14) -> pd.Series:
         vals[i + 1] = _r(au, ad)
     out[:] = vals
     return out
+
+
+def range_frame(close: pd.Series, fast: int = 9, slow: int = 26, band: int = 52,
+                start=None) -> tuple[pd.DataFrame, dict]:
+    """Close, fast / slow simple averages and the rolling band-day closing high / low."""
+    c = pd.Series(close, dtype="float64").dropna().sort_index()
+    df = pd.DataFrame({"close": c})
+    df["fast"] = c.rolling(fast, min_periods=fast).mean()
+    df["slow"] = c.rolling(slow, min_periods=slow).mean()
+    df["hi"] = c.rolling(band, min_periods=band).max()
+    df["lo"] = c.rolling(band, min_periods=band).min()
+    if start is not None:
+        df = df[df.index >= pd.Timestamp(start)]
+    if df.empty:
+        return df, {}
+    last = df.iloc[-1]
+    st = {"date": df.index[-1], "close": float(last["close"]), "fast": float(last["fast"]),
+          "slow": float(last["slow"]), "hi": float(last["hi"]), "lo": float(last["lo"]),
+          "fast_n": fast, "slow_n": slow, "band_n": band,
+          "to_support": float(last["close"] / 58000 - 1) * 100}
+    return df, st
 
 
 def rsi_view(r: float, diff: float, lo: float = 30, hi: float = 70) -> str:
