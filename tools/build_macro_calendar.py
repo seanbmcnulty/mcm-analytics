@@ -20,18 +20,12 @@ consensus tiers) for a file this app doesn't use. This app's CSV
   NFP                   actual = change in total nonfarm payrolls, in
                         thousands, as first reported.
 
-Consensus: a real Bloomberg/Reuters survey median is not obtainable for
-free. The rows already in the file up to 2026-09 carry real
-researched-from-news-coverage consensus figures. This script cannot
-reproduce that manually -- it fills consensus with the PRIOR release's
-actual (a random-walk expectation) for CPI/NFP, clearly labelled as the
-weakest tier in exactly the sense exodus's own script documents. FOMC
-consensus is set equal to actual, matching the convention already
-established in this file (every FOMC decision on record here was the
-fully-priced-in outcome per CME FedWatch / economist surveys at the time).
-If a meeting genuinely surprises markets, this will silently record it as
-"expected" -- a known limitation, not a bug to chase without a real
-survey-median source.
+Consensus: new rows leave the consensus cell blank rather than inventing
+a random-walk (prior actual) or setting FOMC consensus equal to the actual.
+Historical rows already in the file keep their researched survey medians.
+The Macro Event Impact page tops up upcoming consensus live from a public
+economic calendar (see lib/macro_calendar.py) and labels the source and
+as-of time. This script still fills *prior* from the previous first print.
 
 Only appends rows strictly after the latest date already in the CSV, so
 re-running this is always safe and cheap.
@@ -55,7 +49,11 @@ from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
 DEFAULT_CSV = REPO_ROOT / "data" / "macro_events_calendar.csv"
+
+from lib import macro_calendar as _mc  # canonical schedule + live actual helpers
 
 WEB_UA = (
     "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 "
@@ -85,11 +83,7 @@ FIELDS = ["date", "event", "actual", "consensus", "prior", "currency"]
 # itself calls meetings this far out "tentative until confirmed at the
 # meeting immediately preceding it," so re-check this list once a year
 # against the calendar page above.
-FOMC_UPCOMING = [
-    "2026-09-16",
-    "2026-10-28",
-    "2026-12-09",
-]
+FOMC_UPCOMING = _mc.FOMC_UPCOMING
 
 _FRACTION = r"\d+(?:-\d+/\d+)?|\d+/\d+"
 _DECISION_RE = re.compile(
@@ -223,16 +217,7 @@ WANTED_RELEASES = {"Employment Situation", "Consumer Price Index"}
 #     carries revised rather than first-print payrolls; the weekly run normally
 #     catches each release within days, i.e. first print.
 FRED_CSV = "https://fred.stlouisfed.org/graph/fredgraph.csv?id={sid}&cosd={start}"
-BLS_FALLBACK_SCHEDULE: List[Tuple[str, str]] = [
-    ("2026-09-04", "Employment Situation"),
-    ("2026-09-11", "Consumer Price Index"),
-    ("2026-10-02", "Employment Situation"),
-    ("2026-10-14", "Consumer Price Index"),
-    ("2026-11-06", "Employment Situation"),
-    ("2026-11-10", "Consumer Price Index"),
-    ("2026-12-04", "Employment Situation"),
-    ("2026-12-10", "Consumer Price Index"),
-]
+BLS_FALLBACK_SCHEDULE = _mc.BLS_FALLBACK_SCHEDULE
 _fred_cache: Dict[str, Dict[str, float]] = {}
 
 
@@ -460,16 +445,14 @@ def attach_consensus_and_prior(new_rows: List[dict], last_actual: Dict[str, floa
         event = row["event"]
         prior = last_actual.get(event)
         row["prior"] = "" if prior is None else f"{prior:g}"
-        if event == EVENT_FOMC:
-            # Every FOMC decision in this file's history was the fully
-            # priced-in outcome per CME FedWatch / economist surveys as of
-            # decision day - see module docstring. Not a real survey median.
-            row["consensus"] = f"{row['actual']:g}"
-        else:
-            # Weakest tier: prior release's actual, i.e. a random-walk
-            # expectation - real Reuters/Bloomberg consensus is not free to
-            # obtain. See module docstring.
-            row["consensus"] = "" if prior is None else f"{prior:g}"
+        # Do not invent a consensus. Historical rows already in the CSV keep
+        # their researched survey medians. New rows leave consensus blank
+        # unless a live public calendar already filled it; the page tops up
+        # upcoming consensus on load (lib/macro_calendar.py). Setting
+        # consensus = prior (a random walk) or consensus = actual (FOMC)
+        # silently mislabels the base case and the surprise.
+        if not (row.get("consensus") or "").strip():
+            row["consensus"] = ""
         row["currency"] = "USD"
         row["actual"] = f"{row['actual']:g}"
         last_actual[event] = float(row["actual"])
@@ -536,7 +519,32 @@ def main() -> int:
         print(f"no new rows after {last_date} and no upcoming rows to refresh; nothing to do")
         return 0
 
-    combined = actual_existing + new_rows_out + upcoming_rows_out
+    # Past scheduled dates with no actual yet (FRED/BLS fetch failed, or a
+    # known unpublished figure) must stay on file as blank rows. Dropping
+    # them when the upcoming-placeholder window expires is what hid the
+    # 6 Nov 2026 (October-reference) NFP and the 14 Oct 2026 CPI print.
+    have = {(r["date"], r["event"]) for r in actual_existing + new_rows_out + upcoming_rows_out}
+    pending_rows: List[dict] = []
+    today = date.today()
+    from lib.macro_calendar import scheduled_events
+    last_by_event = {ev: last_actual.get(ev) for ev in last_actual}
+    for iso, event in scheduled_events(today, include_past=True, include_future=False):
+        if (iso, event) in have:
+            continue
+        if date.fromisoformat(iso) > today:
+            continue
+        prior = last_by_event.get(event)
+        pending_rows.append({
+            "date": iso, "event": event, "actual": "", "consensus": "",
+            "prior": "" if prior is None else f"{prior:g}", "currency": "USD",
+        })
+        have.add((iso, event))
+    if pending_rows:
+        print(f"{len(pending_rows)} past scheduled row(s) kept pending (no official actual yet):", file=sys.stderr)
+        for r in pending_rows:
+            print(f"  {r['date']} {r['event']}", file=sys.stderr)
+
+    combined = actual_existing + new_rows_out + pending_rows + upcoming_rows_out
     combined.sort(key=lambda r: (r["date"], r["event"]))
 
     if new_rows:
