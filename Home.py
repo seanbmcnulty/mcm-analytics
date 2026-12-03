@@ -352,7 +352,7 @@ page_info = [
     ("02 Block Trades — OKX", "OKX RFQ block tape (BTC/ETH/SOL/XAU), coin-margined prices converted to USD"),
     ("02 Block Trades — Paradex", "Paradex BLOCK_TRADE tape (BTC/ETH/SOL/HYPE)"),
     ("06 Time Based Realized Vol", "RV across hedging frequencies + lookbacks (BTC/ETH/SOL/HYPE perps), 7 estimators, decision matrix"),
-    ("07 Regime Identifier", "Low / High implied-vol regime (Markov switching on DVOL)"),
+    ("07 Regime Identifier", "Low / High implied-vol regime (Markov switching on DVOL), plus the realized-vol Low / Moderate / High dashboard"),
     ("08 Spot-Vol Correlation", "DVOL vs spot analysis (BTC/ETH; SOL/HYPE on RV-scaled vol)"),
     ("10 Macro Event Impact", "CPI/FOMC/NFP surprise z-scores + price reactions"),
     ("11 Fear & Greed Signal", "Contrarian delta-lean backtest vs alternative.me Fear & Greed Index"),

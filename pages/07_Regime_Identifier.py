@@ -1,11 +1,13 @@
 """
-Regime Identifier — bimodal Low / High implied-vol regime per asset.
+Regime Identifier — implied-vol (Low / High) and realized-vol dashboards.
 
-Each asset's daily Deribit DVOL (30-day implied vol) is split into two
-regimes by a 2-state Markov regime-switching model fitted on that asset's own
-history (lib/vol_regime.py), so BTC and ETH each get their own threshold in
-vol points. A Gaussian mixture and an Otsu/Jenks natural break are shown
-alongside as cross-checks. Only BTC and ETH have DVOL on Deribit.
+The top of the page is the 2-state Markov regime-switching model on Deribit
+DVOL (lib/vol_regime.py), one threshold per asset, with GMM and Otsu/Jenks
+cross-checks. Below that is the realized-vol (Low / Moderate / High) dashboard
+that lived here until 30 Nov 2026 (lib/regime.py, lib/regime_charts.py):
+30-day RV thresholds, breakout / return-to-Low probability, shock and
+volume-squeeze detection, calibration, and the advanced indicator charts.
+Only BTC and ETH are in scope.
 """
 
 import sys
@@ -17,6 +19,8 @@ import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
 
+from lib import regime
+from lib import regime_charts as rc
 from lib import vol_regime as vr
 from lib.constants import PLOTLY_LAYOUT, ASSET_COLORS
 from lib import fx_style
@@ -26,6 +30,8 @@ from lib import blast, freshness
 
 freshness.reload_if_changed(blast)
 freshness.reload_if_changed(vr)
+freshness.reload_if_changed(regime)
+freshness.reload_if_changed(rc)
 
 st.set_page_config(
     page_title="Regime Identifier",
@@ -252,6 +258,477 @@ def send_all_reports_to_telegram(window: str = vr.DEFAULT_WINDOW, assets: list |
 
 
 # ============================================================================
+# REALIZED-VOL DASHBOARD (restored from the pre-30 Nov 2026 page)
+# ============================================================================
+
+def _format_duration_forecast(fc: dict | None) -> str:
+    return rc._format_duration_forecast(fc)
+
+
+def send_rv_asset_report_to_telegram(asset: str, snap: dict, rv_window_days: int,
+                                     only: set | None = None) -> tuple[int, list[str]]:
+    """Every restored realized-vol chart for one asset, as Telegram photos."""
+    def _on(key: str) -> bool:
+        return only is None or key in only
+
+    df = snap["df"]
+    rv_col = snap["rv_col"]
+    current_regime = snap["current_regime"]
+    days_in_regime = snap["days_in_regime"]
+    prob_label = "Return to Low prob" if current_regime in ("Moderate", "High") else "Breakout prob"
+    duration_line = _format_duration_forecast(snap.get("duration_forecast"))
+    sent, failed = 0, []
+    if _on("rv_summary"):
+        if send_message(
+            f"📊 <b>Regime Identifier (realized vol) – {asset}</b>\n\n"
+            f"Regime: <b>{current_regime}</b> ({days_in_regime} days)\n"
+            f"{rv_window_days}d RV: {snap['current_rv']:.2f}%\n"
+            f"{prob_label}: {snap['breakout_prob']:.0f}%"
+            + (f"\n{duration_line}" if duration_line else "")
+        ):
+            sent += 1
+        else:
+            failed.append(f"{asset} - RV summary message")
+    charts = [
+        ("rv_gauge", lambda: rc.create_regime_gauge(snap["current_rv"], current_regime, asset), f"{asset} - RV Regime Gauge"),
+        ("rv_days_in_regime", lambda: rc.create_days_in_regime_gauge(snap["days_in_regime"], current_regime, snap["breakout_prob"]), f"{asset} - Days in Regime"),
+        ("rv_price_regime", lambda: rc.create_price_chart_with_regime(df, asset), f"{asset} - Price & Regime"),
+        ("rv_vol_ts", lambda: rc.create_volatility_time_series(df, asset, rv_col, rv_window_days), f"{asset} - RV Time Series"),
+        ("rv_timeline", lambda: rc.create_regime_timeline(df, asset), f"{asset} - Regime Timeline"),
+        ("rv_vol_dist", lambda: rc.create_volatility_distribution(df, rv_col, rv_window_days), f"{asset} - Volatility Distribution"),
+        ("rv_shock", lambda: rc.create_shock_analysis(df, asset=asset)[0], f"{asset} - Shock Analysis"),
+        ("rv_squeeze", lambda: rc.create_volume_squeeze_chart(df, asset=asset)[0], f"{asset} - Volume Squeeze"),
+        ("rv_comparative_vol", lambda: rc.create_comparative_volatility(df), f"{asset} - Comparative Volatility"),
+        ("rv_statistics", lambda: rc.create_regime_statistics(df, asset, rv_col), f"{asset} - RV Regime Statistics"),
+        ("rv_return_dist", lambda: rc.create_return_distribution_by_regime(df, asset), f"{asset} - Return Distribution"),
+        ("rv_transition", lambda: rc.create_regime_transition_matrix(df, asset), f"{asset} - Regime Transition Matrix"),
+        ("rv_breakout_prob", lambda: rc.create_breakout_probability_time_series(df, asset, snap["learned_weights"], snap["calibration"], rv_col, rv_window_days), f"{asset} - Breakout Probability"),
+        ("rv_garch", lambda: rc.create_garch_indicators_chart(df, rv_col, rv_window_days), f"{asset} - GARCH Indicators"),
+        ("rv_vol_term", lambda: rc.create_volatility_term_structure_chart(df), f"{asset} - Volatility Term Structure"),
+        ("rv_compression", lambda: rc.create_compression_indicators_chart(df), f"{asset} - Compression Indicators"),
+        ("rv_early_warning", lambda: rc.create_early_warning_signals_chart(df), f"{asset} - Early Warning Signals"),
+        ("rv_microstructure", lambda: rc.create_microstructure_indicators_chart(df), f"{asset} - Microstructure Indicators"),
+        ("rv_calibration", lambda: rc.create_calibration_summary_chart(asset, snap["backtest_breakout"], snap["backtest_rtl"]), f"{asset} - Calibration Summary"),
+        ("rv_forward_outcome", lambda: rc.create_forward_outcome_chart(asset, snap["backtest_breakout"], snap["backtest_rtl"]), f"{asset} - Forward Outcome"),
+        ("rv_duration_dist", lambda: rc.create_regime_duration_distribution_chart(df, asset, current_regime, days_in_regime), f"{asset} - Regime Duration Distribution"),
+        ("rv_vol_percentile", lambda: rc.create_volatility_percentile_time_series(df, rv_col, rv_window_days), f"{asset} - Volatility Percentile"),
+        ("rv_rolling_corr", lambda: rc.create_rolling_correlation_chart(df, 30, rv_col, rv_window_days), f"{asset} - Rolling Correlation"),
+        ("rv_drawdowns", lambda: rc.create_drawdowns_by_regime_chart(df, asset), f"{asset} - Drawdowns by Regime"),
+        ("rv_seasonality", lambda: rc.create_seasonality_heatmap_chart(df), f"{asset} - Seasonality"),
+        ("rv_expected_move", lambda: rc.create_expected_move_by_regime_chart(df, asset), f"{asset} - Expected Move by Regime"),
+        ("rv_return_skew", lambda: rc.create_return_skew_by_regime_chart(df, asset), f"{asset} - Return Skew by Regime"),
+        ("rv_autocorr", lambda: rc.create_autocorrelation_returns_chart(df), f"{asset} - Return Autocorrelation"),
+    ]
+    for key, build, name in charts:
+        if not _on(key):
+            continue
+        try:
+            fig = build()
+        except Exception:
+            failed.append(f"{name} (build)")
+            continue
+        if fig is not None and _send_chart(fig, name):
+            sent += 1
+        elif fig is not None:
+            failed.append(name)
+    return sent, failed
+
+
+def send_rv_reports_to_telegram(days_back: int, rv_window_days: int,
+                                assets: list | None = None,
+                                only: set | None = None) -> tuple[int, list[str]]:
+    total_sent, total_failed = 0, []
+    if only is None or "rv_cross_asset" in only:
+        rv_frames = regime.get_cross_asset_rv_frames(days_back)
+        cross_fig = rc.create_cross_asset_volatility_chart(rv_frames)
+        if cross_fig is not None:
+            if _send_chart(cross_fig, "Cross-Asset 30d Realized Volatility (BTC / ETH)"):
+                total_sent += 1
+            else:
+                total_failed.append("Cross-Asset 30d RV")
+    per_asset = only is None or bool(set(only) - {"rv_cross_asset"})
+    for asset in (assets or REGIME_ASSETS) if per_asset else []:
+        df, err = regime.get_processed_df(asset, days_back)
+        if err or df is None:
+            total_failed.append(f"{asset} RV (data unavailable: {err})")
+            continue
+        snap = regime.compute_snapshot(asset, df, rv_window_days)
+        sent, failed = send_rv_asset_report_to_telegram(asset, snap, rv_window_days, only=only)
+        total_sent += sent
+        total_failed.extend(failed)
+    return total_sent, total_failed
+
+
+def render_sidebar_playbook(asset: str, snap: dict) -> None:
+    st.sidebar.header(f"🎯 {asset} Strategic Playbook")
+    recs = regime.get_strategy_recommendation(
+        snap["current_regime"], snap["current_rv"], snap["days_in_regime"], snap["breakout_prob"], snap["shock_info"], asset=asset
+    )
+    if recs:
+        for rec in recs:
+            color = {"high": "red", "medium": "orange", "low": "blue"}.get(rec["priority"], "gray")
+            st.sidebar.markdown(f"**{rec['title']}**")
+            st.sidebar.markdown(f"<div style='border-left: 4px solid {color}; padding-left: 10px;'>{rec['message']}</div>", unsafe_allow_html=True)
+            st.sidebar.markdown("---")
+    else:
+        st.sidebar.info("No specific recommendations at this time.")
+
+    st.sidebar.header(f"📈 {asset} Current Metrics")
+    df = snap["df"]
+    st.sidebar.metric("Current Price", f"${df['close'].iloc[-1]:,.2f}")
+    st.sidebar.metric(f"{snap['rv_window_days']}-Day RV (regime)", f"{snap['current_rv']:.2f}%")
+    st.sidebar.metric("7-Day RV", f"{df['rv_7d'].iloc[-1]:.2f}%")
+    st.sidebar.metric("30-Day RV", f"{df['rv_30d'].iloc[-1]:.2f}%")
+    st.sidebar.metric("90-Day RV", f"{df['rv_90d'].iloc[-1]:.2f}%")
+
+    fc = snap.get("duration_forecast") or {}
+    if fc.get("n_spells", 0) >= regime.MIN_SPELLS_FOR_DURATION_FORECAST:
+        st.sidebar.metric(
+            f"Est. {snap['current_regime']} regime remaining",
+            f"{fc.get('median_remaining', 0):.0f}d" if fc.get("n_survivors", 0) > 0 else "overdue to shift",
+            help=f"Median remaining duration from {fc.get('n_survivors', 0)} of {fc.get('n_spells', 0)} "
+                 f"historical {snap['current_regime']}-vol spells that lasted at least {snap['days_in_regime']}d.",
+        )
+
+    shock_info = snap["shock_info"]
+    if shock_info[0]:
+        st.sidebar.header("⚡ Latest Shock")
+        st.sidebar.write(f"**Date:** {shock_info[0]:%Y-%m-%d}")
+        st.sidebar.write(f"**Magnitude:** {shock_info[1]:.1f}%")
+        st.sidebar.write(f"**Persistence:** {shock_info[2]:.0f} days remaining")
+
+
+def render_rv_dashboard(asset: str, days_back: int, rv_window_days: int, quick_view: bool) -> dict | None:
+    with st.spinner(f"Loading {asset} realized-vol data (fetch + indicators)..."):
+        df, error_msg = regime.get_processed_df(asset, days_back)
+    if error_msg or df is None or df.empty:
+        st.error(f"❌ **Error loading realized-vol data:** {error_msg or 'No data received'}")
+        return None
+    if len(df) < 2:
+        st.warning("Insufficient data for analysis. Need at least 2 data points.")
+        return None
+
+    data_through = df.index[-1].strftime("%Y-%m-%d")
+    source = df.attrs.get("source") or f"Deribit {asset}-PERPETUAL"
+    st.success(f"✅ **Data through {data_through}** — {len(df)} points ({df.index[0]:%Y-%m-%d} to {df.index[-1]:%Y-%m-%d}) · source: **{source}**")
+    try:
+        days_old = (pd.Timestamp.now().normalize() - df.index[-1].normalize()).days
+        if days_old > 2:
+            st.caption("⚠️ **Data may be delayed** (last close more than 2 days ago).")
+    except Exception:
+        pass
+
+    snap = regime.compute_snapshot(asset, df, rv_window_days)
+    df = snap["df"]
+    rv_col = snap["rv_col"]
+    current_rv = snap["current_rv"]
+    current_regime = snap["current_regime"]
+    days_in_regime = snap["days_in_regime"]
+    breakout_prob = snap["breakout_prob"]
+    shock_info = snap["shock_info"]
+    term_structure_slope = snap["term_structure_slope"]
+    backtest_breakout, backtest_rtl = snap["backtest_breakout"], snap["backtest_rtl"]
+    rv_pct = snap["rv_percentile"]
+
+    prob_label = "Return to Low Probability" if current_regime in ("Moderate", "High") else "Breakout Probability"
+    th = regime.VOL_THRESHOLDS.get(asset, {"low": regime.LOW_VOL_THRESHOLD, "high": regime.HIGH_VOL_THRESHOLD})
+    low_pct, high_pct = th["low"], th["high"]
+
+    st.markdown("## Summary")
+    if current_regime == "Low":
+        view_3d = "Likely stay Low" if breakout_prob < 50 else f"Breakout risk {breakout_prob:.0f}%"
+        stance_short = "Sell vol, shorter tenor; reduce size if breakout > 70%." if breakout_prob >= 70 else "Sell vol; can extend tenor if breakout prob stays low."
+    elif current_regime == "High":
+        view_3d = "Elevated vol; return-to-Low possible over 3d"
+        stance_short = "No new short vol; consider long vol or defined-risk."
+    else:
+        view_3d = f"Return-to-Low prob {breakout_prob:.0f}%"
+        stance_short = "Selective premium sell; add short vol into spikes if return-to-Low prob high."
+    st.info(f"**State of the book:** {asset} in **{current_regime}** ({days_in_regime}d). **3d view:** {view_3d}. **Stance:** {stance_short}")
+
+    st.markdown("### Current Regime Status")
+    st.caption(f"**Thresholds ({asset}):** Low <{low_pct:.0f}% · Moderate {low_pct:.0f}-{high_pct:.0f}% · High >{high_pct:.0f}%")
+
+    with st.expander("ℹ️ Understanding the Metrics", expanded=False):
+        st.markdown(f"""
+        **Current Regime** ({asset}): based on {rv_window_days}-day realized volatility — **Low** (<{low_pct:.0f}%, compression/spring loading), **Moderate** ({low_pct:.0f}-{high_pct:.0f}%), **High** (>{high_pct:.0f}%, expansion).
+
+        **{rv_window_days}-Day RV**: annualized realized volatility from rolling {rv_window_days}-day log returns.
+
+        **Probability**: in **Low** vol = breakout probability (to Moderate/High); in **Moderate/High** = return-to-Low probability. Calibrated on whether the move happened **within 3 days**.
+
+        **Days Since Last Shock**: time since last major move (>{regime.SHOCK_THRESHOLDS_PCT.get(asset, 4):.0f}% daily for {asset}). Volatility typically persists ~13 days after a shock.
+        """)
+
+    c1, c2, c3, c4 = st.columns(4)
+    with c1:
+        st.metric("Current Regime", current_regime, delta=f"{days_in_regime} days")
+    with c2:
+        st.metric(f"{rv_window_days}-Day RV", f"{current_rv:.2f}%")
+    with c3:
+        st.metric(prob_label, f"{breakout_prob:.0f}%")
+    with c4:
+        days_since = (df.index[-1] - shock_info[0]).days if shock_info[0] is not None else None
+        st.metric("Days Since Last Shock", "—" if days_since is None else f"{days_since}d")
+
+    duration_forecast = snap["duration_forecast"]
+    duration_line = _format_duration_forecast(duration_forecast)
+    if duration_line:
+        st.caption(duration_line)
+
+    st.markdown("### Options positioning")
+    for label, msg in regime.get_options_positioning(current_regime, days_in_regime, breakout_prob, shock_info, term_structure_slope, asset=asset):
+        st.caption(f"**{label}:** {msg}")
+
+    bullets = [f"**{asset}** in **{current_regime}** vol for **{days_in_regime}** days.", f"{rv_window_days}d RV: **{current_rv:.2f}%** (thresholds: <{low_pct:.0f}% / {high_pct:.0f}%+)."]
+    if not np.isnan(rv_pct):
+        bullets.append(f"Current RV at **{rv_pct:.0f}th percentile** of last year.")
+    bullets.append(f"{prob_label}: **{breakout_prob:.0f}%**.")
+    if duration_line:
+        bullets.append(duration_line.replace("⏳ ", ""))
+    if shock_info[0]:
+        bullets.append(f"Last shock **{(df.index[-1] - shock_info[0]).days}** days ago ({shock_info[1]:.1f}% move).")
+    with st.expander("📌 State of the market (summary)", expanded=True):
+        st.markdown("\n".join("• " + b for b in bullets))
+
+    st.markdown("---")
+
+    st.markdown("## Charts")
+    st.markdown("### Key Indicators")
+    st.caption("Gauge charts showing current realized-vol level and regime duration.")
+    c1, c2 = st.columns(2)
+    with c1:
+        _show(rc.create_regime_gauge(current_rv, current_regime, asset), f"rv_{asset}_regime_gauge")
+    with c2:
+        _show(rc.create_days_in_regime_gauge(days_in_regime, current_regime, breakout_prob), f"rv_{asset}_days_in_regime_gauge")
+
+    st.markdown("### Price & Volatility Analysis")
+    st.caption("Price chart with regime overlays and volatility time series. Colored backgrounds indicate volatility regimes.")
+    c1, c2 = st.columns(2)
+    with c1:
+        _show(rc.create_price_chart_with_regime(df, asset), f"rv_{asset}_price_chart")
+    with c2:
+        _show(rc.create_volatility_time_series(df, asset, rv_col, rv_window_days), f"rv_{asset}_vol_time_series")
+
+    st.markdown("### Regime History & Patterns")
+    st.caption("Historical regime durations and volatility distribution (full history).")
+    c1, c2 = st.columns(2)
+    with c1:
+        _show(rc.create_regime_timeline(df, asset), f"rv_{asset}_regime_timeline")
+    with c2:
+        _show(rc.create_volatility_distribution(df, rv_col, rv_window_days), f"rv_{asset}_vol_distribution")
+
+    st.markdown("### Shock Analysis & Volume")
+    shock_fig, shock_pct = rc.create_shock_analysis(df, asset=asset)
+    squeeze_fig, squeeze_pct = rc.create_volume_squeeze_chart(df, asset=asset)
+    st.caption(f"Major price shocks (>{shock_pct:.0f}% daily) and volume squeeze alerts (<{squeeze_pct}% of 30d avg). Last 3 months.")
+    c1, c2 = st.columns(2)
+    with c1:
+        _show(shock_fig, f"rv_{asset}_shock_analysis")
+    with c2:
+        _show(squeeze_fig, f"rv_{asset}_volume_squeeze")
+
+    st.markdown("### Statistical Analysis")
+    st.caption("Comparative volatility metrics, regime statistics, and return distributions (full history).")
+    c1, c2, c3 = st.columns(3)
+    with c1:
+        _show(rc.create_comparative_volatility(df), f"rv_{asset}_comparative_vol")
+    with c2:
+        _show(rc.create_regime_statistics(df, asset, rv_col), f"rv_{asset}_regime_stats")
+    with c3:
+        _show(rc.create_return_distribution_by_regime(df, asset), f"rv_{asset}_return_dist")
+
+    st.markdown("### Regime Transitions")
+    _show(rc.create_regime_transition_matrix(df, asset), f"rv_{asset}_transition_matrix")
+
+    st.markdown("### Regime Transition Probability (Reliability)")
+    st.caption("When in Low = breakout probability (3d); when in Moderate/High = return-to-Low probability. Red = breakouts, green = return to Low.")
+    _show(rc.create_breakout_probability_time_series(df, asset, snap["learned_weights"], snap["calibration"], rv_col, rv_window_days), f"rv_{asset}_breakout_ts")
+
+    n_breakout, n_rtl = regime.get_calibration_outcome_count(backtest_breakout, backtest_rtl)
+    n_total = n_breakout + n_rtl
+    if n_total == 0:
+        st.info("📊 **Calibration & Forward Outcomes** need more history — use 90+ days.")
+    cal_fig = rc.create_calibration_summary_chart(asset, backtest_breakout, backtest_rtl)
+    fwd_fig = rc.create_forward_outcome_chart(asset, backtest_breakout, backtest_rtl)
+    if cal_fig is not None or fwd_fig is not None:
+        st.markdown("### Calibration & Forward Outcomes (3-day horizon)")
+        st.caption("**Left – Calibration:** when the model said 'X% chance', did it happen X% of the time within 3 days? **Right – Forward outcomes:** for each probability band shown, what % of the time did the move actually occur?")
+        cal = snap["calibration"]
+        if cal.get("computed_at"):
+            st.caption(f"🕐 Calibration fit this session at {cal['computed_at']} UTC (in-session only — not persisted).")
+        if n_total > 0:
+            conf = "Low" if n_total < 50 else ("Medium" if n_total < 150 else "High")
+            st.caption(f"📊 Based on **{n_total}** historical outcomes (breakout: {n_breakout}, return-to-Low: {n_rtl}). Confidence: **{conf}**.")
+        c1, c2 = st.columns(2)
+        with c1:
+            _show(cal_fig, f"rv_{asset}_calibration_summary")
+        with c2:
+            _show(fwd_fig, f"rv_{asset}_forward_outcome")
+
+    export_ok = all(c in df.columns for c in ["close", rv_col, "regime"])
+    if export_ok:
+        last_shock_date = shock_info[0].strftime("%Y-%m-%d") if shock_info[0] else ""
+        last_shock_pct = f"{shock_info[1]:.1f}" if shock_info[0] else ""
+        summary_row = (
+            f"date,symbol,regime,{rv_col},probability,days_in_regime,last_shock_date,last_shock_pct\n"
+            f"{data_through},{asset},{current_regime},{current_rv:.2f},{breakout_prob:.0f},{days_in_regime},{last_shock_date},{last_shock_pct}"
+        )
+        st.download_button("📥 Download summary (CSV)", data=summary_row, file_name=f"regime_summary_{asset}_{data_through}.csv", mime="text/csv", key=f"rv_{asset}_export_csv")
+
+    with st.expander("📊 Regime & Volatility Analytics (duration, percentile, correlation, drawdowns, seasonality, expected move, skew, autocorr)", expanded=True):
+        r1c1, r1c2 = st.columns(2)
+        with r1c1:
+            _show(rc.create_regime_duration_distribution_chart(df, asset, current_regime, days_in_regime), f"rv_{asset}_regime_duration")
+        with r1c2:
+            _show(rc.create_volatility_percentile_time_series(df, rv_col, rv_window_days), f"rv_{asset}_vol_percentile")
+        r2c1, r2c2 = st.columns(2)
+        with r2c1:
+            _show(rc.create_rolling_correlation_chart(df, 30, rv_col, rv_window_days), f"rv_{asset}_rolling_corr")
+        with r2c2:
+            _show(rc.create_drawdowns_by_regime_chart(df, asset), f"rv_{asset}_drawdowns")
+        r3c1, r3c2 = st.columns(2)
+        with r3c1:
+            _show(rc.create_seasonality_heatmap_chart(df), f"rv_{asset}_seasonality")
+        with r3c2:
+            _show(rc.create_expected_move_by_regime_chart(df, asset), f"rv_{asset}_expected_move")
+            exp_move = regime.get_expected_move_by_regime_dict(df, asset=asset, horizon=3)
+            if exp_move:
+                parts = [f"**{r}** ≈ {exp_move[r]:.1f}%" for r in ("Low", "Moderate", "High") if r in exp_move]
+                if parts:
+                    st.caption("In 3d: " + " · ".join(parts) + " (avg |return| by regime).")
+        r4c1, r4c2 = st.columns(2)
+        with r4c1:
+            _show(rc.create_return_skew_by_regime_chart(df, asset), f"rv_{asset}_return_skew")
+        with r4c2:
+            _show(rc.create_autocorrelation_returns_chart(df), f"rv_{asset}_autocorr")
+
+    if not quick_view:
+        st.markdown("## Advanced")
+        if regime.ARCH_AVAILABLE:
+            st.markdown("### GARCH Model Indicators")
+            st.caption("GARCH conditional volatility forecasts and persistence. High persistence (>0.95) → shocks persist longer, breakout risk up.")
+            garch_fig = rc.create_garch_indicators_chart(df, rv_col, rv_window_days)
+            if garch_fig is not None:
+                _show(garch_fig, f"rv_{asset}_garch")
+            else:
+                st.info("GARCH chart not available (insufficient data or model did not converge).")
+        else:
+            st.markdown("### GARCH Model Indicators")
+            st.info("GARCH indicators disabled. Install with: `pip install arch`")
+
+        st.markdown("### Volatility Term Structure Analysis")
+        st.caption("Volatility across 7d/14d/30d/60d/90d. Inverted term structure (negative slope) suggests compression.")
+        _show(rc.create_volatility_term_structure_chart(df), f"rv_{asset}_term_structure")
+
+        st.markdown("### Advanced Compression Indicators")
+        st.caption("Bollinger Band width, ATR compression, volatility percentile rank, price range compression. Low values = compression.")
+        _show(rc.create_compression_indicators_chart(df), f"rv_{asset}_compression")
+
+        st.markdown("### Early Warning Signals")
+        st.caption("Volatility acceleration, cross-timeframe divergence, regime transition momentum.")
+        _show(rc.create_early_warning_signals_chart(df), f"rv_{asset}_early_warning")
+
+        st.markdown("### Market Microstructure Indicators")
+        st.caption("Volume-volatility correlation, volatility of volatility, price range compression.")
+        _show(rc.create_microstructure_indicators_chart(df), f"rv_{asset}_microstructure")
+
+    return snap
+
+
+def render_realized_vol_section() -> dict | None:
+    """The restored Low / Moderate / High realized-vol dashboard, below the
+    Markov DVOL section. Returns the selected asset's snapshot for the sidebar."""
+    st.markdown("---")
+    st.title("📊 Realized-vol dashboard")
+    st.caption("The original Regime Identifier: Low / Moderate / High regimes from realized volatility on Deribit perps, with the breakout-probability model, shock and volume-squeeze charts, and advanced indicators. Live candles top up the committed history on each load; the stored file is the fallback.")
+
+    with st.expander("📖 How to Use This Dashboard", expanded=False):
+        st.markdown("""
+        ### Understanding Volatility Regimes
+
+        Each tab uses **asset-specific** 30-day realized volatility thresholds:
+
+        - **Low Volatility**: Compression phase; volatility suppressed. Like a compressed spring, these periods often precede significant price movements. Historical average duration: 45-60 days.
+        - **Moderate Volatility**: Normal market conditions with balanced risk/return.
+        - **High Volatility**: Expansion phase with elevated uncertainty and larger price swings.
+
+        **Thresholds by asset:** BTC <40% / 40-60% / >60% — ETH <50% / 50-75% / >75%.
+
+        ### Key Concepts
+
+        **Transition Probability**: Regime-dependent (0-100%). In **Low vol**: breakout probability (to Moderate/High), using duration, compression, squeeze, GARCH, term structure, and other leading indicators. In **Moderate/High**: return-to-Low probability, using historical transition rates, days in elevated regime, proximity to the low threshold, and vol decline signals. **Calibration** is fitted in-session from historical outcomes (did the transition happen within 3 days?).
+
+        **GARCH Indicators**: conditional volatility forecasts and persistence (α+β). High persistence (>0.95) → shocks persist longer, breakout risk up.
+
+        **Term Structure**: volatility across multiple timeframes. Inverted (negative slope) → compression, potential breakout.
+
+        **Shocks**: major daily moves (BTC 4%, ETH 5%) that typically keep volatility elevated ~13 days (6.6-day half-life model).
+
+        **Volume Squeeze**: volume dropping below 50% of the 30-day average, often preceding breakouts.
+        """)
+
+    if not regime.ARCH_AVAILABLE:
+        st.warning("⚠️ **arch library not found. GARCH indicators will be disabled.** Install with: `pip install arch`")
+
+    with st.spinner("Loading cross-asset 30d RV…"):
+        try:
+            rv_summary = regime.get_cross_asset_rv_summary(60)
+        except Exception:
+            rv_summary = {a: None for a in REGIME_ASSETS}
+        cols = st.columns([1, 1, 2])
+        with cols[0]:
+            btc_rv = rv_summary.get("BTC")
+            st.metric("₿ BTC 30d RV", f"{btc_rv:.1f}%" if btc_rv is not None else "—", help="Latest 30-day realized vol")
+        with cols[1]:
+            eth_rv = rv_summary.get("ETH")
+            st.metric("⟠ ETH 30d RV", f"{eth_rv:.1f}%" if eth_rv is not None else "—", help="Latest 30-day realized vol")
+        with cols[2]:
+            st.caption("Select an asset below to load its full realized-vol dashboard.")
+        if all(v is None for v in rv_summary.values()):
+            st.error("❌ **Cross-asset RV unavailable.** No Deribit perp data (live or committed) could be loaded for BTC or ETH.")
+        stance_rows = regime.get_cross_asset_regime_stance(rv_summary)
+        if stance_rows:
+            st.caption("**By asset:**")
+            df_stance = pd.DataFrame(
+                [(r[0], r[1], f"{r[2]:.1f}" if r[2] is not None else "—", r[3]) for r in stance_rows],
+                columns=["Asset", "Regime", "30d RV (%)", "Stance"],
+            )
+            st.dataframe(df_stance, hide_index=True, width="stretch")
+    st.markdown("---")
+
+    col1, col2, col3, col4 = st.columns([1, 1, 2, 1])
+    with col1:
+        rv_window_days = st.selectbox("Realized vol window", [7, 14, 21, 30], index=3, format_func=lambda x: f"{x} days",
+                                       key="rv_window_days",
+                                       help="Lookback for daily realized vol and regime (7d = most reactive, 30d = smoothest).")
+    with col2:
+        days_back = st.slider("Days of History", 90, 1200, 720, key="rv_days_back",
+                              help="Recommend 90+ days for calibration and forward-outcome charts.")
+    with col3:
+        selected_asset = st.selectbox("Select Asset", REGIME_ASSETS, format_func=lambda x: ASSET_NAMES.get(x, x), key="rv_asset_selector")
+    with col4:
+        quick_view = st.checkbox("Quick view", value=False, key="rv_quick_view", help="Hide GARCH, term structure, compression, early warning, microstructure")
+    st.caption(f"📅 Realized-vol section loaded {pd.Timestamp.now(tz='Asia/Singapore'):%d %b %Y %H:%M} SGT")
+    st.markdown("---")
+
+    snap = render_rv_dashboard(selected_asset, days_back, rv_window_days, quick_view)
+
+    with st.expander("📊 Cross-asset 30d volatility comparison (full history)", expanded=False):
+        with st.spinner("Loading BTC and ETH for comparison..."):
+            rv_frames = regime.get_cross_asset_rv_frames(days_back)
+        cross_fig = rc.create_cross_asset_volatility_chart(rv_frames)
+        if cross_fig is not None:
+            _show(cross_fig, "rv_cross_asset_volatility")
+        else:
+            st.info("Need at least 30 days of overlapping data for both assets.")
+
+    return {"snap": snap, "asset": selected_asset, "days_back": days_back, "rv_window_days": rv_window_days}
+
+
+
+
+# ============================================================================
 # PAGE
 # ============================================================================
 
@@ -373,15 +850,19 @@ def main() -> None:
         st.subheader("Cross-asset")
         _show(create_cross_asset_chart(results), "regime_cross_asset")
 
+    rv_state = render_realized_vol_section()
+
     with st.sidebar:
-        cache_lib.render_refresh_button(help="Clear cache and refetch DVOL / prices and refit the models.")
+        if rv_state and rv_state.get("snap"):
+            render_sidebar_playbook(rv_state["asset"], rv_state["snap"])
+        cache_lib.render_refresh_button(help="Clear cache and refetch DVOL, perp candles, and realized-vol indicators.")
         st.markdown("---")
         st.subheader("📱 Telegram Reports")
         if not is_configured():
             st.warning("Telegram not configured — set bot_token and chat_id (see lib/telegram.py).")
         else:
-            if st.button("📤 Send All Reports to Telegram", width="stretch", type="primary", key="regime_telegram_all"):
-                with st.spinner("Sending regime reports to Telegram…"):
+            if st.button("📤 Send implied-vol reports", width="stretch", type="primary", key="regime_telegram_all"):
+                with st.spinner("Sending implied-vol regime reports to Telegram…"):
                     sent, failed = send_all_reports_to_telegram(window)
                 (st.warning(f"Sent {sent}. Failed: {', '.join(failed)}") if failed else st.success(f"Sent {sent} to Telegram."))
             cols = st.columns(len(REGIME_ASSETS))
@@ -390,11 +871,30 @@ def main() -> None:
                     if st.button(asset, width="stretch", key=f"regime_telegram_{asset}") and asset in results:
                         sent, failed = send_asset_report_to_telegram(asset, results[asset])
                         (st.warning(f"Sent {sent}. Failed: {', '.join(failed)}") if failed else st.success(f"Sent {sent}."))
+            st.markdown("---")
+            st.caption("Realized-vol dashboard")
+            if st.button("📤 Send realized-vol reports", width="stretch", key="regime_telegram_rv_all") and rv_state:
+                with st.spinner("Sending realized-vol reports to Telegram…"):
+                    sent, failed = send_rv_reports_to_telegram(rv_state["days_back"], rv_state["rv_window_days"])
+                (st.warning(f"Sent {sent}. Failed: {', '.join(failed)}") if failed else st.success(f"Sent {sent} to Telegram."))
+            cols = st.columns(len(REGIME_ASSETS))
+            for col, asset in zip(cols, REGIME_ASSETS):
+                with col:
+                    if st.button(asset, width="stretch", key=f"regime_telegram_rv_{asset}") and rv_state:
+                        with st.spinner(f"Sending {asset} realized-vol report..."):
+                            df, err = regime.get_processed_df(asset, rv_state["days_back"])
+                            if err or df is None:
+                                st.error(f"Could not load {asset} data: {err}")
+                            else:
+                                asset_snap = regime.compute_snapshot(asset, df, rv_state["rv_window_days"])
+                                sent, failed = send_rv_asset_report_to_telegram(asset, asset_snap, rv_state["rv_window_days"])
+                                (st.warning(f"Sent {sent}. Failed: {', '.join(failed)}") if failed else st.success(f"Sent {sent}."))
 
 
 # ---------------------------------------------------------------------------
-# Home chart blast (lib/blast.py): keys "summary", "gauge", "vol_ts",
-# "prob_ts", "statistics", "cross_asset", sent with the default 3-year window.
+# Home chart blast (lib/blast.py): implied-vol keys "summary", "gauge",
+# "vol_ts", "prob_ts", "statistics", "cross_asset" (default 3-year window),
+# plus realized-vol keys prefixed with "rv_" (720d history, 30d RV window).
 # ---------------------------------------------------------------------------
 _blast_step = blast.active_step("regime")   # clears the flag if Telegram isn't configured
 if _blast_step is not None:
@@ -402,10 +902,20 @@ if _blast_step is not None:
     blast.banner(_blast_step, f"refreshing Regime Identifier for {', '.join(_r_assets)} "
                               "and sending to Telegram…")
     cache_lib.clear_all_caches()
+    _sent, _failed = 0, []
     try:
+        _only = blast.selected(_blast_step)
+        _markov_only = {k for k in _only if not k.startswith("rv_")}
+        _rv_only = {k for k in _only if k.startswith("rv_")}
         with st.spinner("Sending Regime Identifier reports…"):
-            _sent, _failed = send_all_reports_to_telegram(vr.DEFAULT_WINDOW, assets=_r_assets,
-                                                          only=blast.selected(_blast_step))
+            if _markov_only:
+                s, f = send_all_reports_to_telegram(vr.DEFAULT_WINDOW, assets=_r_assets, only=_markov_only)
+                _sent += s
+                _failed.extend(f)
+            if _rv_only:
+                s, f = send_rv_reports_to_telegram(720, 30, assets=_r_assets, only=_rv_only)
+                _sent += s
+                _failed.extend(f)
     except Exception as _exc:  # never leave the flag stuck on a build error
         _sent, _failed = 0, [f"Regime Identifier failed: {_exc}"]
     blast.finish(_blast_step, _sent, _failed)
