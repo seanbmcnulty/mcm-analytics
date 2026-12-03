@@ -116,6 +116,10 @@ CHARTS: tuple[Chart, ...] = (
     C("claims", "Labor", "Layoffs: initial jobless claims", "lines",
       "Weekly new unemployment insurance claims (seasonally adjusted) and their 4-week average.",
       ("ICSA",), dict(series=[("ICSA", "Initial claims")], years=3, unit="k", scale=1e-3, ma=4)),
+    C("claims_continuing", "Labor", "Staying unemployed: continuing jobless claims", "lines",
+      "People still drawing unemployment insurance after their first week (seasonally adjusted, weekly). "
+      "Rising levels with low layoffs mean job losers are taking longer to find work.",
+      ("CCSA",), dict(series=[("CCSA", "Continuing claims")], years=3, unit="k", scale=1e-3, ma=4)),
     # --------------------------------------------------------------------- Growth
     C("gdp", "Growth", "Economic growth: real GDP, quarter on quarter annualised", "bars",
       "Real GDP growth, annualised quarterly rate (BEA).",

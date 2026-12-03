@@ -230,7 +230,7 @@ def _ctx(meetings=None, drop=()):
     for sid in mv.fred_ids():
         if sid in ("A191RL1Q225SBEA", "GDPNOW"):
             idx = idx_q
-        elif sid in ("ICSA", "WALCL", "NFCI"):
+        elif sid in ("ICSA", "CCSA", "WALCL", "NFCI"):
             idx = idx_w
         elif sid in ("PAYEMS", "CPIAUCSL", "CPILFESL", "PCEPI", "PCEPILFE", "INDPRO", "RSAFS", "UNRATE", "JTSJOL",
                      "JTSQUR", "JTSJOR", "JTS1000HIR", "JTS1000TSR", "UNEMPLOY", "LNS12300060", "JTSHIR", "MICH", "EXPINF1YR", "TRMMEANCPIM158SFRBCLE", "MEDCPIM158SFRBCLE") or sid.startswith("IRLT"):
@@ -305,3 +305,13 @@ def test_ratio_and_sd_from_base():
     assert z.loc["2020-02-01"] == 0 and np.isclose(z.loc["2020-04-01"], 3.0 / s.std())
     zi = mv.sd_from_base(s, "2020-02-01", "2020-01-01", sign=-1)     # inverted: a rise reads as looser
     assert np.isclose(zi.loc["2020-04-01"], -z.loc["2020-04-01"])
+
+
+def test_continuing_claims_chart_builds():
+    import pathlib
+    head = (pathlib.Path(__file__).resolve().parent.parent / "data" / mv.FRED_CSV).read_text(
+        encoding="utf-8").splitlines()[0].split(",")
+    c = next(c for c in mv.CHARTS if c.key == "claims_continuing")
+    assert c.section == "Labor" and "CCSA" in head
+    fig, info = mvc.build(c, _ctx())
+    assert len(fig.data) >= 1 and info["latest"]
