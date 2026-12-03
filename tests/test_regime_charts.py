@@ -7,6 +7,7 @@ import pytest
 
 from lib import regime
 from lib import regime_charts as rc
+from lib import vol_regime as vr
 
 DATA = Path(__file__).resolve().parent.parent / "data"
 BTC_CSV = DATA / "regime_btc_ohlcv.csv"
@@ -20,10 +21,12 @@ def _load_processed(asset: str = "BTC", days: int = 720) -> dict:
     raw.attrs["source"] = "committed OHLCV fixture"
     df = regime.calculate_log_returns(raw)
     df = regime.calculate_multiple_volatility_windows(df)
-    df = regime.add_regime_classification(df, asset=asset)
     df = regime.detect_squeeze_periods(df, asset=asset)
     df = regime.calculate_all_advanced_indicators(df, asset=asset)
-    return regime.compute_snapshot(asset, df, 30)
+    iv = vr.dvol_from_csv(asset)
+    # use committed DVOL so the test is hermetic; labels are still Low/High
+    res = vr.analyse(iv, raw["close"], window_days=1095)
+    return rc.build_bimodal_snapshot(asset, df, res, 30)
 
 
 def _as_fig(result):
@@ -38,8 +41,8 @@ def _as_fig(result):
 def _builders(snap: dict, asset: str = "BTC"):
     df, rv_col, days = snap["df"], snap["rv_col"], snap["rv_window_days"]
     return [
-        ("regime_gauge", lambda: rc.create_regime_gauge(snap["current_rv"], snap["current_regime"], asset)),
-        ("days_in_regime_gauge", lambda: rc.create_days_in_regime_gauge(snap["days_in_regime"], snap["current_regime"], snap["breakout_prob"])),
+        ("regime_gauge", lambda: rc.create_regime_gauge(snap["current_iv"], snap["current_regime"], snap["threshold"], asset)),
+        ("days_in_regime_gauge", lambda: rc.create_days_in_regime_gauge(snap["days_in_regime"], snap["current_regime"], snap["p_high"])),
         ("price_chart_with_regime", lambda: rc.create_price_chart_with_regime(df, asset)),
         ("volatility_time_series", lambda: rc.create_volatility_time_series(df, asset, rv_col, days)),
         ("regime_timeline", lambda: rc.create_regime_timeline(df, asset)),
@@ -50,7 +53,7 @@ def _builders(snap: dict, asset: str = "BTC"):
         ("regime_statistics", lambda: rc.create_regime_statistics(df, asset, rv_col)),
         ("return_distribution_by_regime", lambda: rc.create_return_distribution_by_regime(df, asset)),
         ("regime_transition_matrix", lambda: rc.create_regime_transition_matrix(df, asset)),
-        ("breakout_probability_time_series", lambda: rc.create_breakout_probability_time_series(df, asset, snap["learned_weights"], snap["calibration"], rv_col, days)),
+        ("breakout_probability_time_series", lambda: rc.create_breakout_probability_time_series(df, asset, None, None, rv_col, days)),
         ("calibration_summary", lambda: rc.create_calibration_summary_chart(asset, snap["backtest_breakout"], snap["backtest_rtl"])),
         ("forward_outcome", lambda: rc.create_forward_outcome_chart(asset, snap["backtest_breakout"], snap["backtest_rtl"])),
         ("regime_duration_distribution", lambda: rc.create_regime_duration_distribution_chart(df, asset, snap["current_regime"], snap["days_in_regime"])),
@@ -94,6 +97,8 @@ def test_restored_charts_all_build(btc_snap):
     assert empty == [], f"restored charts had no traces: {empty}"
     names = [n for n, _ in _builders(btc_snap)]
     assert len(names) == 28 and len(set(names)) == 28
+    assert set(btc_snap["df"]["regime"].dropna().unique()) <= {"Low", "High"}
+    assert "Moderate" not in set(btc_snap["df"]["regime"].dropna().unique())
 
 
 def test_cross_asset_rv_chart_builds():
@@ -219,3 +224,32 @@ def test_page_wires_every_restored_chart():
     assert missing == [], f"page no longer renders: {missing}"
     assert "render_realized_vol_section" in src
     assert "render_rv_dashboard" in src
+
+def test_bimodal_helpers_have_no_middle_state(btc_snap):
+    df = btc_snap["df"]
+    fig = rc.create_regime_transition_matrix(df, "BTC")
+    assert fig.data[0].z.shape == (2, 2)
+    assert list(fig.data[0].x) == ["Low", "High"]
+    to_high, to_low = rc.bimodal_transition_outcomes(df)
+    assert to_high and to_low
+    assert all(0 <= p <= 100 and h in (0, 1) for p, h in to_high + to_low)
+    fig2 = rc.create_regime_gauge(btc_snap["current_iv"], btc_snap["current_regime"], btc_snap["threshold"], "BTC")
+    steps = fig2.data[0].gauge.steps
+    assert len(steps) == 2
+
+
+def test_load_iv_falls_back_to_csv_when_live_fails(monkeypatch):
+    def boom(*_a, **_k):
+        raise RuntimeError("deribit down")
+    monkeypatch.setattr("lib.vol_lead_data.extend_dvol_frame", boom)
+    csv = vr.dvol_from_csv("BTC")
+    iv, source = vr._load_iv("BTC")
+    assert "committed DVOL history only" in source
+    assert iv.index[-1] == csv.index[-1]
+    assert iv.iloc[-1] == csv.iloc[-1]
+
+
+def test_data_cache_is_fifteen_minutes():
+    assert vr.DATA_CACHE_TTL == 900
+    assert vr.LIVE_CACHE_TTL == 60
+
