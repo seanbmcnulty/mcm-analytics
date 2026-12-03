@@ -26,8 +26,10 @@ look-ahead beyond the smoother itself).
 
 Only BTC and ETH have a DVOL index on Deribit (SOL/XRP/HYPE return no rows),
 so those are the supported assets. No synthetic data: history comes from the
-committed real DVOL file ``data/vl_dvol.csv`` (refreshed daily by the GitHub
-workflow) topped up live from Deribit.
+committed real DVOL file ``data/vl_dvol.csv`` (refreshed by the weekly GitHub
+workflow) topped up live from Deribit on every page load (15-minute cache,
+CSV fallback). Unfinished daily candles are dropped; a separate live print
+uses the latest in-progress candle.
 """
 
 from __future__ import annotations
@@ -333,47 +335,79 @@ def merge_iv(csv: pd.Series, live: pd.Series | None) -> pd.Series:
     return out[~out.index.duplicated(keep="last")]
 
 
+# 15-minute cache for daily series and the regime fit (same as VIX vs DVOL).
+# The live 1-minute/in-progress DVOL print is cached for 60 seconds.
+DATA_CACHE_TTL = 900
+LIVE_CACHE_TTL = 60
+
+
 def _load_iv(asset: str) -> tuple[pd.Series, str]:
+    """Committed ``data/vl_dvol.csv`` plus an incremental Deribit top-up.
+
+    Unfinished UTC daily candles are dropped by ``fetch_dvol_daily``. On a
+    failed live pull the committed file is the fallback.
+    """
     csv = dvol_from_csv(asset)
     try:
-        from lib.vol_lead_data import fetch_dvol_daily
-        start = (csv.index[-1] - pd.Timedelta(days=10)).strftime("%Y-%m-%d")
-        live = fetch_dvol_daily(asset, start=start)
-        return merge_iv(csv, live), "Deribit DVOL (committed history + live top-up)"
+        from lib import vol_lead_data as vld
+        existing = pd.read_csv(DVOL_CSV, parse_dates=["date"])
+        fresh = vld.extend_dvol_frame(existing)
+        col = f"DVOL_{asset}_UTC"
+        if col not in fresh.columns:
+            raise KeyError(f"{col} missing from the live DVOL top-up")
+        s = fresh.set_index(pd.to_datetime(fresh["date"]))[col].dropna().astype(float)
+        s.index = pd.DatetimeIndex(s.index).normalize()
+        s.name = asset
+        s = s.sort_index()
+        s = s[~s.index.duplicated(keep="last")]
+        return s, "Deribit DVOL (committed history + live top-up)"
     except Exception as exc:
         return csv, f"committed DVOL history only (live Deribit failed: {type(exc).__name__})"
 
 
 def _load_close(asset: str, days: int) -> pd.Series | None:
-    from lib import deribit
-    end = int(time.time() * 1000)
-    df = deribit.get_tradingview_ohlc(PERP_INSTRUMENT[asset], "1D", end - int(days) * 86_400_000, end)
-    if df is None or df.empty:
+    """Daily perp closes: committed OHLCV + live Deribit top-up, unfinished dropped."""
+    try:
+        from lib import regime
+        df, _source = regime.load_perp_ohlcv(asset, int(days))
+        if df is None or df.empty:
+            return None
+        idx = pd.to_datetime(df.index)
+        if getattr(idx, "tz", None) is not None:
+            idx = idx.tz_convert("UTC").tz_localize(None)
+        s = pd.Series(df["close"].astype(float).values, index=idx.normalize()).sort_index()
+        return s[~s.index.duplicated(keep="last")]
+    except Exception:
         return None
-    idx = pd.to_datetime(df["timestamp"]).dt.normalize()
-    s = pd.Series(df["close"].astype(float).values, index=idx.values).sort_index()
-    return s[~s.index.duplicated(keep="last")]
+
+
+def fetch_live_dvol(asset: str):
+    """Latest in-progress DVOL print (not used in the daily fit)."""
+    from lib import vol_lead_data as vld
+    return vld.latest_dvol_print(asset)
 
 
 try:
     import streamlit as st
 
-    @st.cache_data(ttl=3600, show_spinner=False)
+    @st.cache_data(ttl=DATA_CACHE_TTL, show_spinner="Topping up DVOL…")
     def load_iv(asset: str) -> tuple[pd.Series, str]:
         return _load_iv(asset)
 
-    @st.cache_data(ttl=3600, show_spinner=False)
+    @st.cache_data(ttl=DATA_CACHE_TTL, show_spinner=False)
     def load_close(asset: str, days: int) -> pd.Series | None:
         try:
             return _load_close(asset, days)
         except Exception:
             return None
 
-    @st.cache_data(ttl=6 * 3600, show_spinner=False)
+    @st.cache_data(ttl=LIVE_CACHE_TTL, show_spinner=False)
+    def cached_live_dvol(asset: str, bump: int = 0):
+        return fetch_live_dvol(asset)
+
+    @st.cache_data(ttl=DATA_CACHE_TTL, show_spinner="Fitting regime models…")
     def cached_analysis(asset: str, window_label: str) -> dict:
-        """(analysis dict, data-source note). Keyed by asset + window; the IV
-        load underneath has its own 1 h TTL, so the fit refreshes with new
-        closes at most every few hours."""
+        """Fit on the topped-up daily DVOL (finished candles only). 15-min cache."""
         iv, source = load_iv(asset)
         window = FIT_WINDOWS.get(window_label, FIT_WINDOWS[DEFAULT_WINDOW])
         span = (window or len(iv) + 30) + FWD_DAYS + 40
@@ -383,7 +417,7 @@ try:
         res["has_prices"] = close is not None
         return res
 
-    @st.cache_data(ttl=12 * 3600, show_spinner=False)
+    @st.cache_data(ttl=DATA_CACHE_TTL, show_spinner=False)
     def cached_threshold_path(asset: str, window_label: str) -> pd.DataFrame:
         iv, _ = load_iv(asset)
         return threshold_path(iv, FIT_WINDOWS.get(window_label, FIT_WINDOWS[DEFAULT_WINDOW]))

@@ -1,10 +1,9 @@
-"""Chart builders for the realized-vol (Low / Moderate / High) dashboard
-on pages/07_Regime_Identifier.py.
+"""Chart builders for the restored Regime Identifier dashboard.
 
-Restored from the pre-2026-11-30 page (commit 03984696, immediately before
-ff5f6a23 replaced the page with the Markov DVOL dashboard). Logic is
-unchanged; the page now shows these charts beneath the newer implied-vol
-section.
+These are the pre-30 Nov 2026 charts, adapted to the page's current bimodal
+(Low / High) implied-vol regime: a 2-state Markov model on Deribit DVOL
+(lib/vol_regime.py). There is no middle / Moderate state. Thresholds and
+state labels come from that model, not from the old 30d-RV bands.
 """
 
 from __future__ import annotations
@@ -15,12 +14,143 @@ import plotly.graph_objects as go
 from plotly.subplots import make_subplots
 
 from lib import regime
+from lib import vol_regime as vr
 from lib.constants import PLOTLY_LAYOUT, ASSET_COLORS
 
 
-REGIME_COLORS = {"Low": "#4CAF50", "Moderate": "#FFC107", "High": "#F44336"}
+# Match pages/07_Regime_Identifier.py (implied-vol section).
+REGIME_COLORS = {"Low": "#4CAF50", "High": "#F44336"}
+REGIME_FILL = {"Low": "rgba(76,175,80,0.18)", "High": "rgba(244,67,54,0.18)"}
+BIMODAL_REGIMES = ("Low", "High")
 # How many completed-or-current spells the horizontal history timeline shows.
 TIMELINE_LAST_N = 20
+CALIBRATION_HORIZON_DAYS = 3
+
+
+def _date_index(idx) -> pd.DatetimeIndex:
+    out = pd.DatetimeIndex(idx)
+    if getattr(out, "tz", None) is not None:
+        out = out.tz_convert("UTC").tz_localize(None)
+    return out.normalize()
+
+
+def apply_bimodal_regimes(df: pd.DataFrame, res: dict) -> pd.DataFrame:
+    """Stamp the Markov Low/High labels, P(high) and DVOL onto a perp frame.
+
+    Dates are aligned on the UTC calendar day so 08:00 Deribit daily bars
+    match the normalised DVOL index. Rows before the fit window are dropped.
+    """
+    out = df.copy()
+    states = res["states"]
+    labels = pd.Series(np.where(np.asarray(states) == 1, "High", "Low"),
+                       index=_date_index(states.index))
+    p_high = res["p_high"].copy()
+    p_high.index = _date_index(p_high.index)
+    iv = res["iv"].copy()
+    iv.index = _date_index(iv.index)
+    days = _date_index(out.index)
+    out["regime"] = labels.reindex(days).values
+    out["p_high"] = p_high.reindex(days).values
+    out["dvol"] = iv.reindex(days).values
+    out = out[out["regime"].isin(BIMODAL_REGIMES)].copy()
+    out.attrs["threshold"] = float(res["threshold"])
+    out.attrs["source"] = df.attrs.get("source") or res.get("source")
+    return out
+
+
+def shade_regimes(fig: go.Figure, df: pd.DataFrame, regime_col: str = "regime") -> None:
+    """Vertical Low (green) / High (red) bands. No middle state."""
+    if regime_col not in df.columns or df.empty:
+        return
+    d = df[df[regime_col].isin(BIMODAL_REGIMES)]
+    if d.empty:
+        return
+    changes = d[d[regime_col] != d[regime_col].shift(1)].index
+    prev_idx = d.index[0]
+    for change_idx in changes:
+        r = d.loc[prev_idx, regime_col]
+        fig.add_vrect(x0=prev_idx, x1=change_idx, fillcolor=REGIME_FILL.get(r, "rgba(154,164,178,0.15)"),
+                      layer="below", line_width=0)
+        prev_idx = change_idx
+    final = d[regime_col].iloc[-1]
+    fig.add_vrect(x0=prev_idx, x1=d.index[-1], fillcolor=REGIME_FILL.get(final, "rgba(154,164,178,0.15)"),
+                  layer="below", line_width=0)
+
+
+def bimodal_transition_outcomes(df: pd.DataFrame, horizon: int = CALIBRATION_HORIZON_DAYS
+                                ) -> tuple[list, list]:
+    """(to_high, to_low) records of (probability 0-100, happened 0/1).
+
+    On a Low day, the probability is P(high) and the outcome is whether the
+    state became High within ``horizon`` days. On a High day, the probability
+    is 1-P(high) (return to Low) and the outcome is whether it became Low.
+    """
+    if "regime" not in df.columns or "p_high" not in df.columns or len(df) <= horizon:
+        return [], []
+    d = df.dropna(subset=["regime", "p_high"]).copy()
+    to_high, to_low = [], []
+    regimes = d["regime"].tolist()
+    probs = d["p_high"].astype(float).tolist()
+    for i in range(len(d) - horizon):
+        future = regimes[i + 1:i + 1 + horizon]
+        if not future:
+            continue
+        if regimes[i] == "Low":
+            to_high.append((float(np.clip(probs[i] * 100, 0, 100)), int(any(r == "High" for r in future))))
+        elif regimes[i] == "High":
+            to_low.append((float(np.clip((1.0 - probs[i]) * 100, 0, 100)), int(any(r == "Low" for r in future))))
+    return to_high, to_low
+
+
+def build_bimodal_snapshot(asset: str, df: pd.DataFrame, res: dict, rv_window_days: int = 30) -> dict:
+    """Perp indicators plus Markov Low/High labels, for the restored charts."""
+    df = apply_bimodal_regimes(df, res)
+    rv_col = f"rv_{rv_window_days}d" if f"rv_{rv_window_days}d" in df.columns else "rv_30d"
+    current_rv = 0.0
+    if rv_col in df.columns and len(df) and pd.notna(df[rv_col].iloc[-1]):
+        current_rv = float(np.clip(np.nan_to_num(df[rv_col].iloc[-1], nan=0.0, posinf=200.0, neginf=0.0), 0.0, 200.0))
+    shock_raw = regime.get_latest_shock_info(df, asset=asset)
+    if isinstance(shock_raw, (tuple, list)) and len(shock_raw) >= 3 and shock_raw[0] is not None:
+        shock_info = (shock_raw[0], shock_raw[1] if shock_raw[1] is not None else 0.0,
+                      shock_raw[2] if shock_raw[2] is not None else 0)
+    else:
+        shock_info = (None, 0.0, 0)
+    term_structure_slope = (
+        df["term_structure_slope"].iloc[-1]
+        if "term_structure_slope" in df.columns and len(df) and not pd.isna(df["term_structure_slope"].iloc[-1])
+        else None
+    )
+    to_high, to_low = bimodal_transition_outcomes(df)
+    duration_forecast = regime.forecast_regime_duration(df, res["current_regime"], res["days_in_regime"])
+    rv_pct = np.nan
+    if len(df) >= 60 and rv_col in df.columns:
+        try:
+            rv_pct = df[rv_col].rolling(min(252, len(df)), min_periods=60).apply(
+                lambda x: (x.iloc[-1] >= x).mean() * 100 if len(x) else np.nan, raw=False
+            ).iloc[-1]
+        except Exception:
+            rv_pct = np.nan
+    return {
+        "df": df,
+        "rv_col": rv_col,
+        "rv_window_days": rv_window_days,
+        "current_rv": current_rv,
+        "current_iv": float(res["current_iv"]),
+        "threshold": float(res["threshold"]),
+        "current_regime": res["current_regime"],
+        "days_in_regime": int(res["days_in_regime"]),
+        "p_high": float(res["current_p_high"]),
+        "regime_since": res["regime_since"],
+        "as_of": res["as_of"],
+        "shock_info": shock_info,
+        "term_structure_slope": term_structure_slope,
+        "backtest_breakout": to_high,
+        "backtest_rtl": to_low,
+        "rv_percentile": rv_pct,
+        "duration_forecast": duration_forecast,
+        "source": df.attrs.get("source") or res.get("source"),
+    }
+
 
 def _format_duration_forecast(fc: dict | None) -> str:
     """One-line text rendering of regime.forecast_regime_duration()'s output,
@@ -39,93 +169,82 @@ def _format_duration_forecast(fc: dict | None) -> str:
             f"{fc['prob_ends_within_7d'] * 100:.0f}% chance it ends within 7 days "
             f"— based on {fc['n_survivors']} of {fc['n_spells']} historical spells that ran at least this long.")
 
-def create_regime_gauge(current_rv: float, current_regime: str, asset: str = "BTC") -> go.Figure:
-    thresholds = regime.VOL_THRESHOLDS.get(asset, {"low": regime.LOW_VOL_THRESHOLD, "high": regime.HIGH_VOL_THRESHOLD})
-    low_thresh, high_thresh = thresholds["low"], thresholds["high"]
-    delta_reference = (low_thresh + high_thresh) / 2
-    axis_max = 150
-    gauge_color = {"Low": "#4CAF50", "Moderate": "#FFC107", "High": "#F44336"}.get(current_regime, "#9aa4b2")
-
+def create_regime_gauge(value: float, current_regime: str, threshold: float, asset: str = "BTC") -> go.Figure:
+    """Current DVOL against the fitted High threshold. Two bands only."""
+    axis_max = float(np.ceil(max(threshold * 2, value * 1.25, 10) / 10) * 10)
+    color = REGIME_COLORS.get(current_regime, "#9aa4b2")
     fig = go.Figure(go.Indicator(
         mode="gauge+number+delta",
-        value=current_rv,
-        title={"text": "Current Annualized Volatility (%)", "font": {"size": 18}},
-        delta={"reference": delta_reference, "position": "top"},
+        value=value,
+        number={"valueformat": ".2f"},
+        title={"text": f"{asset} DVOL vs High threshold ({threshold:.2f})<br>"
+                       f"<span style='font-size:13px'>{current_regime} vol</span>",
+               "font": {"size": 17}},
+        delta={"reference": threshold, "valueformat": ".2f", "position": "top"},
         gauge={
-            "axis": {"range": [None, axis_max], "tickwidth": 1},
-            "bar": {"color": gauge_color},
+            "axis": {"range": [0, axis_max], "tickwidth": 1},
+            "bar": {"color": color},
             "borderwidth": 1,
             "steps": [
-                {"range": [0, low_thresh], "color": "rgba(76,175,80,0.35)"},
-                {"range": [low_thresh, high_thresh], "color": "rgba(255,193,7,0.35)"},
-                {"range": [high_thresh, axis_max], "color": "rgba(244,67,54,0.35)"},
+                {"range": [0, threshold], "color": "rgba(76,175,80,0.30)"},
+                {"range": [threshold, axis_max], "color": "rgba(244,67,54,0.30)"},
             ],
-            "threshold": {"line": {"color": "red", "width": 4}, "thickness": 0.75, "value": current_rv},
+            "threshold": {"line": {"color": "#fafafa", "width": 4}, "thickness": 0.8, "value": threshold},
         },
     ))
     fig.update_layout(**PLOTLY_LAYOUT, height=280)
-    fig.update_layout(margin=dict(l=20, r=20, t=60, b=20))
+    fig.update_layout(margin=dict(l=20, r=20, t=80, b=20))
     return fig
 
-def create_days_in_regime_gauge(days_in_regime: int, current_regime: str, breakout_prob: float) -> go.Figure:
-    gauge_color = "red" if breakout_prob > 70 else ("orange" if breakout_prob > 40 else "#3790C7")
+
+def create_days_in_regime_gauge(days_in_regime: int, current_regime: str, p_high: float | None = None) -> go.Figure:
+    """Days in the current Low or High spell. Bar colour is the state; no middle band."""
+    color = REGIME_COLORS.get(current_regime, "#9aa4b2")
     fig = go.Figure(go.Indicator(
         mode="number+gauge",
         value=days_in_regime,
-        title={"text": f"Days in {current_regime} Regime", "font": {"size": 16}},
+        title={"text": f"Days in {current_regime} vol", "font": {"size": 16}},
         gauge={
             "axis": {"range": [0, 90]},
-            "bar": {"color": gauge_color},
+            "bar": {"color": color},
             "steps": [
-                {"range": [0, 45], "color": "rgba(154,164,178,0.25)"},
-                {"range": [45, regime.BREAKOUT_PROBABILITY_THRESHOLD], "color": "rgba(255,193,7,0.35)"},
-                {"range": [regime.BREAKOUT_PROBABILITY_THRESHOLD, 90], "color": "rgba(255,152,0,0.35)"},
+                {"range": [0, 45], "color": "rgba(76,175,80,0.20)"},
+                {"range": [45, 90], "color": "rgba(244,67,54,0.20)"},
             ],
-            "threshold": {"line": {"color": "red", "width": 4}, "thickness": 0.75, "value": regime.BREAKOUT_PROBABILITY_THRESHOLD},
         },
     ))
     fig.update_layout(**PLOTLY_LAYOUT, height=250)
     fig.update_layout(margin=dict(l=20, r=20, t=60, b=20))
     return fig
 
+
 def create_price_chart_with_regime(df: pd.DataFrame, asset: str = "BTC") -> go.Figure:
     fig = go.Figure()
-    d = df if "regime" in df.columns else regime.add_regime_classification(df, asset=asset)
-    regime_colors = {"Low": "rgba(76,175,80,0.18)", "Moderate": "rgba(255,193,7,0.18)", "High": "rgba(244,67,54,0.18)"}
-    changes = d[d["regime"] != d["regime"].shift(1)].index
-    prev_idx = d.index[0]
-    for change_idx in changes:
-        r = d.loc[prev_idx, "regime"]
-        if r != "Unknown":
-            fig.add_vrect(x0=prev_idx, x1=change_idx, fillcolor=regime_colors.get(r, "rgba(154,164,178,0.15)"), layer="below", line_width=0)
-        prev_idx = change_idx
-    final_regime = d["regime"].iloc[-1]
-    if final_regime != "Unknown":
-        fig.add_vrect(x0=prev_idx, x1=d.index[-1], fillcolor=regime_colors.get(final_regime, "rgba(154,164,178,0.15)"), layer="below", line_width=0)
+    shade_regimes(fig, df)
     fig.add_trace(go.Scatter(x=df.index, y=df["close"], mode="lines", name=f"{asset} Price",
                               line=dict(color=ASSET_COLORS.get(asset, "#fafafa"), width=2),
                               hovertemplate="<b>%{x}</b><br>Price: $%{y:,.2f}<extra></extra>"))
-    fig.update_layout(**PLOTLY_LAYOUT, title=f"{asset} Price with Volatility Regime Overlay",
+    fig.update_layout(**PLOTLY_LAYOUT, title=f"{asset} Price with Low / High vol regime overlay",
                        xaxis_title="Date", yaxis_title="Price (USD)", height=400, hovermode="x unified")
     return fig
+
 
 def create_volatility_time_series(df: pd.DataFrame, asset: str = "BTC", rv_col: str = "rv_30d", rv_window_days: int = 30) -> go.Figure:
     if rv_col not in df.columns:
         rv_col, rv_window_days = "rv_30d", 30
-    thresholds = regime.VOL_THRESHOLDS.get(asset, {"low": regime.LOW_VOL_THRESHOLD, "high": regime.HIGH_VOL_THRESHOLD})
-    low_thresh, high_thresh = thresholds["low"], thresholds["high"]
     fig = go.Figure()
+    shade_regimes(fig, df)
     fig.add_trace(go.Scatter(x=df.index, y=df[rv_col], mode="lines", name=f"{rv_window_days}-Day RV",
                               line=dict(color="#3790C7", width=2), fill="tozeroy", fillcolor="rgba(55,144,199,0.12)",
                               hovertemplate="<b>%{x}</b><br>Volatility: %{y:.2f}%<extra></extra>"))
-    fig.add_hline(y=low_thresh, line_dash="dash", line_color="#4CAF50", annotation_text=f"Low ({low_thresh:.0f}%)", annotation_position="right")
-    fig.add_hline(y=high_thresh, line_dash="dash", line_color="#F44336", annotation_text=f"High ({high_thresh:.0f}%)", annotation_position="right")
-    fig.update_layout(**PLOTLY_LAYOUT, title=f"{rv_window_days}-Day Rolling Annualized Realized Volatility ({asset})",
+    fig.update_layout(**PLOTLY_LAYOUT,
+                       title=f"{rv_window_days}-Day realized vol ({asset}), shaded by implied-vol regime",
                        xaxis_title="Date", yaxis_title="Volatility (%)", height=400, hovermode="x unified")
     return fig
 
+
 def create_regime_timeline(df: pd.DataFrame, asset: str = "BTC") -> go.Figure:
-    d = df if "regime" in df.columns else regime.add_regime_classification(df, asset=asset)
+    d = df
     periods, current_regime, start_date = [], None, None
     for date, row in d.iterrows():
         r = row["regime"]
@@ -160,20 +279,31 @@ def create_regime_timeline(df: pd.DataFrame, asset: str = "BTC") -> go.Figure:
 def create_volatility_distribution(df: pd.DataFrame, rv_col: str = "rv_30d", rv_window_days: int = 30) -> go.Figure:
     if rv_col not in df.columns:
         rv_col, rv_window_days = "rv_30d", 30
-    vol_data = df[rv_col].dropna()
     fig = go.Figure()
-    fig.add_trace(go.Histogram(x=vol_data, nbinsx=50, name="Volatility Distribution", marker_color="#3790C7", opacity=0.7))
+    if "regime" in df.columns:
+        for r in BIMODAL_REGIMES:
+            vals = df.loc[df["regime"] == r, rv_col].dropna()
+            if len(vals):
+                fig.add_trace(go.Histogram(x=vals, nbinsx=40, name=f"{r} vol",
+                                            marker_color=REGIME_COLORS[r], opacity=0.65))
+        fig.update_layout(barmode="overlay")
+    else:
+        fig.add_trace(go.Histogram(x=df[rv_col].dropna(), nbinsx=50, name="Volatility Distribution",
+                                    marker_color="#3790C7", opacity=0.7))
     current_rv = df[rv_col].iloc[-1]
-    fig.add_vline(x=current_rv, line_dash="dash", line_color="red", line_width=2, annotation_text=f"Current: {current_rv:.1f}%", annotation_position="top")
-    fig.add_vline(x=vol_data.quantile(0.5), line_dash="dot", line_color="#9aa4b2", annotation_text="Median")
-    fig.update_layout(**PLOTLY_LAYOUT, title=f"Volatility Distribution ({rv_window_days}-Day RV)",
+    fig.add_vline(x=current_rv, line_dash="dash", line_color="red", line_width=2,
+                  annotation_text=f"Current: {current_rv:.1f}%", annotation_position="top")
+    fig.add_vline(x=df[rv_col].dropna().quantile(0.5), line_dash="dot", line_color="#9aa4b2", annotation_text="Median")
+    fig.update_layout(**PLOTLY_LAYOUT, title=f"Realized-vol distribution by implied-vol regime ({rv_window_days}-Day RV)",
                        xaxis_title="Volatility (%)", yaxis_title="Frequency", height=400)
     return fig
+
 
 def create_shock_analysis(df: pd.DataFrame, asset: str = "BTC") -> go.Figure:
     n_days = regime.SHOCK_VOLUME_SECTION_DAYS
     df_plot = df.iloc[-n_days:] if len(df) > n_days else df
     fig = go.Figure()
+    shade_regimes(fig, df_plot)
     fig.add_trace(go.Scatter(x=df_plot.index, y=df_plot["rv_30d"], mode="lines", name="30-Day Volatility", line=dict(color="#3790C7", width=2)))
     shocks = regime.detect_major_shocks(df_plot, asset=asset)
     for shock_date, shock_row in shocks.iterrows():
@@ -206,6 +336,7 @@ def create_volume_squeeze_chart(df: pd.DataFrame, asset: str = "BTC") -> go.Figu
 
 def create_comparative_volatility(df: pd.DataFrame) -> go.Figure:
     fig = go.Figure()
+    shade_regimes(fig, df)
     fig.add_trace(go.Scatter(x=df.index, y=df["rv_7d"], mode="lines", name="7-Day RV", line=dict(color="#9ecae1", width=1)))
     fig.add_trace(go.Scatter(x=df.index, y=df["rv_30d"], mode="lines", name="30-Day RV", line=dict(color="#3790C7", width=2)))
     fig.add_trace(go.Scatter(x=df.index, y=df["rv_90d"], mode="lines", name="90-Day RV", line=dict(color="#08306b", width=1)))
@@ -215,9 +346,9 @@ def create_comparative_volatility(df: pd.DataFrame) -> go.Figure:
 def create_regime_statistics(df: pd.DataFrame, asset: str = "BTC", rv_col: str = "rv_30d") -> go.Figure:
     if rv_col not in df.columns:
         rv_col = "rv_30d"
-    d = df if "regime" in df.columns else regime.add_regime_classification(df, asset=asset, rv_col=rv_col)
+    d = df
     fig = go.Figure()
-    for r in ("Low", "Moderate", "High"):
+    for r in BIMODAL_REGIMES:
         data = d[d["regime"] == r][rv_col].dropna()
         if len(data) > 0:
             fig.add_trace(go.Box(y=data, name=r, boxmean="sd", marker_color=REGIME_COLORS.get(r, "#9aa4b2")))
@@ -225,9 +356,9 @@ def create_regime_statistics(df: pd.DataFrame, asset: str = "BTC", rv_col: str =
     return fig
 
 def create_return_distribution_by_regime(df: pd.DataFrame, asset: str = "BTC") -> go.Figure:
-    d = df if "regime" in df.columns else regime.add_regime_classification(df, asset=asset)
+    d = df
     fig = go.Figure()
-    for r in ("Low", "Moderate", "High"):
+    for r in BIMODAL_REGIMES:
         returns = d[d["regime"] == r]["log_returns"].dropna()
         if len(returns) > 0:
             fig.add_trace(go.Histogram(x=returns * 100, name=r, opacity=0.65, nbinsx=50, marker_color=REGIME_COLORS.get(r, "#9aa4b2")))
@@ -235,10 +366,10 @@ def create_return_distribution_by_regime(df: pd.DataFrame, asset: str = "BTC") -
     return fig
 
 def create_regime_transition_matrix(df: pd.DataFrame, asset: str = "BTC") -> go.Figure:
-    d = df if "regime" in df.columns else regime.add_regime_classification(df, asset=asset)
+    d = df
     transitions = [(d["regime"].iloc[i], d["regime"].iloc[i + 1]) for i in range(len(d) - 1) if d["regime"].iloc[i] != d["regime"].iloc[i + 1]]
-    regimes = ["Low", "Moderate", "High"]
-    matrix = np.zeros((3, 3))
+    regimes = list(BIMODAL_REGIMES)
+    matrix = np.zeros((2, 2))
     for from_r, to_r in transitions:
         if from_r in regimes and to_r in regimes:
             matrix[regimes.index(from_r)][regimes.index(to_r)] += 1
@@ -348,9 +479,9 @@ def create_calibration_summary_chart(asset: str, breakout_recs, return_to_low_re
     bin_labels = ["0-20%", "20-40%", "40-60%", "60-80%", "80-100%"]
     subplot_titles = []
     if has_breakout:
-        subplot_titles.append("When in Low vol: did price break out?")
+        subplot_titles.append("When in Low vol: did it enter High?")
     if has_rtl:
-        subplot_titles.append("When in Moderate/High vol: did it return to Low?")
+        subplot_titles.append("When in High vol: did it return to Low?")
     n_cols = int(has_breakout) + int(has_rtl)
     fig = make_subplots(rows=1, cols=max(1, n_cols), subplot_titles=subplot_titles)
     col = 1
@@ -377,9 +508,9 @@ def create_forward_outcome_chart(asset: str, breakout_recs, rtl_recs) -> go.Figu
     bucket_labels = ["Low (0-25%)", "Medium (25-50%)", "High (50-75%)", "Very high (75-100%)"]
     rows = []
     if breakout_recs:
-        rows.append(("From Low vol: % of times price broke out", breakout_recs))
+        rows.append(("From Low vol: % of times it entered High", breakout_recs))
     if rtl_recs:
-        rows.append(("From Moderate/High vol: % of times it returned to Low", rtl_recs))
+        rows.append(("From High vol: % of times it returned to Low", rtl_recs))
     if not rows:
         return None
     fig = make_subplots(rows=len(rows), cols=1, subplot_titles=[r[0] for r in rows], vertical_spacing=0.2)
@@ -397,7 +528,7 @@ def create_forward_outcome_chart(asset: str, breakout_recs, rtl_recs) -> go.Figu
 
 def create_regime_duration_distribution_chart(df: pd.DataFrame, asset: str = "BTC",
                                                current_regime: str | None = None, days_in_regime: int | None = None) -> go.Figure | None:
-    d = df if "regime" in df.columns else regime.add_regime_classification(df, asset=asset)
+    d = df
     periods, start, prev_reg = [], None, None
     for date, row in d.iterrows():
         r = row.get("regime", "Unknown")
@@ -411,7 +542,7 @@ def create_regime_duration_distribution_chart(df: pd.DataFrame, asset: str = "BT
         return None
     pdf = pd.DataFrame(periods)
     fig = go.Figure()
-    for r in ("Low", "Moderate", "High"):
+    for r in BIMODAL_REGIMES:
         vals = pdf[pdf["regime"] == r]["duration"]
         if len(vals) > 0:
             fig.add_trace(go.Histogram(x=vals, name=r, marker_color=REGIME_COLORS.get(r), opacity=0.7, nbinsx=min(25, max(5, len(vals)))))
@@ -444,9 +575,9 @@ def create_rolling_correlation_chart(df: pd.DataFrame, window: int = 30, rv_col:
     return fig
 
 def create_drawdowns_by_regime_chart(df: pd.DataFrame, asset: str = "BTC") -> go.Figure | None:
-    d = df if "regime" in df.columns else regime.add_regime_classification(df, asset=asset)
+    d = df
     cum = (1 + d["daily_return"]).cumprod()
-    dd_by_regime = {"Low": [], "Moderate": [], "High": []}
+    dd_by_regime = {"Low": [], "High": []}
     start_idx = 0
     for i in range(1, len(d)):
         if d["regime"].iloc[i] != d["regime"].iloc[i - 1]:
@@ -460,7 +591,7 @@ def create_drawdowns_by_regime_chart(df: pd.DataFrame, asset: str = "BTC") -> go
         dd = (run - run.cummax()) / run.cummax() * 100
         dd_by_regime.get(d["regime"].iloc[start_idx], []).append(dd.min())
     fig = go.Figure()
-    for r in ("Low", "Moderate", "High"):
+    for r in BIMODAL_REGIMES:
         vals = [x for x in dd_by_regime.get(r, []) if not (pd.isna(x) or np.isinf(x))]
         if vals:
             fig.add_trace(go.Box(y=vals, name=r, marker_color=REGIME_COLORS.get(r)))
@@ -492,13 +623,13 @@ def create_expected_move_by_regime_chart(df: pd.DataFrame, asset: str = "BTC", h
     exp_dict = regime.get_expected_move_by_regime_dict(df, asset=asset, horizon=horizon)
     if not exp_dict:
         return None
-    order = [r for r in ("Low", "Moderate", "High") if r in exp_dict]
+    order = [r for r in BIMODAL_REGIMES if r in exp_dict]
     fig = go.Figure(go.Bar(x=order, y=[exp_dict[r] for r in order], marker_color=[REGIME_COLORS.get(r, "#9aa4b2") for r in order]))
     fig.update_layout(**PLOTLY_LAYOUT, title=f"Avg |Return| Next {horizon}d by Regime ({asset})", xaxis_title="Regime", yaxis_title="Avg |Return| (%)", height=350)
     return fig
 
 def create_return_skew_by_regime_chart(df: pd.DataFrame, asset: str = "BTC") -> go.Figure | None:
-    d = df if "regime" in df.columns else regime.add_regime_classification(df, asset=asset)
+    d = df
     skews = d.groupby(d["regime"])["daily_return"].apply(lambda x: x.skew() if len(x) > 30 else np.nan).dropna()
     if skews.empty:
         return None
@@ -518,45 +649,56 @@ def create_autocorrelation_returns_chart(df: pd.DataFrame, lag: int = 1, window:
     fig.update_layout(**PLOTLY_LAYOUT, title=f"Rolling {window}d Autocorrelation of Returns (lag={lag})", xaxis_title="Date", yaxis_title="Autocorrelation", height=350, yaxis=dict(range=[-1, 1]))
     return fig
 
-def create_breakout_probability_time_series(df: pd.DataFrame, asset: str, learned_weights, cal: dict, rv_col: str = "rv_30d", rv_window_days: int = 30) -> go.Figure:
-    """Time series of the regime-transition probability: breakout prob while
-    Low, return-to-Low prob while Moderate/High. Marks every regime change."""
-    lookback_days = min(730, len(df))
-    breakout_probs = regime.calculate_breakout_probability_series(df, lookback_days=lookback_days, asset=asset, learned_weights=learned_weights)
-    d = df if "regime" in df.columns else regime.add_regime_classification(df, asset=asset)
-    calibrated = pd.Series(index=breakout_probs.index, dtype=float)
-    for idx in breakout_probs.index:
-        if idx in d.index:
-            raw = breakout_probs.loc[idx] if pd.notna(breakout_probs.loc[idx]) else 0
-            calibrated.loc[idx] = regime.calibrate_probability(raw, cal, d.loc[idx, "regime"])
-        else:
-            calibrated.loc[idx] = breakout_probs.loc[idx]
-    probs_to_plot = calibrated.reindex(breakout_probs.index).ffill().fillna(0)
+def create_breakout_probability_time_series(df: pd.DataFrame, asset: str, learned_weights=None, cal: dict | None = None,
+                                            rv_col: str = "rv_30d", rv_window_days: int = 30) -> go.Figure:
+    """Transition probability from the bimodal model: P(high) while Low,
+    1-P(high) (return to Low) while High. Marks Low↔High changes only.
 
+    ``learned_weights`` and ``cal`` are ignored (kept so existing call sites
+    do not break); the series is ``df['p_high']``.
+    """
+    d = df.dropna(subset=["regime", "p_high"]) if {"regime", "p_high"} <= set(df.columns) else df
     fig = make_subplots(specs=[[{"secondary_y": True}]])
-    fig.add_trace(go.Scatter(x=probs_to_plot.index, y=probs_to_plot.values, mode="lines", name="Transition Probability",
-                              line=dict(color="#9c27b0", width=2), fill="tozeroy", fillcolor="rgba(156,39,176,0.12)"), secondary_y=False)
-    fig.add_hline(y=70, line_dash="dash", line_color="red", annotation_text="High Risk (70%)", secondary_y=False)
-    fig.add_hline(y=40, line_dash="dot", line_color="orange", annotation_text="Moderate Risk (40%)", secondary_y=False)
-
-    changes = d[d["regime"] != d["regime"].shift(1)].index
-    for change_date in changes:
-        prev_pos = d.index.get_loc(change_date)
-        from_regime = d.loc[d.index[prev_pos - 1], "regime"] if prev_pos > 0 else "Unknown"
-        to_regime = d.loc[change_date, "regime"]
-        prob_at = float(probs_to_plot.loc[change_date]) if change_date in probs_to_plot.index and pd.notna(probs_to_plot.loc[change_date]) else 50
-        if from_regime == "Low" and to_regime != "Low":
-            fig.add_shape(type="line", x0=change_date, x1=change_date, y0=0, y1=100, line=dict(color="red", width=2, dash="dash"))
-            fig.add_annotation(x=change_date, y=prob_at, text=f"Breakout<br>{from_regime}→{to_regime}", showarrow=True, arrowhead=2, bgcolor="red", font=dict(color="white", size=9), yshift=10)
-        elif from_regime in ("Moderate", "High") and to_regime == "Low":
-            fig.add_shape(type="line", x0=change_date, x1=change_date, y0=0, y1=100, line=dict(color="#4CAF50", width=2, dash="dot"))
-            fig.add_annotation(x=change_date, y=prob_at, text="→Low", showarrow=True, arrowhead=2, bgcolor="#4CAF50", font=dict(color="white", size=9), yshift=10)
-
+    if "p_high" in d.columns and "regime" in d.columns:
+        trans = np.where(d["regime"] == "High", (1.0 - d["p_high"]) * 100, d["p_high"] * 100)
+        trans = pd.Series(trans, index=d.index)
+        fig.add_trace(go.Scatter(x=d.index, y=trans, mode="lines", name="Transition probability",
+                                  line=dict(color="#fafafa", width=2),
+                                  hovertemplate="<b>%{x}</b><br>Prob: %{y:.0f}%<extra></extra>"),
+                      secondary_y=False)
+        shade_regimes(fig, d)
+        # hysteresis guides used by the classifier (enter High 0.70, exit 0.30)
+        fig.add_hline(y=vr.ENTER_HIGH * 100, line_dash="dash", line_color="#F44336",
+                      annotation_text=f"Enter High ({vr.ENTER_HIGH * 100:.0f}%)", secondary_y=False)
+        fig.add_hline(y=vr.EXIT_HIGH * 100, line_dash="dot", line_color="#4CAF50",
+                      annotation_text=f"Exit High ({vr.EXIT_HIGH * 100:.0f}%)", secondary_y=False)
+        changes = d[d["regime"] != d["regime"].shift(1)].index
+        for change_date in changes:
+            prev_pos = d.index.get_loc(change_date)
+            if isinstance(prev_pos, slice):
+                continue
+            from_regime = d.loc[d.index[prev_pos - 1], "regime"] if prev_pos > 0 else "Unknown"
+            to_regime = d.loc[change_date, "regime"]
+            prob_at = float(trans.loc[change_date]) if change_date in trans.index and pd.notna(trans.loc[change_date]) else 50
+            if from_regime == "Low" and to_regime == "High":
+                fig.add_shape(type="line", x0=change_date, x1=change_date, y0=0, y1=100,
+                              line=dict(color="#F44336", width=2, dash="dash"))
+                fig.add_annotation(x=change_date, y=prob_at, text="Low→High", showarrow=True,
+                                   arrowhead=2, bgcolor="#F44336", font=dict(color="white", size=9), yshift=10)
+            elif from_regime == "High" and to_regime == "Low":
+                fig.add_shape(type="line", x0=change_date, x1=change_date, y0=0, y1=100,
+                              line=dict(color="#4CAF50", width=2, dash="dot"))
+                fig.add_annotation(x=change_date, y=prob_at, text="High→Low", showarrow=True,
+                                   arrowhead=2, bgcolor="#4CAF50", font=dict(color="white", size=9), yshift=10)
     if rv_col in df.columns:
-        fig.add_trace(go.Scatter(x=df.index, y=df[rv_col], mode="lines", name=f"{rv_window_days}-Day RV", line=dict(color="#3790C7", width=1, dash="dot"), opacity=0.5), secondary_y=True)
-
+        fig.add_trace(go.Scatter(x=df.index, y=df[rv_col], mode="lines",
+                                  name=f"{rv_window_days}-Day RV",
+                                  line=dict(color="#3790C7", width=1, dash="dot"), opacity=0.5),
+                      secondary_y=True)
     fig.update_yaxes(title_text="Transition Probability (%)", secondary_y=False, range=[0, 100])
-    fig.update_yaxes(title_text="Volatility (%)", secondary_y=True)
-    fig.update_layout(**PLOTLY_LAYOUT, title=f"Regime Transition Probability ({asset}) — Breakout in Low, Return-to-Low in Mod/High",
-                       height=500, hovermode="x unified", legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1))
+    fig.update_yaxes(title_text="Realized vol (%)", secondary_y=True)
+    fig.update_layout(**PLOTLY_LAYOUT,
+                       title=f"Regime transition probability ({asset}) — P(high) in Low, P(return to Low) in High",
+                       height=500, hovermode="x unified",
+                       legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1))
     return fig
