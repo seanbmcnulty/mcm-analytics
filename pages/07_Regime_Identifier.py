@@ -33,12 +33,13 @@ freshness.reload_if_changed(vr)
 freshness.reload_if_changed(regime)
 freshness.reload_if_changed(rc)
 
-st.set_page_config(
-    page_title="Regime Identifier",
-    page_icon="🎯",
-    layout="wide",
-    initial_sidebar_state="expanded",
-)
+if __import__("os").environ.get("MCM_SKIP_PAGE_SIDE_EFFECTS") != "1":
+    st.set_page_config(
+        page_title="Regime Identifier",
+        page_icon="🎯",
+        layout="wide",
+        initial_sidebar_state="expanded",
+    )
 
 REGIME_ASSETS = vr.REGIME_ASSETS  # ["BTC", "ETH"]
 REGIME_COLORS = {"Low": "#4CAF50", "High": "#F44336"}
@@ -577,13 +578,10 @@ def render_rv_dashboard(asset: str, days_back: int, rv_window_days: int, quick_v
     fwd_fig = rc.create_forward_outcome_chart(asset, backtest_breakout, backtest_rtl)
     if cal_fig is not None or fwd_fig is not None:
         st.markdown("### Calibration & Forward Outcomes (3-day horizon)")
-        st.caption("**Left – Calibration:** when the model said 'X% chance', did it happen X% of the time within 3 days? **Right – Forward outcomes:** for each probability band shown, what % of the time did the move actually occur?")
-        cal = snap["calibration"]
-        if cal.get("computed_at"):
-            st.caption(f"🕐 Calibration fit this session at {cal['computed_at']} UTC (in-session only — not persisted).")
+        st.caption("**Left – Calibration:** when the model said 'X% chance', did it happen X% of the time within 3 days? **Right – Forward outcomes:** for each probability band shown, what % of the time did the move actually occur? Outcomes are Low→High and High→Low from the bimodal P(high) series.")
         if n_total > 0:
             conf = "Low" if n_total < 50 else ("Medium" if n_total < 150 else "High")
-            st.caption(f"📊 Based on **{n_total}** historical outcomes (breakout: {n_breakout}, return-to-Low: {n_rtl}). Confidence: **{conf}**.")
+            st.caption(f"📊 Based on **{n_total}** historical outcomes (Low→High: {n_breakout}, High→Low: {n_rtl}). Confidence: **{conf}**.")
         c1, c2 = st.columns(2)
         with c1:
             _show(cal_fig, f"rv_{asset}_calibration_summary")
@@ -595,8 +593,8 @@ def render_rv_dashboard(asset: str, days_back: int, rv_window_days: int, quick_v
         last_shock_date = shock_info[0].strftime("%Y-%m-%d") if shock_info[0] else ""
         last_shock_pct = f"{shock_info[1]:.1f}" if shock_info[0] else ""
         summary_row = (
-            f"date,symbol,regime,{rv_col},probability,days_in_regime,last_shock_date,last_shock_pct\n"
-            f"{data_through},{asset},{current_regime},{current_rv:.2f},{breakout_prob:.0f},{days_in_regime},{last_shock_date},{last_shock_pct}"
+            f"date,symbol,regime,{rv_col},p_high,days_in_regime,last_shock_date,last_shock_pct\n"
+            f"{data_through},{asset},{current_regime},{current_rv:.2f},{p_high * 100:.0f},{days_in_regime},{last_shock_date},{last_shock_pct}"
         )
         st.download_button("📥 Download summary (CSV)", data=summary_row, file_name=f"regime_summary_{asset}_{data_through}.csv", mime="text/csv", key=f"rv_{asset}_export_csv")
 
@@ -940,37 +938,40 @@ def main() -> None:
                                 (st.warning(f"Sent {sent}. Failed: {', '.join(failed)}") if failed else st.success(f"Sent {sent}."))
 
 
-# ---------------------------------------------------------------------------
-# Home chart blast (lib/blast.py): implied-vol keys "summary", "gauge",
-# "vol_ts", "prob_ts", "statistics", "cross_asset" (default 3-year window),
-# plus realized-vol keys prefixed with "rv_" (720d history, 30d RV window).
-# ---------------------------------------------------------------------------
-_blast_step = blast.active_step("regime")   # clears the flag if Telegram isn't configured
-if _blast_step is not None:
-    _r_assets = blast.assets_for(_blast_step)
-    blast.banner(_blast_step, f"refreshing Regime Identifier for {', '.join(_r_assets)} "
-                              "and sending to Telegram…")
-    cache_lib.clear_all_caches()
-    _sent, _failed = 0, []
-    try:
-        _only = blast.selected(_blast_step)
-        _markov_only = {k for k in _only if not k.startswith("rv_")}
-        _rv_only = {k for k in _only if k.startswith("rv_")}
-        with st.spinner("Sending Regime Identifier reports…"):
-            if _markov_only:
-                s, f = send_all_reports_to_telegram(vr.DEFAULT_WINDOW, assets=_r_assets, only=_markov_only)
-                _sent += s
-                _failed.extend(f)
-            if _rv_only:
-                s, f = send_rv_reports_to_telegram(720, 30, assets=_r_assets, only=_rv_only)
-                _sent += s
-                _failed.extend(f)
-    except Exception as _exc:  # never leave the flag stuck on a build error
-        _sent, _failed = 0, [f"Regime Identifier failed: {_exc}"]
-    blast.finish(_blast_step, _sent, _failed)
+# Tests set MCM_SKIP_PAGE_SIDE_EFFECTS=1 so they can import
+# render_rv_dashboard without running set_page_config / main().
+if __import__("os").environ.get("MCM_SKIP_PAGE_SIDE_EFFECTS") != "1":
+    # ---------------------------------------------------------------------------
+    # Home chart blast (lib/blast.py): implied-vol keys "summary", "gauge",
+    # "vol_ts", "prob_ts", "statistics", "cross_asset" (default 3-year window),
+    # plus realized-vol keys prefixed with "rv_" (720d history, 30d RV window).
+    # ---------------------------------------------------------------------------
+    _blast_step = blast.active_step("regime")   # clears the flag if Telegram isn't configured
+    if _blast_step is not None:
+        _r_assets = blast.assets_for(_blast_step)
+        blast.banner(_blast_step, f"refreshing Regime Identifier for {', '.join(_r_assets)} "
+                                  "and sending to Telegram…")
+        cache_lib.clear_all_caches()
+        _sent, _failed = 0, []
+        try:
+            _only = blast.selected(_blast_step)
+            _markov_only = {k for k in _only if not k.startswith("rv_")}
+            _rv_only = {k for k in _only if k.startswith("rv_")}
+            with st.spinner("Sending Regime Identifier reports…"):
+                if _markov_only:
+                    s, f = send_all_reports_to_telegram(vr.DEFAULT_WINDOW, assets=_r_assets, only=_markov_only)
+                    _sent += s
+                    _failed.extend(f)
+                if _rv_only:
+                    s, f = send_rv_reports_to_telegram(720, 30, assets=_r_assets, only=_rv_only)
+                    _sent += s
+                    _failed.extend(f)
+        except Exception as _exc:  # never leave the flag stuck on a build error
+            _sent, _failed = 0, [f"Regime Identifier failed: {_exc}"]
+        blast.finish(_blast_step, _sent, _failed)
 
-try:
-    main()
-except Exception as e:
-    st.error(f"❌ **Error loading dashboard:** {str(e)}")
-    st.exception(e)
+    try:
+        main()
+    except Exception as e:
+        st.error(f"❌ **Error loading dashboard:** {str(e)}")
+        st.exception(e)
