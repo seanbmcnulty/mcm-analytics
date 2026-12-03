@@ -115,13 +115,32 @@ def load_macro_calendar(csv_path) -> pd.DataFrame | None:
             return None
         df["date"] = pd.to_datetime(df["date"], errors="coerce")
         df = df.dropna(subset=["date"])
-        release_time = df["event"].map(lambda e: RELEASE_TIME_ET.get(e, DEFAULT_RELEASE_TIME_ET))
-        dt_naive = pd.to_datetime(df["date"].dt.strftime("%Y-%m-%d") + " " + release_time, format="%Y-%m-%d %H:%M")
-        df["release_time_utc"] = dt_naive.dt.tz_localize(ET, ambiguous="infer", nonexistent="shift_forward").dt.tz_convert(UTC)
-        df = df.sort_values("date", ascending=False).reset_index(drop=True)
-        return df
+        return attach_calendar_fields(df)
     except Exception:
         return None
+
+
+
+def attach_calendar_fields(df: pd.DataFrame) -> pd.DataFrame:
+    """Attach release_time_utc and a CPI/NFP reference-month label.
+
+    The ``date`` column stays the *release* date. ``reference_month`` is the
+    month the print is for (the calendar month before the release for CPI
+    and NFP; None for FOMC, which is a decision date).
+    """
+    from lib.macro_calendar import reference_month_label
+
+    df = df.copy()
+    df["date"] = pd.to_datetime(df["date"], errors="coerce")
+    df = df.dropna(subset=["date"])
+    df["reference_month"] = [
+        reference_month_label(d, e) for d, e in zip(df["date"], df["event"])
+    ]
+    release_time = df["event"].map(lambda e: RELEASE_TIME_ET.get(e, DEFAULT_RELEASE_TIME_ET))
+    dt_naive = pd.to_datetime(df["date"].dt.strftime("%Y-%m-%d") + " " + release_time, format="%Y-%m-%d %H:%M")
+    df["release_time_utc"] = dt_naive.dt.tz_localize(ET, ambiguous="infer", nonexistent="shift_forward").dt.tz_convert(UTC)
+    df = df.sort_values(["date", "event"], ascending=[False, True]).reset_index(drop=True)
+    return df
 
 
 def compute_surprise_zscores(df: pd.DataFrame, zscore_years: int | None = None) -> pd.DataFrame:
@@ -569,13 +588,10 @@ def expectations_summary_table(df: pd.DataFrame) -> pd.DataFrame:
 # ---------------------------------------------------------------------------
 #
 # Methodology, and its honest limits:
-#   - "Anchor" (the base-case number) is the event type's own last actual
-#     print, not a real forward consensus -- this app has no free forward
-#     consensus feed (same known limitation documented in
-#     tools/build_macro_calendar.py and the CSV backfill: consensus for CPI/
-#     NFP already falls back to prior-actual as its weakest tier). For FOMC
-#     specifically this is also the conventional "no change priced in"
-#     assumption absent other information.
+#   - "Anchor" (the base-case number) is the upcoming row's live survey
+#     consensus when one is available (see lib/macro_calendar.py). If no
+#     consensus has been published, the page falls back to the last actual
+#     print and labels it "last print" rather than calling it a forecast.
 #   - "Small"/"large" surprise sizes are +-0.75 / +-2.0 standard deviations
 #     of *this event type's own* historical (actual - consensus) surprise
 #     series -- not arbitrary round numbers, and not shared across event

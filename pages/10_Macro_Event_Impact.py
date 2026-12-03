@@ -36,13 +36,11 @@ Kept, and mapped onto this app's data:
   ``lib.macro``'s DVOL-crush-by-horizon bar chart (1h/4h/24h/48h/72h) — the
   same *idea* (how much vol was crushed after the release), simpler because
   DVOL is one index, not a 1W/1M term structure.
-- The "Upcoming Event IV vs Historical IV (same days-out)" comparison is
-  dropped: it needs a future event on the calendar with a live scheduled
-  date, and the bundled ``data/macro_events_calendar.csv`` only has past
-  dates (through 2025-08-12) — nothing to compare against right now. The
-  math for it (percentile of current IV vs. history at matched days-out)
-  would need a live economic calendar feed this app doesn't have; flagged
-  as a possible future addition if a forward calendar is ever wired up.
+- The calendar is the bundled first-print CSV, topped up live on page load
+  from FRED (PAYEMS / CPIAUCNS) and a public survey-consensus feed, so new
+  prints (and the next scheduled release) appear without a hand edit. The
+  date column is the *release* date; ``reference_month`` is the month the
+  print is for (October NFP was released 6 Nov 2026).
 """
 
 import sys
@@ -58,6 +56,7 @@ import plotly.graph_objects as go
 import streamlit as st
 
 from lib import macro
+from lib import macro_calendar as macro_cal
 from lib.constants import PLOTLY_LAYOUT
 from lib import fx_style
 from lib import cache as cache_lib
@@ -501,9 +500,31 @@ def chart_event_timeline_candles(daily_ohlc: pd.DataFrame | None, events: pd.Dat
 # DATA ORCHESTRATION
 # ============================================================================
 
-@st.cache_data(ttl=3600, show_spinner=False)
+@st.cache_data(ttl=900, show_spinner="Topping up macro event calendar…")
+def _load_calendar_bundle():
+    """Bundled CSV plus a 15-minute live top-up of actuals and consensus.
+
+    Falls back to the committed CSV alone if the live fetch fails.
+    """
+    try:
+        df, meta = macro_cal.refresh_calendar(CSV_PATH)
+        df = macro.attach_calendar_fields(df)
+        return df, meta
+    except Exception as exc:  # noqa: BLE001 - page must still render from CSV
+        cal = macro.load_macro_calendar(CSV_PATH)
+        return cal, {"errors": [f"live top-up failed: {type(exc).__name__}"],
+                     "actuals_source": "csv fallback", "consensus_source": None,
+                     "as_of": None, "stale": [], "unpublished": []}
+
+
 def _load_calendar() -> pd.DataFrame | None:
-    return macro.load_macro_calendar(CSV_PATH)
+    df, _meta = _load_calendar_bundle()
+    return df
+
+
+def _calendar_meta() -> dict:
+    _df, meta = _load_calendar_bundle()
+    return meta or {}
 
 
 def _event_key(date_str: str, event: str) -> str:
@@ -534,6 +555,8 @@ def _candidate_events(event_types: list[str]) -> pd.DataFrame:
         return scored
     now_utc = pd.Timestamp.now(tz=UTC)
     past = scored[(scored["event"].isin(event_types)) & (scored["release_time_utc"] <= now_utc)]
+    if "actual_num" in past.columns:
+        past = past[past["actual_num"].notna()]
     return past.sort_values("date", ascending=False)
 
 
@@ -605,16 +628,23 @@ def _fmt_scenario_value(event_type: str, value: float) -> str:
 def render_scenario_forecast(asset: str, event_type: str, upcoming_row: pd.Series, timeframe: str,
                               window_minutes: int, window_before_h: int, window_after_h: int) -> None:
     """5-scenario forward table for the next scheduled ``event_type`` release
-    -- see lib/macro.py:build_scenario_forecast for the full methodology and
-    its caveats (anchor = last actual as a consensus proxy, small/large =
-    +-0.75/2.0 sigma of this event type's own historical surprise, $ move =
-    a historical linear fit of price reaction vs. surprise size)."""
+    -- see lib/macro.py:build_scenario_forecast. The base-case (anchor) number
+    is the live survey consensus when one is on the upcoming row; otherwise
+    the last official print, labelled honestly as "last print"."""
     hist_events = _candidate_events([event_type])
     if hist_events.empty:
         return
-    last_actual_row = hist_events.sort_values("date", ascending=False).iloc[0]
-    anchor_value = last_actual_row.get("actual_num")
-    if pd.isna(anchor_value):
+    if "consensus_num" not in upcoming_row.index:
+        upcoming_row = upcoming_row.copy()
+        upcoming_row["consensus_num"] = pd.to_numeric(upcoming_row.get("consensus"), errors="coerce")
+    meta = _calendar_meta()
+    if "consensus_source" not in upcoming_row.index or pd.isna(upcoming_row.get("consensus_source", None)):
+        upcoming_row = upcoming_row.copy()
+        upcoming_row["consensus_source"] = meta.get("consensus_source")
+        upcoming_row["consensus_as_of"] = meta.get("consensus_as_of")
+    anchor = macro_cal.scenario_anchor(upcoming_row, hist_events)
+    anchor_value = anchor.get("value")
+    if anchor_value is None or not pd.notna(anchor_value):
         return
 
     with st.spinner(f"Building {event_type} scenario forecast for {asset}…"):
@@ -630,8 +660,17 @@ def render_scenario_forecast(asset: str, event_type: str, upcoming_row: pd.Serie
         st.caption(f"**{event_type}** (next release {release_date}): scenario forecast unavailable — {reason}.")
         return
 
-    st.markdown(f"**{event_type}** — next release **{release_date}** · "
-                f"anchor {_fmt_scenario_value(event_type, anchor_value)} (last actual, proxy for consensus)")
+    ref = upcoming_row.get("reference_month")
+    ref_bit = f" (reference {ref})" if isinstance(ref, str) and ref else ""
+    if anchor["basis"] == "consensus":
+        src = anchor.get("source") or "survey consensus"
+        asof = anchor.get("as_of")
+        asof_bit = f", as of {asof}" if asof else ""
+        basis_bit = f"consensus from {src}{asof_bit}"
+    else:
+        basis_bit = "last print — no survey consensus available yet"
+    st.markdown(f"**{event_type}** — next release **{release_date}**{ref_bit} · "
+                f"base case {_fmt_scenario_value(event_type, anchor_value)} ({basis_bit})")
     cols = st.columns(5)
     for col, (_, r) in zip(cols, forecast.iterrows()):
         move_usd = r["expected_move_pct"] / 100.0 * spot
@@ -787,7 +826,7 @@ def render_asset_tab(asset: str, event_keys: tuple[str, ...], event_label: str, 
     st.caption("`move_ratio > 1`: realized move exceeded the DVOL-implied move. `response_alignment`: "
                "whether the move direction matched the surprise direction. `first_extreme`/`time_to_high/"
                "low_min`: compact path-dependency diagnostics.")
-    display_cols = ["date", "event", "actual", "consensus", "surprise", "expectation_bucket", "response_alignment",
+    display_cols = ["date", "reference_month", "event", "actual", "consensus", "surprise", "expectation_bucket", "response_alignment",
                      "z_score", "dvol_before", "implied_move_pct", "actual_move_pct", "move_ratio",
                      "dvol_crush_1h", "dvol_crush_4h", "dvol_crush_24h", "dvol_crush_48h", "dvol_crush_72h",
                      "max_up_pct", "max_down_pct", "range_pct", "pre_event_drift_pct", "first_extreme",
@@ -909,6 +948,69 @@ def send_all_reports_to_telegram(event_keys: tuple[str, ...], event_label: str, 
 # MAIN
 # ============================================================================
 
+
+def _fmt_sgt(ts) -> str:
+    if ts is None or (isinstance(ts, float) and pd.isna(ts)):
+        return ""
+    try:
+        from zoneinfo import ZoneInfo
+        sgt = ZoneInfo("Asia/Singapore")
+        t = pd.Timestamp(ts)
+        if t.tzinfo is None:
+            t = t.tz_localize("UTC")
+        t = t.tz_convert(sgt); return f"{t.day} {t.strftime('%b %Y, %I:%M %p')} SGT"
+    except Exception:
+        return str(ts)
+
+
+def _show_calendar_status(cal: pd.DataFrame, meta: dict) -> None:
+    """Short caption: as-of time, sources, reference vs release date, next NFP."""
+    as_of = _fmt_sgt(meta.get("as_of")) or datetime.now().strftime("%Y-%m-%d %H:%M")
+    bits = [f"Live calendar as of {as_of}."]
+    src = meta.get("actuals_source") or "bundled CSV"
+    bits.append(f"Actuals: {src} (first prints already in the CSV are kept).")
+    cons = meta.get("consensus_source")
+    if cons:
+        cons_asof = _fmt_sgt(meta.get("consensus_as_of")) or meta.get("consensus_as_of") or ""
+        cons_bit = f"Consensus: {cons}" + (f" as of {cons_asof}" if cons_asof else "") + "."
+        bits.append(cons_bit)
+    else:
+        bits.append("No live survey consensus was available; base case falls back to the last print where needed.")
+    bits.append("Date = release date; Reference = the month the print is for.")
+    stale = meta.get("stale") or []
+    if stale:
+        labels = ", ".join(f"{s['event']} ({s.get('reference_month') or s['date']})" for s in stale)
+        st.warning("Still missing an official actual after the scheduled release: " + labels)
+    unpublished = meta.get("unpublished") or []
+    for u in unpublished:
+        if u.get("note"):
+            bits.append(u["note"])
+    # Highlight the next NFP so release vs reference is unambiguous.
+    nfp = cal[cal["event"] == "NFP"].copy()
+    if "actual_num" not in nfp.columns:
+        nfp["actual_num"] = pd.to_numeric(nfp.get("actual"), errors="coerce")
+    last = nfp.dropna(subset=["actual_num"]).sort_values("date", ascending=False)
+    nxt = nfp[nfp["actual_num"].isna()].sort_values("date")
+    if not last.empty:
+        r = last.iloc[0]
+        rel = (f"{r['date'].day} {r['date'].strftime('%b %Y')}" if hasattr(r["date"], "strftime") else str(r["date"]))
+        ref = r.get("reference_month") or ""
+        bits.append(f"Latest NFP print: {r['actual_num']:+.0f}K for {ref}, released {rel}.")
+    if not nxt.empty:
+        r = nxt.iloc[0]
+        rel = (f"{r['date'].day} {r['date'].strftime('%b %Y')}" if hasattr(r["date"], "strftime") else str(r["date"]))
+        ref = r.get("reference_month") or ""
+        cons = r.get("consensus")
+        cons_bit = ""
+        try:
+            if pd.notna(cons) and str(cons).strip() != "":
+                cons_bit = f" Consensus {float(cons):+.0f}K."
+        except (TypeError, ValueError):
+            pass
+        bits.append(f"Next NFP: {ref} jobs, scheduled for release {rel} at 8:30 AM ET (9:30 PM SGT).{cons_bit}")
+    st.caption(" ".join(bits))
+
+
 ASSET_NAMES = {"BTC": "₿ Bitcoin (BTC)", "ETH": "⟠ Ethereum (ETH)"}
 
 
@@ -918,9 +1020,12 @@ def main() -> None:
     with st.expander("📖 How to Use This Dashboard", expanded=False):
         st.markdown("""
         Explores how **BTC/ETH price and implied vol** react to scheduled US macro releases
-        (CPI, PCE, FOMC, NFP — from the bundled `data/macro_events_calendar.csv`), and
-        whether the reaction was already "priced in" ahead of time. Scoped to **BTC/ETH
-        only** (both have a Deribit DVOL index — SOL/HYPE don't).
+        (CPI, FOMC, NFP — from the bundled calendar, topped up live from FRED and a
+        public survey-consensus feed), and whether the reaction was already "priced in"
+        ahead of time. Scoped to **BTC/ETH only** (both have a Deribit DVOL index —
+        SOL/HYPE don't). The **date** is the release date; **Reference** is the month
+        the print is for (the October 2026 NFP was released 6 Nov 2026). The scenario
+        **base case** is the survey consensus for the next release, not the last print.
 
         - **Surprise Z-score** — `(actual − consensus) / historical std of that event
           type's surprises` (expanding-window, so early history isn't scored against a
@@ -959,6 +1064,8 @@ def main() -> None:
         st.error(f"❌ Could not load the macro events calendar from `{CSV_PATH.name}`.")
         blast.abort("macro", "macro events calendar unavailable")
         return
+
+    _show_calendar_status(cal, _calendar_meta())
 
     event_types_all = sorted(cal["event"].unique().tolist())
 
@@ -1024,10 +1131,14 @@ def main() -> None:
     if not future.empty:
         st.markdown("---")
         st.subheader("Upcoming events")
-        st.dataframe(future[["date", "event", "release_time_utc"]].head(20), hide_index=True, width="stretch")
+        st.caption("Date is the release date (8:30 AM ET for CPI/NFP, 2:00 PM ET for FOMC). "
+                   "Reference is the month the print is for.")
+        show_cols = [c for c in ["date", "reference_month", "event", "consensus", "prior",
+                                  "release_time_utc", "note"] if c in future.columns]
+        st.dataframe(future[show_cols].head(20), hide_index=True, width="stretch")
 
     with st.sidebar:
-        cache_lib.render_refresh_button(help="Clear cache and refetch calendar/price/DVOL data from Deribit.")
+        cache_lib.render_refresh_button(help="Clear cache and refetch the calendar (FRED actuals and survey consensus), plus price/DVOL from Deribit.")
 
         st.markdown("---")
         st.subheader("📱 Telegram Reports")
