@@ -33,6 +33,7 @@ and the calibration *persistence* mechanism differ, both deliberately:
 from __future__ import annotations
 
 import time
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
@@ -40,6 +41,11 @@ import streamlit as st
 
 from lib import deribit, surface
 from lib.constants import TTL_SLOW, TTL_DAILY_EXTERNAL
+
+DATA_DIR = Path(__file__).resolve().parent.parent / "data"
+OHLCV_CSV = {"BTC": "regime_btc_ohlcv.csv", "ETH": "regime_eth_ohlcv.csv"}
+# Overlap when topping the committed daily file up from Deribit.
+OHLCV_TOPUP_OVERLAP_DAYS = 10
 
 try:
     from arch import arch_model
@@ -88,26 +94,141 @@ class RegimeDataError(RuntimeError):
     pages/06 for the same pattern in this codebase)."""
 
 
-@st.cache_data(ttl=TTL_SLOW, max_entries=8, show_spinner=False)
-def _fetch_perp_ohlc_cached(asset: str, days_back: int) -> pd.DataFrame:
+def _to_naive_utc(ts) -> pd.Timestamp:
+    t = pd.Timestamp(ts)
+    if t.tzinfo is not None:
+        return t.tz_convert("UTC").tz_localize(None)
+    return t
+
+
+def drop_unfinished_daily(df: pd.DataFrame, now=None) -> pd.DataFrame:
+    """Drop the open 1D candle. Deribit daily bars are timestamped at the
+    open (08:00 UTC) and close 24 hours later."""
+    if df is None or df.empty:
+        return df
+    close_at = pd.to_datetime(df.index) + pd.Timedelta(days=1)
+    now = _to_naive_utc(now if now is not None else pd.Timestamp.now(tz="UTC"))
+    return df.loc[close_at <= now].copy()
+
+
+def ohlcv_csv_path(asset: str, data_dir: Path | None = None) -> Path:
+    name = OHLCV_CSV.get(asset)
+    if name is None:
+        raise RegimeDataError(f"Unsupported asset: {asset}")
+    return (Path(data_dir) if data_dir is not None else DATA_DIR) / name
+
+
+def read_ohlcv_csv(path: Path) -> pd.DataFrame:
+    """Committed daily perp OHLCV -> frame indexed by timestamp."""
+    df = pd.read_csv(path, parse_dates=["timestamp"]).set_index("timestamp").sort_index()
+    df.index = pd.to_datetime(df.index)
+    if getattr(df.index, "tz", None) is not None:
+        df.index = df.index.tz_convert("UTC").tz_localize(None)
+    df = df[~df.index.duplicated(keep="last")]
+    return df[["open", "high", "low", "close", "volume"]].astype(float)
+
+
+def _paginate_ohlcv(instrument: str, start_ms: int, end_ms: int, get_ohlc) -> pd.DataFrame:
+    out, cur = [], int(start_ms)
+    end_ms = int(end_ms)
+    while cur < end_ms:
+        nxt = min(cur + 1000 * 86_400_000, end_ms)
+        chunk = get_ohlc(instrument, "1D", cur, nxt)
+        if chunk is not None and len(chunk):
+            out.append(chunk)
+        cur = nxt
+    if not out:
+        return pd.DataFrame(columns=["open", "high", "low", "close", "volume"])
+    df = pd.concat(out, ignore_index=True)
+    df["timestamp"] = pd.to_datetime(df["timestamp"])
+    if getattr(df["timestamp"].dt, "tz", None) is not None:
+        df["timestamp"] = df["timestamp"].dt.tz_convert("UTC").dt.tz_localize(None)
+    df = df.set_index("timestamp").sort_index()
+    df = df[~df.index.duplicated(keep="last")]
+    return df[["open", "high", "low", "close", "volume"]].astype(float)
+
+
+def load_perp_ohlcv(asset: str, days_back: int, *, get_ohlc=None, data_dir: Path | None = None,
+                    now=None, allow_csv: bool = True) -> tuple[pd.DataFrame, str]:
+    """Committed ``data/regime_*_ohlcv.csv`` plus a live Deribit top-up.
+
+    Live closes override overlapping days. The open daily candle is dropped.
+    If the live pull fails or is empty, the committed file is the fallback
+    (the same pattern as VIX vs DVOL and the Eco Deribit BTC daily series).
+    """
     instrument = PERP_INSTRUMENT.get(asset)
     if instrument is None:
         raise RegimeDataError(f"Unsupported asset: {asset}")
-    end_ms = int(time.time() * 1000)
-    start_ms = end_ms - days_back * 86400 * 1000
-    df = deribit.get_tradingview_ohlc(instrument, "1D", start_ms, end_ms)
-    if df is None or df.empty:
-        raise RegimeDataError(f"No candles returned for {instrument} (1D)")
-    df = df.set_index("timestamp").sort_index()
-    df = df[~df.index.duplicated(keep="last")]
-    return df[["open", "high", "low", "close", "volume"]].copy()
+    now_ts = _to_naive_utc(now if now is not None else pd.Timestamp.now(tz="UTC"))
+    getter = get_ohlc or deribit.get_tradingview_ohlc
+    csv = pd.DataFrame()
+    path = ohlcv_csv_path(asset, data_dir)
+    if allow_csv and path.exists():
+        try:
+            csv = drop_unfinished_daily(read_ohlcv_csv(path), now=now_ts)
+        except Exception as exc:
+            csv = pd.DataFrame()
+            csv_err = exc
+        else:
+            csv_err = None
+    else:
+        csv_err = None
+
+    err = None
+    live = pd.DataFrame()
+    try:
+        if not csv.empty:
+            start = csv.index[-1] - pd.Timedelta(days=OHLCV_TOPUP_OVERLAP_DAYS)
+        else:
+            start = now_ts - pd.Timedelta(days=int(days_back))
+        start_ms = int(pd.Timestamp(start, tz="UTC").timestamp() * 1000)
+        end_ms = int(pd.Timestamp(now_ts, tz="UTC").timestamp() * 1000)
+        live = drop_unfinished_daily(_paginate_ohlcv(instrument, start_ms, end_ms, getter), now=now_ts)
+        if live.empty:
+            err = f"No candles returned for {instrument} (1D)"
+    except Exception as exc:
+        err = str(exc)
+
+    if not live.empty:
+        if csv.empty:
+            merged = live
+            source = f"Deribit {instrument} 1D (live)"
+        else:
+            merged = pd.concat([csv[~csv.index.isin(live.index)], live]).sort_index()
+            merged = merged[~merged.index.duplicated(keep="last")]
+            source = f"Deribit {instrument} 1D (committed history + live top-up)"
+    elif not csv.empty:
+        merged = csv
+        why = err or (f"could not read CSV: {csv_err}" if csv_err else "live Deribit was not used")
+        source = f"committed OHLCV only (live Deribit failed: {why})"
+    else:
+        detail = err or (f"CSV unreadable: {csv_err}" if csv_err else "no committed OHLCV file")
+        raise RegimeDataError(f"No candles for {instrument}: {detail}")
+
+    if days_back and not merged.empty:
+        cutoff = merged.index[-1] - pd.Timedelta(days=int(days_back))
+        merged = merged[merged.index >= cutoff]
+    if merged.empty:
+        raise RegimeDataError(f"No candles for {instrument} in the last {days_back} days")
+    merged.attrs["source"] = source
+    return merged, source
+
+
+@st.cache_data(ttl=TTL_SLOW, max_entries=8, show_spinner=False)
+def _fetch_perp_ohlc_cached(asset: str, days_back: int) -> pd.DataFrame:
+    df, source = load_perp_ohlcv(asset, days_back)
+    df = df.copy()
+    df.attrs["source"] = source
+    return df
 
 
 def fetch_perp_ohlc(asset: str, days_back: int) -> tuple[pd.DataFrame | None, str | None]:
     """Daily perp OHLCV for `asset` over the trailing `days_back` days.
-    Returns (df, error_message) — df is None on failure."""
+    Returns (df, error_message) — df is None on failure. On success,
+    ``df.attrs['source']`` describes the live top-up or CSV fallback."""
     try:
-        return _fetch_perp_ohlc_cached(asset, days_back).copy(), None
+        df = _fetch_perp_ohlc_cached(asset, days_back).copy()
+        return df, None
     except RegimeDataError as exc:
         return None, str(exc)
     except Exception as exc:  # network/parse errors from the Deribit client
@@ -1296,11 +1417,14 @@ def _get_processed_df_cached(asset: str, days_back: int) -> pd.DataFrame:
     df, err = fetch_perp_ohlc(asset, days_back)
     if err or df is None or df.empty:
         raise RegimeDataError(err or "No data received")
+    source = df.attrs.get("source")
     df = calculate_log_returns(df)
     df = calculate_multiple_volatility_windows(df)
     df = add_regime_classification(df, asset=asset)
     df = detect_squeeze_periods(df, asset=asset)
     df = calculate_all_advanced_indicators(df, asset=asset)
+    if source:
+        df.attrs["source"] = source
     return df
 
 
@@ -1313,8 +1437,11 @@ def _get_rv_only_df_cached(asset: str, days_back: int) -> pd.DataFrame:
     df, err = fetch_perp_ohlc(asset, days_back)
     if err or df is None or df.empty:
         raise RegimeDataError(err or "No data received")
+    source = df.attrs.get("source")
     df = calculate_log_returns(df)
     df = calculate_multiple_volatility_windows(df)
+    if source:
+        df.attrs["source"] = source
     return df
 
 
