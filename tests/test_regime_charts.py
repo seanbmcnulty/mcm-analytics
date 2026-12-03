@@ -253,3 +253,169 @@ def test_data_cache_is_fifteen_minutes():
     assert vr.DATA_CACHE_TTL == 900
     assert vr.LIVE_CACHE_TTL == 60
 
+
+
+import importlib.util
+import os
+import sys
+
+RV_WINDOWS = (7, 14, 21, 30)
+DAYS_BACK = 720
+
+# Keys render_rv_dashboard must plot for every asset and RV window when
+# quick_view is False. GARCH may be omitted if the model does not converge.
+REQUIRED_RV_CHART_KEYS = (
+    "days_in_regime_gauge",
+    "price_chart",
+    "vol_time_series",
+    "regime_timeline",
+    "vol_distribution",
+    "shock_analysis",
+    "volume_squeeze",
+    "comparative_vol",
+    "regime_stats",
+    "return_dist",
+    "transition_matrix",
+    "breakout_ts",
+    "calibration_summary",
+    "forward_outcome",
+    "regime_duration",
+    "vol_percentile",
+    "rolling_corr",
+    "drawdowns",
+    "seasonality",
+    "expected_move",
+    "return_skew",
+    "autocorr",
+    "term_structure",
+    "compression",
+    "early_warning",
+    "microstructure",
+)
+
+
+class _StubSt:
+    """Minimal Streamlit stand-in so render_rv_dashboard can run in tests."""
+
+    def __init__(self):
+        self.chart_keys: list[str] = []
+        self.errors: list[str] = []
+        self.exceptions: list[object] = []
+        self.sidebar = self
+        self.session_state: dict = {}
+
+    def plotly_chart(self, _fig, **kwargs):
+        key = kwargs.get("key")
+        if key:
+            self.chart_keys.append(key)
+
+    def error(self, msg, *a, **k):
+        self.errors.append(str(msg))
+
+    def exception(self, exc, *a, **k):
+        self.exceptions.append(exc)
+
+    def columns(self, n, **k):
+        if isinstance(n, (list, tuple)):
+            n = len(n)
+        return [self] * int(n)
+
+    def __getattr__(self, name):
+        def _fn(*_a, **_k):
+            return self
+        return _fn
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_a):
+        return False
+
+
+_PROCESSED: dict[tuple[str, int], pd.DataFrame] = {}
+_ANALYSIS: dict[str, dict] = {}
+_PAGE = None
+
+
+def _processed_df(asset: str, days_back: int = DAYS_BACK) -> pd.DataFrame:
+    key = (asset, days_back)
+    if key not in _PROCESSED:
+        path = BTC_CSV if asset == "BTC" else ETH_CSV
+        raw = regime.read_ohlcv_csv(path)
+        raw = raw[raw.index >= raw.index[-1] - pd.Timedelta(days=days_back)]
+        raw.attrs["source"] = "committed OHLCV fixture"
+        df = regime.calculate_log_returns(raw)
+        df = regime.calculate_multiple_volatility_windows(df)
+        df = regime.detect_squeeze_periods(df, asset=asset)
+        df = regime.calculate_all_advanced_indicators(df, asset=asset)
+        _PROCESSED[key] = df
+    return _PROCESSED[key].copy()
+
+
+def _analysis(asset: str) -> dict:
+    if asset not in _ANALYSIS:
+        raw = regime.read_ohlcv_csv(BTC_CSV if asset == "BTC" else ETH_CSV)
+        iv = vr.dvol_from_csv(asset)
+        _ANALYSIS[asset] = vr.analyse(iv, raw["close"], window_days=1095)
+    return _ANALYSIS[asset]
+
+
+def _load_regime_page():
+    global _PAGE
+    if _PAGE is not None:
+        return _PAGE
+    os.environ["MCM_SKIP_PAGE_SIDE_EFFECTS"] = "1"
+    path = Path(__file__).resolve().parent.parent / "pages" / "07_Regime_Identifier.py"
+    spec = importlib.util.spec_from_file_location("regime_identifier_page", path)
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules["regime_identifier_page"] = mod
+    assert spec.loader is not None
+    spec.loader.exec_module(mod)
+    _PAGE = mod
+    return mod
+
+
+def test_page_does_not_read_removed_snapshot_keys():
+    src = Path(__file__).resolve().parent.parent.joinpath("pages/07_Regime_Identifier.py").read_text()
+    assert 'snap["calibration"]' not in src
+    assert 'snap[\'calibration\']' not in src
+    # Old 3-regime export used an undefined breakout_prob after the rewrite.
+    assert "{breakout_prob" not in src
+
+
+@pytest.mark.parametrize("asset", ["BTC", "ETH"])
+@pytest.mark.parametrize("rv_window_days", RV_WINDOWS)
+def test_render_rv_dashboard_end_to_end(asset, rv_window_days, monkeypatch):
+    page = _load_regime_page()
+    stub = _StubSt()
+    monkeypatch.setattr(page, "st", stub)
+
+    def fake_get_processed_df(name: str, days_back: int):
+        return _processed_df(name, days_back), None
+
+    monkeypatch.setattr(page.regime, "get_processed_df", fake_get_processed_df)
+
+    snap = page.render_rv_dashboard(
+        asset, DAYS_BACK, rv_window_days, False, _analysis(asset)
+    )
+    assert snap is not None, f"{asset} {rv_window_days}d dashboard returned None"
+    assert stub.errors == [], f"{asset} {rv_window_days}d st.error: {stub.errors}"
+    assert stub.exceptions == [], f"{asset} {rv_window_days}d st.exception: {stub.exceptions}"
+    assert "calibration" not in snap
+    assert set(snap["df"]["regime"].dropna().unique()) <= {"Low", "High"}
+    assert "Moderate" not in set(snap["df"]["regime"].dropna().unique())
+    assert snap["rv_window_days"] == rv_window_days
+    assert snap["rv_col"] == f"rv_{rv_window_days}d"
+    missing = [k for k in REQUIRED_RV_CHART_KEYS if f"rv_{asset}_{k}" not in stub.chart_keys]
+    assert missing == [], f"{asset} {rv_window_days}d missing charts: {missing} (got {stub.chart_keys})"
+    # The three charts called out in the live-page report must render as figures.
+    df, rv_col = snap["df"], snap["rv_col"]
+    timeline = rc.create_regime_timeline(df, asset)
+    matrix = rc.create_regime_transition_matrix(df, asset)
+    dist = rc.create_volatility_distribution(df, rv_col, rv_window_days)
+    assert isinstance(timeline, go.Figure) and timeline.data
+    assert isinstance(matrix, go.Figure) and matrix.data
+    assert matrix.data[0].z.shape == (2, 2)
+    assert list(matrix.data[0].x) == ["Low", "High"]
+    assert list(matrix.data[0].y) == ["Low", "High"]
+    assert isinstance(dist, go.Figure) and dist.data
