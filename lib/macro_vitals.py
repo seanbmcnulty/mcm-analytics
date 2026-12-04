@@ -97,6 +97,12 @@ CHARTS: tuple[Chart, ...] = (
     C("unrate", "Labor", "Unemployment rate", "lines",
       "Share of the labour force that is unemployed (U-3).",
       ("UNRATE",), dict(series=[("UNRATE", "Unemployment rate")], years=10, unit="%")),
+    C("participation", "Labor", "Who is in the workforce: labour force participation, overall and ages 25-54", "lines",
+      "Share of the population that is working or looking for work: all adults 16+ (CIVPART) and the prime-age "
+      "25-54 group (LNS11300060), which strips out retirement effects. Added 5 Dec 2026 after the November jobs "
+      "report, when the unemployment rate fell as the labour force shrank.",
+      ("CIVPART", "LNS11300060"),
+      dict(series=[("CIVPART", "Participation, 16+"), ("LNS11300060", "Participation, 25-54")], years=10, unit="%")),
     C("jolts", "Labor", "Hiring appetite: job openings and the quits rate", "jolts",
       "JOLTS job openings (bars, millions) and the quits rate (line, % of employment), "
       "a gauge of workers' confidence in finding a new job.",
