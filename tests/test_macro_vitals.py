@@ -334,3 +334,13 @@ def test_private_payrolls_and_wages_charts_build():
         assert c.section == "Labor" and sid in head
         fig, info = mvc.build(c, _ctx())
         assert len(fig.data) >= 2 and info["latest"], key
+
+
+def test_participation_chart_builds():
+    import pathlib
+    head = (pathlib.Path(__file__).resolve().parent.parent / "data" / mv.FRED_CSV).read_text(
+        encoding="utf-8").splitlines()[0].split(",")
+    c = next(c for c in mv.CHARTS if c.key == "participation")
+    assert c.section == "Labor" and "CIVPART" in head and "LNS11300060" in head
+    fig, info = mvc.build(c, _ctx())
+    assert len(fig.data) >= 2 and info["latest"]
