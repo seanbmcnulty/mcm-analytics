@@ -62,6 +62,12 @@ CHARTS: tuple[Chart, ...] = (
       ("PCEPI", "PCEPILFE", "IA001260M"),
       dict(series=[("PCEPI", "Headline PCE"), ("PCEPILFE", "Core PCE"),
                    ("IA001260M", "Core services ex-housing")], years=8, target=2.0)),
+    C("core_pce_ann", "Inflation", "Core PCE momentum: monthly and 3-month annualised rates", "bars",
+      "Month-on-month change in the core PCE price index (excludes food and energy), annualised (bars), against "
+      "the 3-month annualised change (line). Shows the recent pace that the year-on-year rate lags. "
+      "Added 5 Dec 2026 after the October PCE release.",
+      ("PCEPILFE",),
+      dict(series="PCEPILFE", mode="pct_ann", ma=3, years=4, unit="%", scale=1.0)),
     C("cleveland", "Inflation", "Underlying inflation: Cleveland Fed trimmed-mean and median CPI", "cleveland",
       "Cleveland Fed trimmed-mean and median CPI, which strip out the most extreme price moves. "
       "Lines are 12-month averages of the monthly annualised rates; the faint lines are the monthly rates.",
@@ -138,9 +144,10 @@ CHARTS: tuple[Chart, ...] = (
       ("CCSA",), dict(series=[("CCSA", "Continuing claims")], years=3, unit="k", scale=1e-3, ma=4)),
     # --------------------------------------------------------------------- Growth
     C("gdp", "Growth", "Economic growth: real GDP, quarter on quarter annualised", "bars",
-      "Real GDP growth, annualised quarterly rate (BEA).",
+      "Real GDP growth, annualised quarterly rate (BEA), with the average of the last four quarters as a line "
+      "(added 5 Dec 2026 to show the trend behind the volatile quarterly prints).",
       ("A191RL1Q225SBEA",),
-      dict(series="A191RL1Q225SBEA", mode="level", ma=0, years=8, unit="%", scale=1.0)),
+      dict(series="A191RL1Q225SBEA", mode="level", ma=4, ma_unit="quarter", years=8, unit="%", scale=1.0)),
     C("gdpnow", "Growth", "The running estimate: Atlanta Fed GDPNow vs reported GDP", "gdpnow",
       "Atlanta Fed GDPNow's latest estimate for each quarter (dots) against BEA's reported growth (bars). "
       "The last dot is the current-quarter estimate.",

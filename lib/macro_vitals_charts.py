@@ -176,7 +176,7 @@ def k_bars(c, ctx):
     if a.get("ma"):
         avg = mv.pct_annualised(raw, a["ma"]) if a["mode"] == "pct_ann" else base.rolling(a["ma"]).mean()
         m = mv.window(avg, a["years"])
-        fig.add_scatter(x=m.index, y=m, name=f"{a['ma']}-month average", line=dict(color=INK, width=2))
+        fig.add_scatter(x=m.index, y=m, name=f"{a['ma']}-{a.get('ma_unit', 'month')} average", line=dict(color=INK, width=2))
     fig.add_hline(y=0, line=dict(color=MUTED, width=1))
     style(fig, c.title)
     if unit == "%":
@@ -186,7 +186,7 @@ def k_bars(c, ctx):
     ma_txt = ""
     if a.get("ma"):
         avg_all = mv.pct_annualised(raw, a["ma"]) if a["mode"] == "pct_ann" else base.rolling(a["ma"]).mean()
-        ma_txt = f"; {a['ma']}-month average {_fmt(avg_all.dropna().iloc[-1], unit)}"
+        ma_txt = f"; {a['ma']}-{a.get('ma_unit', 'month')} average {_fmt(avg_all.dropna().iloc[-1], unit)}"
     return fig, _info(s.index[-1], _fred_src(ctx, c.ids), f"{_fmt(s.iloc[-1], unit)}{ma_txt} ({_dstr(s.index[-1], True)})")
 
 

@@ -344,3 +344,24 @@ def test_participation_chart_builds():
     assert c.section == "Labor" and "CIVPART" in head and "LNS11300060" in head
     fig, info = mvc.build(c, _ctx())
     assert len(fig.data) >= 2 and info["latest"]
+
+
+def test_core_pce_momentum_and_gdp_trend_line():
+    c = next(c for c in mv.CHARTS if c.key == "core_pce_ann")
+    assert c.section == "Inflation" and c.ids == ("PCEPILFE",)
+    fig, info = mvc.build(c, _ctx())
+    assert len(fig.data) >= 2 and info["latest"]
+    assert "3-month average" in info["latest"]
+    g = next(c for c in mv.CHARTS if c.key == "gdp")
+    assert g.args["ma"] == 4
+    fig, info = mvc.build(g, _ctx())
+    assert len(fig.data) == 2 and "4-quarter average" in info["latest"], info["latest"]
+
+
+def test_real_csv_core_pce_and_gdp_latest():
+    """Committed real FRED values: Oct 2026 core PCE annualised ~3.6% (1m and 3m), Q3 2026 GDP 4-quarter avg ~2.3%."""
+    df = dh.read_csv(mv.FRED_CSV)
+    p = df["PCEPILFE"].dropna()
+    assert 3.4 < mv.pct_annualised(p, 1).iloc[-1] < 3.8 and 3.4 < mv.pct_annualised(p, 3).iloc[-1] < 3.8
+    g = df["A191RL1Q225SBEA"].dropna()
+    assert 2.0 < g.tail(4).mean() < 2.6
