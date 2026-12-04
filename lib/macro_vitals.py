@@ -84,6 +84,16 @@ CHARTS: tuple[Chart, ...] = (
       "Month-on-month change in total nonfarm payroll employment, with a 3-month average.",
       ("PAYEMS",),
       dict(series="PAYEMS", mode="diff", ma=3, years=4, unit="k", scale=1.0)),
+    C("private_payrolls", "Labor", "Private-sector jobs added: monthly change in private payrolls", "bars",
+      "Month-on-month change in total private payroll employment (excludes government), with a 3-month average. "
+      "Added 4 Dec 2026 after the November jobs report.",
+      ("USPRIV",),
+      dict(series="USPRIV", mode="diff", ma=3, years=4, unit="k", scale=1.0)),
+    C("wages_ann", "Labor", "Pay growth: average hourly earnings, annualised monthly rate", "bars",
+      "Month-on-month change in private average hourly earnings, annualised (bars), against the 3-month "
+      "annualised change (line). Added 4 Dec 2026 after the November jobs report.",
+      ("CES0500000003",),
+      dict(series="CES0500000003", mode="pct_ann", ma=3, years=4, unit="%", scale=1.0)),
     C("unrate", "Labor", "Unemployment rate", "lines",
       "Share of the labour force that is unemployed (U-3).",
       ("UNRATE",), dict(series=[("UNRATE", "Unemployment rate")], years=10, unit="%")),
@@ -231,6 +241,13 @@ def monthly_change(s: pd.Series) -> pd.Series:
     s = s.dropna()
     prev = s.reindex(s.index - pd.DateOffset(months=1))
     return pd.Series(s.values - prev.values, index=s.index).dropna()
+
+
+def pct_annualised(s: pd.Series, months: int) -> pd.Series:
+    """% change over `months` months, annualised (compounded); a gap in the data gives no value."""
+    s = s.dropna()
+    prev = s.reindex(s.index - pd.DateOffset(months=months))
+    return pd.Series(((s.values / prev.values) ** (12.0 / months) - 1.0) * 100.0, index=s.index).dropna()
 
 
 def rolling_mean_dated(s: pd.Series, n: int) -> pd.Series:

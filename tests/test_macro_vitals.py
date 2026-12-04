@@ -147,7 +147,7 @@ def test_run_parallel_returns_results_and_exceptions():
 # ------------------------------------------------------------ macro_vitals
 def test_chart_list_shape():
     keys = [c.key for c in mv.CHARTS]
-    assert len(keys) == len(set(keys)) and 20 <= len(keys) <= 30
+    assert len(keys) == len(set(keys)) and 20 <= len(keys) <= 40
     for c in mv.CHARTS:
         assert c.section in mv.SECTIONS and c.kind in mvc.KINDS and c.title and c.caption, c.key
         if not c.kind.startswith("kalshi"):
@@ -315,3 +315,22 @@ def test_continuing_claims_chart_builds():
     assert c.section == "Labor" and "CCSA" in head
     fig, info = mvc.build(c, _ctx())
     assert len(fig.data) >= 1 and info["latest"]
+
+
+def test_pct_annualised_maths():
+    s = _monthly([100.0, 100.5, 101.0, 102.0], "2020-01-01")
+    one = mv.pct_annualised(s, 1)
+    assert np.isclose(one.iloc[0], ((100.5 / 100.0) ** 12 - 1) * 100)
+    three = mv.pct_annualised(s, 3)
+    assert len(three) == 1 and np.isclose(three.iloc[0], ((102.0 / 100.0) ** 4 - 1) * 100)
+
+
+def test_private_payrolls_and_wages_charts_build():
+    import pathlib
+    head = (pathlib.Path(__file__).resolve().parent.parent / "data" / mv.FRED_CSV).read_text(
+        encoding="utf-8").splitlines()[0].split(",")
+    for key, sid in (("private_payrolls", "USPRIV"), ("wages_ann", "CES0500000003")):
+        c = next(c for c in mv.CHARTS if c.key == key)
+        assert c.section == "Labor" and sid in head
+        fig, info = mvc.build(c, _ctx())
+        assert len(fig.data) >= 2 and info["latest"], key

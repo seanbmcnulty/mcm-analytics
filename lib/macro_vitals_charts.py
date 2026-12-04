@@ -160,7 +160,12 @@ def k_cleveland(c, ctx):
 def k_bars(c, ctx):
     a = c.args
     raw = _s(ctx, a["series"])
-    base = mv.monthly_change(raw) if a["mode"] == "diff" else raw
+    if a["mode"] == "diff":
+        base = mv.monthly_change(raw)
+    elif a["mode"] == "pct_ann":
+        base = mv.pct_annualised(raw, 1)
+    else:
+        base = raw
     base = base * a.get("scale", 1.0)
     s = mv.window(base, a["years"])
     if s.empty:
@@ -169,7 +174,8 @@ def k_bars(c, ctx):
     fig = go.Figure()
     fig.add_bar(x=s.index, y=s, name=c.title, marker_color=[POS if v >= 0 else NEG for v in s], showlegend=False)
     if a.get("ma"):
-        m = mv.window(base.rolling(a["ma"]).mean(), a["years"])
+        avg = mv.pct_annualised(raw, a["ma"]) if a["mode"] == "pct_ann" else base.rolling(a["ma"]).mean()
+        m = mv.window(avg, a["years"])
         fig.add_scatter(x=m.index, y=m, name=f"{a['ma']}-month average", line=dict(color=INK, width=2))
     fig.add_hline(y=0, line=dict(color=MUTED, width=1))
     style(fig, c.title)
@@ -179,7 +185,8 @@ def k_bars(c, ctx):
         fig.update_yaxes(ticksuffix="k", tickformat=",")
     ma_txt = ""
     if a.get("ma"):
-        ma_txt = f"; {a['ma']}-month average {_fmt(base.rolling(a['ma']).mean().iloc[-1], unit)}"
+        avg_all = mv.pct_annualised(raw, a["ma"]) if a["mode"] == "pct_ann" else base.rolling(a["ma"]).mean()
+        ma_txt = f"; {a['ma']}-month average {_fmt(avg_all.dropna().iloc[-1], unit)}"
     return fig, _info(s.index[-1], _fred_src(ctx, c.ids), f"{_fmt(s.iloc[-1], unit)}{ma_txt} ({_dstr(s.index[-1], True)})")
 
 
