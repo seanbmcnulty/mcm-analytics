@@ -1759,3 +1759,22 @@ history from the recorded surface snapshots `atm_/call25_/put25_<dte>`) with the
 backbone RR sigma_ATM x (K/S)^(beta-1) at the 25d strikes, for fitted, note 0.65 and
 horizon betas (all moves / spot down). Test fixture
 `tests/fixtures/btc_rr_snapshots_6h_to_20261130.csv` is a 6-hourly extract of real snapshots.
+
+### 2026-12-05 — Ecoinometrics 4 Dec issue: three charts (MCM Macro Charts, Ecoinometrics part)
+
+From "Bitcoin's Price Is Back in Line With ETF Demand" (4 Dec 2026), Sean asked for the charts free data can
+rebuild. Added to `page_sections/ecoinometrics.py` (keys `etf_fair_price`, `ndx_12m`, `hike_cycles`; blast items
+in `lib/blast.py`); maths in `lib/eco_macro_btc.py`, figures in `lib/eco_macro_btc_charts.py`; tests
+`tests/test_eco_macro_btc.py`.
+- ETF-flow price range: MCM's own one-variable model (30-session BTC log return on trailing 30-session net ETF
+  flow in BTC, overlapping windows since Jan 2024; bands = 1 and 2 residual sigma). Not the unpublished
+  Ecoinometrics model. Farside's trailing `0.0` placeholder session (before prints are in) is dropped.
+- Nasdaq-100 rolling 12-month return vs trailing 10-year average: Yahoo `^NDX` from 2005 through
+  `data_hub.fetch_yahoo_close`, committed fallback `data/ndx_long.csv` (not in the weekly Action; the live
+  top-up covers it). The open-session row is dropped while the US market is open.
+- Bitcoin through Fed hiking cycles: FRED `DFEDTARU` (now in `eco.FRED_SERIES`, `data/fred_DFEDTARU.csv`; the weekly Action does not
+  commit it yet: the workflow file could not be edited with the box's token scope, so add it to the
+  `git add` list in `update_ecoinometrics_data.yml`). Decision date = business day before the target rises. Overlays the 2022-23 cycle
+  and the cycle that began with the Sep 2026 hike, by days since each first hike.
+`data/etf_flows.csv` was topped up with real Farside rows to 3 Dec.
+Ruled out: nothing else in the issue is a chart (the email has three images, all rebuilt).
