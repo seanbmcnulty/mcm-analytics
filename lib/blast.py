@@ -322,6 +322,7 @@ GROUPS = [
             ("btc_gold_flows", "BTC vs gold ETF flows"),
             ("etf_scenarios", "ETF flow scenarios"),
             ("etf_backtest", "ETF flows vs month-start scenarios"),
+            ("etf_fair_price", "ETF-flow price range"),
         ])),
         ("Macro", _items("eco", False, [
             ("fed_tone", "Fed tone"),
@@ -329,6 +330,8 @@ GROUPS = [
             ("nasdaq_down", "Nasdaq down days"),
             ("yield_curve", "Yield curve vs a year ago"),
             ("ytd_returns", "YTD returns: BTC, gold, Nasdaq-100"),
+            ("ndx_12m", "Nasdaq-100 vs its 10-year average"),
+            ("hike_cycles", "Bitcoin through Fed hiking cycles"),
         ])),
     ]),
     ("vixdvol", "📉 TradFi vol vs DVOL", [

@@ -44,6 +44,8 @@ from lib import eco_refresh
 from lib import eco_style as es
 from lib import eco_more
 from lib import eco_more_charts
+from lib import eco_macro_btc
+from lib import eco_macro_btc_charts
 from lib import fx_style
 from lib import strategy_8k
 from lib import blast, freshness
@@ -81,6 +83,9 @@ def _fresh_lib_modules():
         eco_more_charts: ("figure_yield_curve", "figure_flow_dots", "figure_ytd_returns",
                           "figure_btc_gold_flows", "figure_flow_scenarios",
                           "figure_flow_scenario_backtest"),
+        eco_macro_btc: ("fetch_ndx_long_result", "etf_flow_price_model", "rolling_12m_returns",
+                        "hike_decisions", "btc_since_first_hike"),
+        eco_macro_btc_charts: ("figure_etf_flow_price_range", "figure_ndx_12m", "figure_hike_cycles"),
     }
     reloaded = []
     stale = False
@@ -158,7 +163,7 @@ st.sidebar.caption(
 ECO_TAB_KEYS = ("etf_streaks", "hacks", "fed_tone", "btc_200dma", "nasdaq_corr",
                 "ratio_200dma", "etf_regime", "etf_30d", "nasdaq_down", "drawdowns", "strategy",
                 "yield_curve", "etf_dots", "ytd_returns", "btc_gold_flows", "etf_scenarios",
-                "etf_backtest")
+                "etf_backtest", "etf_fair_price", "ndx_12m", "hike_cycles")
 _blast_step = blast.active_step("eco")   # clears the flag if Telegram isn't configured
 _cur_tab = None
 _SHOWN: list = []
@@ -223,6 +228,11 @@ def _strategy_cached():
 
 
 @st.cache_data(ttl=600, show_spinner=False)
+def _ndx_long_cached():
+    return eco_macro_btc.fetch_ndx_long_result(live=False)
+
+
+@st.cache_data(ttl=600, show_spinner=False)
 def _yield_cached():
     return eco_more.fetch_yield_curve_result(live=False)
 
@@ -248,6 +258,7 @@ def _eco_live_all() -> dict:
         "strategy": strategy_8k.load_result,
         "yield_curve": eco_more.fetch_yield_curve_result,
         "gld": eco_more.fetch_gld_result,
+        "ndx_long": eco_macro_btc.fetch_ndx_long_result,
     }
     out = {}
     with _cf.ThreadPoolExecutor(max_workers=6) as ex:
@@ -362,6 +373,10 @@ def _load_strategy():
 
 def _load_yield_curve():
     return _use("yield_curve", lambda: _pick("yield_curve", _yield_cached))
+
+
+def _load_ndx_long():
+    return _use("ndx_long", lambda: _pick("ndx_long", _ndx_long_cached))
 
 
 def _load_gld():
@@ -600,7 +615,7 @@ with st.expander("Refresh data", expanded=False):
         _on_refresh("etf_flows")
     if row1[1].button(
         "FRED", key="eco_refresh_fred", width="stretch",
-        help="Re-fetch DFF, NASDAQCOM and NASDAQ100 from FRED.",
+        help="Re-fetch DFF, NASDAQCOM, NASDAQ100 and DFEDTARU from FRED.",
     ):
         _on_refresh("fred")
     if row1[2].button(
@@ -644,9 +659,11 @@ with st.expander("Refresh data", expanded=False):
 
 
 ECO_SECTIONS = [
-    ("Bitcoin ETF flows", ("etf_streaks", "etf_regime", "etf_30d", "etf_dots", "btc_gold_flows", "etf_scenarios", "etf_backtest")),
+    ("Bitcoin ETF flows", ("etf_streaks", "etf_regime", "etf_30d", "etf_dots", "btc_gold_flows", "etf_scenarios", "etf_backtest",
+                           "etf_fair_price")),
     ("Bitcoin price", ("btc_200dma", "ratio_200dma", "drawdowns", "hacks", "strategy")),
-    ("Bitcoin and macro", ("fed_tone", "nasdaq_corr", "nasdaq_down", "yield_curve", "ytd_returns")),
+    ("Bitcoin and macro", ("fed_tone", "nasdaq_corr", "nasdaq_down", "yield_curve", "ytd_returns", "ndx_12m",
+                           "hike_cycles")),
 ]
 
 
@@ -1292,6 +1309,96 @@ def _chart_etf_backtest():
         st.error(f"The scenario backtest chart could not be drawn: {type(ex).__name__}: {ex}")
 
 
+def _chart_etf_fair_price():
+        _tab("etf_fair_price")
+        try:
+            st.caption(
+                "Where the trailing 30 sessions of net US spot BTC ETF flow say Bitcoin should trade, against where it does. "
+                "Inspired by the 4 Dec 2026 Ecoinometrics chart in \"Bitcoin's Price Is Back in Line With ETF Demand\". "
+                "Our model is our own and much simpler than theirs: BTC's 30-session log return is regressed on the "
+                "trailing 30-session net flow in BTC (Farside US$ converted at each day's Deribit close), fitted on "
+                "overlapping windows since the Jan 2024 ETF launch. Expected price = the price 30 sessions earlier × "
+                "exp(fit); the shaded bands are one (orange) and two (red) residual standard deviations. A trailing "
+                "0.0 total that Farside shows before a day's prints are in is dropped. In-sample: it is a gauge, not a forecast."
+            )
+            flows = _safe(_load_etf)
+            if flows is None or px is None:
+                st.error("Needs the Farside flow table and Deribit BTC-PERP daily closes.")
+            else:
+                model = eco_macro_btc.etf_flow_price_model(eco.flows_to_btc(flows, px), eco.daily_closes(px))
+                c = st.columns(4)
+                c[0].metric("Expected price", f"${model.expected:,.0f}")
+                c[1].metric("1σ range", f"${model.lo1:,.0f} – {model.hi1:,.0f}")
+                c[2].metric(f"Latest close ({model.actual_date:%d %b})", f"${model.actual:,.0f}", f"{model.z:+.1f}σ vs model")
+                c[3].metric("30-session net flow", f"{model.roll_flow:,.0f} BTC",
+                            help=f"To the {model.flow_date:%d %b %Y} session. Anchor: close on {model.anchor_date:%d %b %Y}, ${model.anchor_price:,.0f}.")
+                show(eco_macro_btc_charts.figure_etf_flow_price_range(model))
+        except Exception as ex:
+            st.error(f"The ETF-flow price range chart could not be drawn: {type(ex).__name__}: {ex}")
+
+
+def _chart_ndx_12m():
+        _tab("ndx_12m")
+        try:
+            st.caption(
+                "The Nasdaq-100's rolling 12-month return against its trailing 10-year average, red above and teal below. "
+                "Inspired by the 4 Dec 2026 Ecoinometrics chart \"The Nasdaq 100 Has Plunged Far Below Its 10-Year Average "
+                "Performance\". Price index (^NDX) from Yahoo Finance back to 2005, so the first 10-year average is "
+                "available from Jan 2016; the chart shows the last 10 years. Weak Nasdaq stretches have tended to go with "
+                "weak Bitcoin (see the correlation and Nasdaq down-day charts above)."
+            )
+            hist = _safe(_load_ndx_long)
+            if hist is None:
+                st.error("No Nasdaq-100 history.")
+            else:
+                rets = eco_macro_btc.rolling_12m_returns(hist.set_index("date")["close"])
+                valid = rets.dropna(subset=["avg"])
+                if len(valid):
+                    last = valid.iloc[-1]
+                    c = st.columns(3)
+                    c[0].metric(f"12-month return ({last['date']:%d %b %Y})", f"{last['ret']:.1f}%")
+                    c[1].metric("10-year average", f"{last['avg']:.1f}%")
+                    c[2].metric("Gap", f"{last['ret'] - last['avg']:+.1f} pts")
+                show(eco_macro_btc_charts.figure_ndx_12m(rets))
+        except Exception as ex:
+            st.error(f"The Nasdaq-100 12-month chart could not be drawn: {type(ex).__name__}: {ex}")
+
+
+def _chart_hike_cycles():
+        _tab("hike_cycles")
+        try:
+            st.caption(
+                "Bitcoin's total return from the first rate-hike decision of each Fed hiking cycle since 2022, one dot per "
+                "hike decision. Inspired by the 4 Dec 2026 Ecoinometrics chart (it reused their 21 Sep 2026 \"Rate Hikes Are "
+                "Not Always A Negative\"). Ours adds the cycle that began with the Sep 2026 hike, lined up by days since "
+                "its first hike. Hikes come from FRED DFEDTARU (the fed funds target's upper bound); a decision is dated the "
+                "business day before the target rises. Only decisions already in FRED are marked."
+            )
+            upper = _safe(_load_fred, "DFEDTARU")
+            if upper is None or px is None:
+                st.error("Needs FRED DFEDTARU and Deribit BTC-PERP daily closes.")
+            else:
+                hikes = eco_macro_btc.hike_decisions(upper)
+                cycles = eco_macro_btc.btc_since_first_hike(eco.daily_closes(px), hikes)
+                if cycles:
+                    c = st.columns(len(cycles))
+                    for i, (cyc, v) in enumerate(sorted(cycles.items())):
+                        c[i].metric(f"{v['start']:%b %Y} cycle, {v['n_hikes']} hike{'s' if v['n_hikes'] != 1 else ''}",
+                                    f"{v['last_ret']:+.1f}%", f"to {v['end']:%d %b %Y}", delta_color="off")
+                show(eco_macro_btc_charts.figure_hike_cycles(cycles))
+                if len(hikes):
+                    t = hikes.copy()
+                    for col in ("decision", "effective"):
+                        t[col] = pd.to_datetime(t[col]).dt.strftime("%d %b %Y")
+                    st.dataframe(
+                        t.rename(columns={"decision": "Decision", "effective": "Target rose", "new_upper": "New upper bound %",
+                                          "step": "Step (pts)", "cycle": "Cycle"}),
+                        width="stretch", hide_index=True,
+                    )
+        except Exception as ex:
+            st.error(f"The hiking-cycles chart could not be drawn: {type(ex).__name__}: {ex}")
+
+
 _CHARTS = {
     "etf_streaks": (_chart_etf_streaks, "ETF flow streaks"),
     "hacks": (_chart_hacks, "Exchange hacks"),
@@ -1310,6 +1417,9 @@ _CHARTS = {
     "btc_gold_flows": (_chart_btc_gold_flows, "BTC vs gold ETF flows"),
     "etf_scenarios": (_chart_etf_scenarios, "ETF flow scenarios"),
     "etf_backtest": (_chart_etf_backtest, "ETF flows vs month-start scenarios"),
+    "etf_fair_price": (_chart_etf_fair_price, "ETF-flow price range"),
+    "ndx_12m": (_chart_ndx_12m, "Nasdaq-100 vs its 10-year average"),
+    "hike_cycles": (_chart_hike_cycles, "Bitcoin through Fed hiking cycles"),
 }
 
 

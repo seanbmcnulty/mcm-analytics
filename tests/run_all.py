@@ -18,7 +18,7 @@ for _mod_name in ("tests.test_telegram_caption", "tests.test_requirements_pins",
                   "tests.test_snapshot_tools", "tests.test_snapshot_tenors", "tests.test_vol_term_structure",
                   "tests.test_ecoinometrics", "tests.test_eco_charts",
                   "tests.test_eco_refresh", "tests.test_ibit_flow",
-                  "tests.test_eco_new_charts", "tests.test_eco_more", "tests.test_blast", "tests.test_fear_greed_signal",
+                  "tests.test_eco_new_charts", "tests.test_eco_more", "tests.test_eco_macro_btc", "tests.test_blast", "tests.test_fear_greed_signal",
                   "tests.test_own_trades", "tests.test_vol_lead", "tests.test_tenx", "tests.test_dailyshot",
                   "tests.test_macro_vitals", "tests.test_macro_event_calendar", "tests.test_base_effect"):
     try:

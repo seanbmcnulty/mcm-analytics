@@ -35,7 +35,7 @@ import requests
 DATA_DIR = Path(__file__).resolve().parent.parent / "data"
 FARSIDE_URLS = ("https://farside.co.uk/btc/", "https://farside.co.uk/bitcoin-etf-flow-all-data/")
 FRED_URL = "https://fred.stlouisfed.org/graph/fredgraph.csv"
-FRED_SERIES = ("DFF", "NASDAQCOM", "NASDAQ100")   # CPI and 10Y moved to Macro Vitals (30 Nov 2026)
+FRED_SERIES = ("DFF", "NASDAQCOM", "NASDAQ100", "DFEDTARU")   # CPI and 10Y moved to Macro Vitals (30 Nov 2026)
 # Hack events before Deribit's perp history (Aug 2018) use Bitstamp spot.
 # 2013 start so the drawdown study sees the Nov/Dec 2013 peak and the
 # Nasdaq down-day study has all of 2014. The earliest hack is Jan 2015.
