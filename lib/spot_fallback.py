@@ -29,7 +29,8 @@ import pandas as pd
 import requests
 
 UA = {"User-Agent": "Mozilla/5.0 (compatible; mcm-analytics/1.0; +https://mcm-analytics.streamlit.app)"}
-TIMEOUT = 8
+TIMEOUT = 15
+FALLBACK_VERSION = "2"
 MAX_DAYS = 120
 MAX_BASE_BARS = 50_000            # native candles per call of ``ohlc`` (1m x 30d = 43,200)
 RESOLUTIONS = ("1", "3", "5", "10", "15", "30", "60", "120", "180", "360", "720", "1D")
@@ -49,6 +50,15 @@ COLS = ["timestamp", "open", "high", "low", "close", "volume"]
 _lock = threading.Lock()
 _cache: dict = {}
 _last: dict = {"source": None, "at": 0.0, "errors": []}
+# Native candles already pulled, keyed by (asset, source, base_seconds).
+_native: dict = {}
+_native_at: dict = {}
+_inflight: dict = {}          # same key -> Event; leader fetches the union of pending windows
+_pending: dict = {}           # same key -> list[(start_s, end_s)]
+_rate_lock = threading.Lock()
+_last_req = 0.0
+_MIN_INTERVAL = 0.25          # 4 req/s to Bitstamp / Coinbase / Kraken, shared
+MISS_TTL = 5.0                # failed ohlc lookups are retried quickly (success uses CACHE_TTL)
 
 
 def asset_for(instrument: str) -> str | None:
@@ -61,9 +71,35 @@ def asset_for(instrument: str) -> str | None:
 
 
 def last_used() -> dict:
-    """``{"source", "at", "errors"}`` of the latest fallback pull (for page notes)."""
+    """``{"source", "at", "errors", "version"}`` of the latest fallback pull (for page notes)."""
     with _lock:
-        return dict(_last)
+        out = dict(_last)
+    out["version"] = FALLBACK_VERSION
+    out["errors"] = list(out.get("errors") or [])
+    return out
+
+
+def record_error(msg: str) -> None:
+    """Append a fallback failure so the page can show it (never raises)."""
+    text = str(msg or "").strip()
+    if not text:
+        return
+    with _lock:
+        errs = list(_last.get("errors") or [])
+        if text not in errs:
+            errs.append(text[:200])
+        _last["errors"] = errs[-8:]
+        _last["at"] = time.time()
+
+
+def _rate_limit() -> None:
+    global _last_req
+    with _rate_lock:
+        now = time.time()
+        wait = _MIN_INTERVAL - (now - _last_req)
+        if wait > 0:
+            time.sleep(wait)
+        _last_req = time.time()
 
 
 def _frame(rows) -> pd.DataFrame:
@@ -76,6 +112,8 @@ def _frame(rows) -> pd.DataFrame:
 
 
 def _json(get, url, params):
+    if get is requests.get:
+        _rate_limit()
     r = get(url, params=params, headers=UA, timeout=TIMEOUT)
     status = getattr(r, "status_code", 200)
     if status != 200:
@@ -152,7 +190,7 @@ def base_for(source: str, res_s: int) -> int | None:
 def fetch_candles(asset: str, start_ms: int, end_ms: int, res_s: int = 3600, get=None, sources=ORDER):
     """-> (native candles DataFrame, source name, errors). Tries each source in turn at its
     own native size for a ``res_s`` bar; the first one whose newest candle is current wins.
-    Raises nothing."""
+    Raises nothing. Overlapping callers share one network pull (single-flight + store)."""
     get = get or requests.get
     errors, best = [], (None, None)
     start_s, end_s = int(start_ms // 1000), int(end_ms // 1000)
@@ -162,7 +200,7 @@ def fetch_candles(asset: str, start_ms: int, end_ms: int, res_s: int = 3600, get
             errors.append(f"{SOURCE_NAMES[src]}: no native candle size for {res_s // 60} min bars")
             continue
         try:
-            df = _frame(_FETCHERS[src](asset, start_s, end_s, base, get))
+            df = _native_window(asset, src, base, start_s, end_s, get)
         except Exception as ex:  # noqa: BLE001 - recorded, next source tried
             errors.append(f"{SOURCE_NAMES[src]}: {type(ex).__name__}: {str(ex)[:80]}")
             continue
@@ -181,6 +219,80 @@ def fetch_candles(asset: str, start_ms: int, end_ms: int, res_s: int = 3600, get
     if best[0] is not None:
         return best[0], SOURCE_NAMES[best[1]], errors
     return pd.DataFrame(columns=COLS), None, errors
+
+
+def _ts_seconds(series: pd.Series) -> pd.Series:
+    """UTC unix seconds, regardless of whether pandas stored the stamps in ns or s."""
+    t = pd.to_datetime(series, utc=True)
+    t = t.dt.tz_convert("UTC").dt.tz_localize(None)
+    return (t.astype("datetime64[ns]").astype("int64") // 1_000_000_000)
+
+
+def _covers(df: pd.DataFrame | None, start_s: int, end_s: int, base: int, key=None) -> bool:
+    if df is None or df.empty:
+        return False
+    sec = _ts_seconds(df["timestamp"])
+    if int(sec.min()) > start_s + base or int(sec.max()) < end_s - 2 * base:
+        return False
+    # A store used to answer a window that includes "now" must itself be fresh,
+    # otherwise 1h bars would stay frozen for hours (2*base is 2 hours).
+    if key is not None and end_s >= time.time() - 3600:
+        at = _native_at.get(key)
+        if at is None or time.time() - at > CACHE_TTL:
+            return False
+    return True
+
+
+def _native_window(asset: str, src: str, base: int, start_s: int, end_s: int, get) -> pd.DataFrame:
+    """Return native candles covering [start_s, end_s], fetching only what the store lacks.
+
+    Concurrent callers for the same (asset, source, bar size) wait on one leader,
+    which pulls the union of every window that arrived while it was starting, so
+    a 30-day 1-minute Time Based RV load is one paginated pull, not ten overlapping
+    ones that trip the exchange's rate limit from Streamlit Cloud."""
+    key = (asset, src, base)
+    with _lock:
+        have = _native.get(key)
+        if _covers(have, start_s, end_s, base, key):
+            return have.copy()
+        _pending.setdefault(key, []).append((start_s, end_s))
+        ev = _inflight.get(key)
+        leader = ev is None
+        if leader:
+            ev = threading.Event()
+            _inflight[key] = ev
+    if not leader:
+        ev.wait(timeout=180)
+        with _lock:
+            have = _native.get(key)
+        if _covers(have, start_s, end_s, base, key):
+            return have.copy()
+        if have is not None and have.empty:
+            raise RuntimeError("no candles")
+        # Leader didn't cover this window (partial store, or we arrived too late): fetch the gap.
+        return _native_window(asset, src, base, start_s, end_s, get)
+    try:
+        with _lock:
+            ranges = list(_pending.pop(key, [(start_s, end_s)]))
+            have = _native.get(key)
+        lo, hi = min(a for a, _ in ranges), max(b for _, b in ranges)
+        if have is not None and not have.empty:
+            sec = _ts_seconds(have["timestamp"])
+            lo, hi = min(lo, int(sec.min())), max(hi, int(sec.max()))
+        fresh = _frame(_FETCHERS[src](asset, lo, hi, base, get))
+        if have is not None and not have.empty:
+            fresh = (pd.concat([have, fresh], ignore_index=True)
+                       .drop_duplicates("timestamp").sort_values("timestamp").reset_index(drop=True))
+        with _lock:
+            _native[key] = fresh
+            _native_at[key] = time.time()
+        if fresh.empty:
+            raise RuntimeError("no candles")
+        return fresh.copy()
+    finally:
+        with _lock:
+            _inflight.pop(key, None)
+        ev.set()
 
 
 def fetch_hourly(asset: str, start_ms: int, end_ms: int, get=None, sources=ORDER):
@@ -210,6 +322,35 @@ def to_bars(candles: pd.DataFrame, resolution) -> pd.DataFrame | None:
     return out.reset_index(drop=True)
 
 
+def warmup(instrument: str, start_ms: int, end_ms: int, get=None) -> None:
+    """Pull 1-minute and hourly native candles for the window so later ``ohlc`` calls are local.
+
+    Time Based RV calls this once when Deribit is already blocked, before it dispatches
+    a dozen chunks. Failures are recorded and not raised."""
+    try:
+        ohlc(instrument, "1", start_ms, end_ms, get=get)
+    except Exception as ex:  # noqa: BLE001
+        record_error(f"1m warmup: {type(ex).__name__}: {str(ex)[:80]}")
+    try:
+        ohlc(instrument, "60", start_ms, end_ms, get=get)
+    except Exception as ex:  # noqa: BLE001
+        record_error(f"1h warmup: {type(ex).__name__}: {str(ex)[:80]}")
+
+
+def reset_cache() -> None:
+    """Drop cached bars, native candles and last-used notes (tests / Refresh data)."""
+    global _last_req
+    with _lock:
+        _cache.clear()
+        _native.clear()
+        _native_at.clear()
+        _inflight.clear()
+        _pending.clear()
+        _last.update(source=None, at=0.0, errors=[])
+    with _rate_lock:
+        _last_req = 0.0
+
+
 def ohlc(instrument: str, resolution, start_ms: int, end_ms: int, get=None) -> pd.DataFrame | None:
     """Deribit-shaped candles for a BTC / ETH perpetual from free spot data, or ``None``.
 
@@ -226,13 +367,18 @@ def ohlc(instrument: str, resolution, start_ms: int, end_ms: int, get=None) -> p
     pad = 86_400_000 if res == "1D" else 0
     smallest = min(base_for(src, res_s) or res_s for src in ORDER)
     if (end_ms - start_ms + pad) / (smallest * 1000) > MAX_BASE_BARS:
+        record_error(f"{res} window needs more than {MAX_BASE_BARS} native candles")
         return None
     key = (asset, res, int(start_ms // 600_000), int(end_ms // 600_000))
     now = time.time()
     with _lock:
         hit = _cache.get(key)
-    if hit and now - hit[0] < CACHE_TTL:
-        return hit[1].copy() if hit[1] is not None else None
+    if hit:
+        age = now - hit[0]
+        if hit[1] is not None and age < CACHE_TTL:
+            return hit[1].copy()
+        if hit[1] is None and age < MISS_TTL:
+            return None
     candles, source, errors = fetch_candles(asset, start_ms - pad, end_ms, res_s, get=get)
     bars = to_bars(candles, res) if source else None
     if bars is not None:
@@ -242,7 +388,20 @@ def ohlc(instrument: str, resolution, start_ms: int, end_ms: int, get=None) -> p
             bars = None
     if bars is not None:
         bars.attrs["source"] = f"{source} {asset}-USD spot candles (Deribit unreachable)"
+    else:
+        for e in errors:
+            record_error(e)
+        if not errors:
+            record_error(f"no {res} spot candles from Bitstamp/Coinbase/Kraken")
     with _lock:
         _cache[key] = (now, bars.copy() if bars is not None else None)
-        _last.update(source=source, at=now, errors=errors)
+        if source:
+            _last["source"] = source
+        _last["at"] = now
+        if errors:
+            merged = list(_last.get("errors") or [])
+            for e in errors:
+                if e not in merged:
+                    merged.append(e)
+            _last["errors"] = merged[-8:]
     return bars

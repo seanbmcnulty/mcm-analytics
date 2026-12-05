@@ -72,7 +72,7 @@ def ensure(spec) -> list[str]:
 def hub_spec():
     from lib import deribit, data_hub, snapfallback, spot_fallback
     return [
-        (spot_fallback, ("ohlc", "fetch_hourly", "to_bars")),
+        (spot_fallback, ("ohlc", "fetch_hourly", "to_bars", "fetch_candles", "res_seconds", "warmup", "FALLBACK_VERSION")),
         (snapfallback, ("dvol_daily", "market_frame")),
         (deribit, ("dvol_history", "get_dvol_page", "POOL_MAXSIZE", "diagnostics")),
         (data_hub, ("topup", "autorefresh_when_ready", "as_of_text", "clear_jobs", "job_info", "store_clear",
