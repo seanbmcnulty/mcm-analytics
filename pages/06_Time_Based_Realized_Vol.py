@@ -41,6 +41,7 @@ import plotly.graph_objects as go
 import streamlit as st
 
 from lib.deribit import get_tradingview_ohlc
+from lib import deribit, spot_fallback
 from lib import blast, freshness
 from lib import cache as cache_lib
 from lib.constants import ASSET_CONFIG, ASSET_COLORS, PLOTLY_LAYOUT
@@ -272,7 +273,9 @@ def _fetch_chunks_parallel(
     if not chunk_specs:
         return results
     with concurrent.futures.ThreadPoolExecutor(max_workers=min(max_workers, len(chunk_specs))) as ex:
-        future_map = {ex.submit(get_tradingview_ohlc, *spec): spec for spec in chunk_specs}
+        # fallback=True: whole-hour and daily chunks use free spot candles when Deribit
+        # refuses (lib/spot_fallback.py); 1m-30m chunks stay None, as before.
+        future_map = {ex.submit(get_tradingview_ohlc, *spec, fallback=True): spec for spec in chunk_specs}
         for fut in concurrent.futures.as_completed(future_map):
             spec = future_map[fut]
             try:
@@ -1640,8 +1643,13 @@ with st.spinner("Loading comparison dataset from Deribit across selected frequen
         summary_df["Short-gamma rank (lower RV)"] = safe_rank_int(summary_df["Composite RV (%)"], ascending=True)
         lookback_data[lb] = {"analyses": ok_analyses, "summary": summary_df}
 
+_sf = spot_fallback.last_used()
+if _sf.get("source") and time.time() - _sf["at"] < 900:
+    st.info(f"Deribit did not answer, so whole-hour and daily intervals use {_sf['source']} spot candles "
+            "(a close proxy for the perpetual). Intervals under 1h need Deribit and are skipped.")
 if not lookback_data:
-    st.error("No successful datasets for any lookback window. Deribit may be unreachable right now.")
+    st.error("No successful datasets for any lookback window. Deribit may be unreachable right now"
+             f" ({deribit.diagnostics()}).")
     blast.stop("tbrv", f"{asset}: no data from Deribit")
 
 _live_intervals = [iv for iv in compare_intervals if should_use_live_bar(iv, use_live_bar)]

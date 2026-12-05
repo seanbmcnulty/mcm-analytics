@@ -196,6 +196,12 @@ def _etf_cached():
     return eco.fetch_etf_flows_result(live=False)
 
 
+def _ohlc_with_spot_fallback(instrument, resolution, start_ms, end_ms):
+    """Deribit candles; if Deribit refuses (Streamlit Cloud IPs), free hourly spot
+    candles folded into the same bars, labelled as such (lib/spot_fallback.py)."""
+    return get_tradingview_ohlc(instrument, resolution, start_ms, end_ms, fallback=True)
+
+
 @st.cache_data(ttl=600, show_spinner=False)
 def _btc_cached():
     return eco.fetch_deribit_btc_daily(get_tradingview_ohlc, live=False)
@@ -253,7 +259,7 @@ def _eco_live_all() -> dict:
     import concurrent.futures as _cf
     jobs = {
         "etf_flows": eco.fetch_etf_flows_result,
-        "deribit_btc": lambda: eco.fetch_deribit_btc_daily_topup(get_tradingview_ohlc),
+        "deribit_btc": lambda: eco.fetch_deribit_btc_daily_topup(_ohlc_with_spot_fallback),
         "fred": lambda: eco.fred_results_many(eco.FRED_SERIES),
         "strategy": strategy_8k.load_result,
         "yield_curve": eco_more.fetch_yield_curve_result,

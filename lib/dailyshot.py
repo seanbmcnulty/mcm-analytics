@@ -361,7 +361,8 @@ def _parallel(fn, keys, workers=12):
             try:
                 got[k] = f.result()
             except Exception as e:
-                errors.append(f"{k}: {type(e).__name__}")
+                text = str(e).strip().replace("\n", " ")[:220]
+                errors.append(f"{k}: {type(e).__name__}" + (f" ({text})" if text else ""))
     return got, sorted(errors)
 
 

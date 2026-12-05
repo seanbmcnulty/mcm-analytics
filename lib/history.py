@@ -83,7 +83,9 @@ def perp_ohlc(asset: str, days: int = 120,
     cfg = ASSET_CONFIG.get(asset, ASSET_CONFIG["BTC"])
     end_ms = int(time.time() * 1000)
     start_ms = end_ms - int(days * 24 * 3600 * 1000)
-    df = deribit.get_tradingview_ohlc(cfg["perp"], resolution, start_ms, end_ms)
+    # fallback=True: if Deribit refuses (Streamlit Cloud IPs), whole-hour and daily
+    # bars come from free spot candles (lib/spot_fallback.py); finer ones stay None.
+    df = deribit.get_tradingview_ohlc(cfg["perp"], resolution, start_ms, end_ms, fallback=True)
     if df is None or df.empty:
         return None
     df = df.copy()

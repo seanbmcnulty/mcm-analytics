@@ -1,0 +1,281 @@
+"""Deribit unreachable from Streamlit Cloud (5 Dec 2026): free spot candles for the
+BTC daily top-up, DVOL from the recorder's snapshots, and the real error text in
+alerts. No network: every fetcher takes an injected ``get``."""
+import os
+import sys
+from datetime import datetime, timezone
+
+import pandas as pd
+import pytest
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, ROOT)
+
+from lib import dailyshot, data_hub, deribit, ecoinometrics as eco, regime, snapfallback, spot_fallback  # noqa: E402
+
+DAY = pd.Timestamp("2026-12-04 08:00")
+NOW_MS = int(pd.Timestamp("2026-12-05 02:40", tz="UTC").timestamp() * 1000)
+
+
+class Resp:
+    def __init__(self, payload, status=200):
+        self._p, self.status_code = payload, status
+
+    def json(self):
+        return self._p
+
+
+def _hours(start="2026-12-03 06:00", end="2026-12-05 02:00"):
+    return pd.date_range(start, end, freq="h")
+
+
+def _bitstamp_get(url, params=None, headers=None, timeout=None):
+    assert "bitstamp.net/api/v2/ohlc/btcusd" in url, url
+    t = _hours()
+    rows = [{"timestamp": str(int(x.tz_localize("UTC").timestamp())), "open": str(100 + i),
+             "high": str(110 + i), "low": str(90 + i), "close": str(105 + i), "volume": "2"}
+            for i, x in enumerate(t)]
+    return Resp({"data": {"pair": "BTC/USD", "ohlc": rows}})
+
+
+@pytest.fixture(autouse=True)
+def _fresh():
+    spot_fallback._cache.clear()
+    deribit.reset_breaker()
+    yield
+    spot_fallback._cache.clear()
+    deribit.reset_breaker()
+
+
+def test_daily_bars_are_cut_at_0800_utc_like_deribit():
+    n = len(_hours())
+    h = pd.DataFrame({"timestamp": _hours(), "open": range(n), "high": [x + 5 for x in range(n)],
+                      "low": [x - 5 for x in range(n)], "close": [x + 1 for x in range(n)], "volume": 1.0})
+    bars = spot_fallback.to_bars(h, "1D")
+    assert list(bars["timestamp"]) == [pd.Timestamp("2026-12-02 08:00"), pd.Timestamp("2026-12-03 08:00"),
+                                       pd.Timestamp("2026-12-04 08:00")]
+    b = bars[bars["timestamp"] == pd.Timestamp("2026-12-04 08:00")].iloc[0]
+    first = h[h["timestamp"] == pd.Timestamp("2026-12-04 08:00")].iloc[0]
+    assert b["open"] == first["open"] and b["close"] == h["close"].iloc[-1]
+    assert b["high"] == h[h["timestamp"] >= pd.Timestamp("2026-12-04 08:00")]["high"].max()
+    assert b["volume"] == 19.0           # 08:00 .. 02:00 next day = 19 hourly candles
+
+
+def test_unsupported_resolutions_return_none_not_made_up_bars():
+    h = pd.DataFrame({"timestamp": _hours(), "open": 1.0, "high": 2.0, "low": 0.5, "close": 1.5, "volume": 1.0})
+    for res in ("1", "5", "15", "30", "90", "1440"):
+        assert spot_fallback.to_bars(h, res) is None
+    assert spot_fallback.ohlc("SOL-PERPETUAL", "1D", NOW_MS - 86_400_000, NOW_MS, get=_bitstamp_get) is None
+
+
+def test_ohlc_from_bitstamp_has_deribit_columns_and_source_label():
+    df = spot_fallback.ohlc("BTC-PERPETUAL", "1D", NOW_MS - 3 * 86_400_000, NOW_MS, get=_bitstamp_get)
+    assert list(df.columns) == ["timestamp", "open", "high", "low", "close", "volume"]
+    assert df["timestamp"].iloc[-1] == DAY and "Bitstamp BTC-USD spot" in df.attrs["source"]
+    assert "Deribit unreachable" in df.attrs["source"]
+    assert spot_fallback.last_used()["source"] == "Bitstamp"
+
+
+def test_falls_through_bitstamp_to_coinbase_to_kraken_and_records_errors():
+    t = _hours()
+
+    def get(url, params=None, headers=None, timeout=None):
+        if "bitstamp" in url:
+            return Resp({}, status=429)
+        if "coinbase" in url:
+            raise TimeoutError("coinbase down")
+        rows = [[int(x.tz_localize("UTC").timestamp()), "1", "2", "0.5", "1.5", "1.2", "3", 9] for x in t]
+        return Resp({"error": [], "result": {"XXBTZUSD": rows, "last": 1}})
+
+    df = spot_fallback.ohlc("BTC-PERPETUAL", "60", NOW_MS - 6 * 3_600_000, NOW_MS, get=get)
+    assert df is not None and "Kraken" in df.attrs["source"]
+    errs = " | ".join(spot_fallback.last_used()["errors"])
+    assert "Bitstamp: RuntimeError: HTTP 429" in errs and "Coinbase: TimeoutError" in errs
+
+
+def test_all_sources_down_returns_none():
+    def dead(*a, **k):
+        raise ConnectionError("no route")
+    assert spot_fallback.ohlc("ETH-PERPETUAL", "1D", NOW_MS - 86_400_000, NOW_MS, get=dead) is None
+    assert len(spot_fallback.last_used()["errors"]) == 3
+
+
+def test_stale_source_is_not_presented_as_current():
+    def old(url, params=None, headers=None, timeout=None):
+        rows = [{"timestamp": str(int(x.tz_localize("UTC").timestamp())), "open": "1", "high": "2", "low": "1",
+                 "close": "1", "volume": "1"} for x in pd.date_range("2026-12-03 00:00", "2026-12-03 20:00", freq="h")]
+        return Resp({"data": {"ohlc": rows}})
+    h, name, errors = spot_fallback.fetch_hourly("BTC", NOW_MS - 3 * 86_400_000, NOW_MS, get=old,
+                                                 sources=("bitstamp",))
+    assert any("stale" in e for e in errors)
+
+
+def test_window_over_120_days_is_not_attempted():
+    called = []
+    out = spot_fallback.ohlc("BTC-PERPETUAL", "1D", NOW_MS - 400 * 86_400_000, NOW_MS,
+                             get=lambda *a, **k: called.append(1))
+    assert out is None and not called
+
+
+# ---------------------------------------------------------------- deribit hook
+def test_fallback_is_opt_in(monkeypatch):
+    monkeypatch.setattr(deribit, "_request", lambda *a, **k: None)
+    monkeypatch.setattr(spot_fallback, "ohlc", lambda *a, **k: pd.DataFrame({"timestamp": [DAY], "close": [1.0]}))
+    assert deribit.get_tradingview_ohlc("BTC-PERPETUAL", "1D", 0, NOW_MS) is None
+    assert deribit.get_tradingview_ohlc("BTC-PERPETUAL", "1D", 0, NOW_MS, fallback=True) is not None
+
+
+def test_real_deribit_candles_are_never_replaced(monkeypatch):
+    res = {"ticks": [1796371200000], "open": [1.0], "high": [2.0], "low": [0.5], "close": [1.5], "volume": [3.0]}
+    monkeypatch.setattr(deribit, "_request", lambda *a, **k: res)
+    monkeypatch.setattr(spot_fallback, "ohlc", lambda *a, **k: pytest.fail("fallback used although Deribit answered"))
+    df = deribit.get_tradingview_ohlc("BTC-PERPETUAL", "1D", 0, NOW_MS, fallback=True)
+    assert df["close"].iloc[0] == 1.5 and not df.attrs.get("source")
+
+
+def test_fallback_never_raises_into_a_page(monkeypatch):
+    monkeypatch.setattr(deribit, "_request", lambda *a, **k: None)
+
+    def boom(*a, **k):
+        raise ValueError("bad")
+    monkeypatch.setattr(spot_fallback, "ohlc", boom)
+    assert deribit.get_tradingview_ohlc("BTC-PERPETUAL", "1D", 0, NOW_MS, fallback=True) is None
+
+
+def test_diagnostics_names_auth_and_last_call_without_secrets(monkeypatch):
+    monkeypatch.setenv("DERIBIT_CLIENT_ID", "id-SECRET-1")
+    monkeypatch.setenv("DERIBIT_CLIENT_SECRET", "sec-SECRET-2")
+    deribit.reset_auth()
+    deribit._auth_last = "HTTP 403 · Cloudflare bot check"
+    deribit._set_status(False, "HTTP 403 · Cloudflare access denied")
+    text = deribit.diagnostics()
+    assert "API key set but no token" in text and "Cloudflare bot check" in text
+    assert "Cloudflare access denied" in text and "SECRET" not in text
+    monkeypatch.delenv("DERIBIT_CLIENT_ID")
+    monkeypatch.delenv("DERIBIT_CLIENT_SECRET")
+    deribit.reset_auth()
+    assert "no API key set" in deribit.diagnostics()
+    deribit._set_status(True, "test reset")
+
+
+def test_dvol_error_carries_the_real_reason(monkeypatch):
+    deribit.reset_auth()
+    deribit._set_status(False, "HTTP 403 · Cloudflare bot check")
+    monkeypatch.setattr(deribit, "_request", lambda *a, **k: None)
+    with pytest.raises(RuntimeError) as ex:
+        deribit.get_dvol_page("BTC", "1D", 0, NOW_MS)
+    assert "HTTP 403 · Cloudflare bot check" in str(ex.value) and "no API key set" in str(ex.value)
+    deribit._set_status(True, "test reset")
+
+
+# ---------------------------------------------------------------- DVOL snapshots
+def _market(days=3, last="2026-12-05 02:30"):
+    ts = pd.date_range(end=pd.Timestamp(last, tz="UTC"), periods=days * 96, freq="15min")
+    return pd.DataFrame({"timestamp": ts, "BTC_dvol": [50.0 + i * 0.01 for i in range(len(ts))],
+                         "ETH_dvol": [60.0] * len(ts)})
+
+
+def test_snapshot_dvol_daily_is_last_row_per_utc_day_and_includes_today():
+    m = _market()
+    s = snapfallback.dvol_daily("BTC", now=datetime(2026, 12, 5, 2, 40, tzinfo=timezone.utc), df=m)
+    assert list(s.index)[-1] == pd.Timestamp("2026-12-05") and s.name == "BTC"
+    day4 = m[(m["timestamp"] >= "2026-12-04") & (m["timestamp"] < "2026-12-05")]
+    assert s.loc[pd.Timestamp("2026-12-04")] == day4["BTC_dvol"].iloc[-1]
+    assert s.loc[pd.Timestamp("2026-12-05")] == m["BTC_dvol"].iloc[-1]
+
+
+def test_snapshot_dvol_refuses_an_old_recorder():
+    with pytest.raises(RuntimeError, match="from 05 Dec 02:30 UTC"):
+        snapfallback.dvol_daily("BTC", now=datetime(2026, 12, 5, 12, 0, tzinfo=timezone.utc), df=_market())
+
+
+def test_data_hub_dvol_daily_falls_back_to_snapshots(monkeypatch):
+    def refused(*a, **k):
+        raise RuntimeError("Deribit DVOL BTC 1D: HTTP 403 (API key set but no token)")
+    monkeypatch.setattr(deribit, "dvol_history", refused)
+    want = pd.Series([70.0], index=pd.DatetimeIndex([pd.Timestamp("2026-12-05")], name="date"), name="BTC")
+    monkeypatch.setattr(snapfallback, "dvol_daily", lambda cur, **k: want)
+    assert data_hub.dvol_daily("BTC").iloc[-1] == 70.0
+
+
+def test_snapshot_days_the_committed_csv_already_has_are_not_repeated(monkeypatch, tmp_path):
+    (tmp_path / "vl_dvol.csv").write_text("date,DVOL_BTC,DVOL_BTC_UTC,DVOL_ETH,DVOL_ETH_UTC\n"
+                                          "2026-12-03,76.0,74.1,74.5,73.2\n2026-12-04,87.8,132.1,84.2,127.4\n")
+    monkeypatch.setattr(data_hub, "DATA_DIR", tmp_path)
+
+    def refused(*a, **k):
+        raise RuntimeError("Deribit DVOL BTC 1D: HTTP 403")
+    monkeypatch.setattr(deribit, "dvol_history", refused)
+    snap = pd.Series([74.4, 137.0, 102.4], name="BTC", index=pd.DatetimeIndex(
+        ["2026-12-03", "2026-12-04", "2026-12-05"], name="date"))
+    monkeypatch.setattr(snapfallback, "dvol_daily", lambda cur, **k: snap)
+    got = data_hub.dvol_daily("BTC")
+    assert list(got.index) == [pd.Timestamp("2026-12-05")] and got.iloc[0] == 102.4
+
+
+def test_data_hub_dvol_daily_error_names_both_failures(monkeypatch):
+    def refused(*a, **k):
+        raise RuntimeError("Deribit DVOL BTC 1D: HTTP 403 (API key set but no token)")
+
+    def no_snap(*a, **k):
+        raise RuntimeError("no recorded BTC DVOL snapshots")
+    monkeypatch.setattr(deribit, "dvol_history", refused)
+    monkeypatch.setattr(snapfallback, "dvol_daily", no_snap)
+    with pytest.raises(RuntimeError) as ex:
+        data_hub.dvol_daily("BTC")
+    assert "HTTP 403" in str(ex.value) and "no recorded BTC DVOL snapshots" in str(ex.value)
+
+
+def test_alert_text_has_the_real_error_not_a_bare_class_name(monkeypatch):
+    def refused(coin, days=800):
+        raise RuntimeError(f"Deribit DVOL {coin} 1D: HTTP 403 · Cloudflare bot check (no API key set)")
+    monkeypatch.setattr(data_hub, "dvol_daily", refused)
+    ds = dailyshot.load_dvol()
+    assert ds.errors and all("HTTP 403 · Cloudflare bot check" in e for e in ds.errors)
+    assert ds.errors[0].startswith("Deribit BTC: RuntimeError (")
+    assert ds.df.index.max() >= pd.Timestamp("2026-11-28")        # committed CSV still fills in
+
+
+# ---------------------------------------------------------------- BTC daily top-up
+def test_btc_daily_topup_labels_spot_fallback_and_reaches_today(tmp_path):
+    csv = tmp_path / "deribit_btc_daily.csv"
+    csv.write_text("timestamp,close\n2026-12-01 08:00:00,60137.5\n2026-12-02 08:00:00,56072.5\n"
+                   "2026-12-03 08:00:00,50483.5\n")
+
+    def get_ohlc(instrument, res, start_ms, end_ms):
+        return spot_fallback.ohlc(instrument, res, start_ms, end_ms, get=_bitstamp_get)
+
+    r = eco.fetch_deribit_btc_daily_topup(get_ohlc, now=datetime(2026, 12, 5, 2, 40, tzinfo=timezone.utc),
+                                          data_dir=tmp_path)
+    assert r.ok and r.source == "live"
+    assert pd.to_datetime(r.df["timestamp"]).max() == DAY
+    assert "Bitstamp BTC-USD spot" in r.origin and "Bitstamp" in r.message
+    old = r.df[pd.to_datetime(r.df["timestamp"]) == pd.Timestamp("2026-12-01 08:00")]
+    assert old["close"].iloc[0] == 60137.5                  # committed history kept as is
+    d3 = r.df[pd.to_datetime(r.df["timestamp"]) == pd.Timestamp("2026-12-03 08:00")]
+    assert d3["close"].iloc[0] == 50483.5                   # Deribit close not replaced by a spot one
+    assert len(r.df) == 4
+
+
+def test_btc_daily_topup_from_deribit_keeps_the_deribit_label(tmp_path):
+    (tmp_path / "deribit_btc_daily.csv").write_text("timestamp,close\n2026-12-03 08:00:00,50483.5\n")
+
+    def get_ohlc(instrument, res, start_ms, end_ms):
+        return pd.DataFrame({"timestamp": [pd.Timestamp("2026-12-04 08:00")], "close": [43755.5]})
+
+    r = eco.fetch_deribit_btc_daily_topup(get_ohlc, now=datetime(2026, 12, 5, 2, 40, tzinfo=timezone.utc),
+                                          data_dir=tmp_path)
+    assert r.origin.startswith("Deribit") and r.message.startswith("Deribit")
+
+
+def test_regime_top_up_names_the_spot_source(tmp_path):
+    csv = tmp_path / "regime_btc_ohlcv.csv"
+    csv.write_text("timestamp,open,high,low,close,volume\n2026-12-01 08:00:00,1,2,0.5,1.5,3\n"
+                   "2026-12-02 08:00:00,1,2,0.5,1.6,3\n")
+
+    def get_ohlc(instrument, res, start_ms, end_ms):
+        return spot_fallback.ohlc(instrument, res, start_ms, end_ms, get=_bitstamp_get)
+
+    df, source = regime.load_perp_ohlcv("BTC", 30, get_ohlc=get_ohlc, data_dir=tmp_path,
+                                        now=pd.Timestamp("2026-12-05 02:40", tz="UTC"))
+    assert "Bitstamp BTC-USD spot" in source and df.index.max() == pd.Timestamp("2026-12-03 08:00")
