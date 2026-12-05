@@ -586,12 +586,38 @@ def treasury_years(years, get=None, timeout: float = 8, workers: int = MAX_WORKE
 def dvol_daily(currency: str, days: int = 800) -> pd.Series:
     """Deribit DVOL daily closes (index = UTC date of the candle open), through
     ``lib.deribit`` (shared cache, rate limiter, pooled session, read-only auth).
-    Raises when Deribit returns nothing."""
+
+    If Deribit refuses the call (Streamlit Cloud IPs are sometimes blocked), the
+    last ~30 days come from the GitHub Actions recorder's 15-minute rows
+    (``lib.snapfallback.dvol_daily``: real Deribit values, today's included) and
+    the caller's committed CSV supplies the older days. Raises ``RuntimeError``
+    with Deribit's real reason when neither works."""
     from lib import deribit
     end = int(time.time() * 1000)
-    df = deribit.dvol_history(currency, "1D", end - int(days) * 86_400_000, end, ttl=DVOL_TTL)
-    if df is None or df.empty:
-        raise RuntimeError(f"Deribit DVOL {currency}: no rows")
+    err = None
+    try:
+        df = deribit.dvol_history(currency, "1D", end - int(days) * 86_400_000, end, ttl=DVOL_TTL)
+        if df is None or df.empty:
+            err = f"Deribit DVOL {currency}: no rows"
+    except RuntimeError as ex:
+        df, err = None, str(ex)
+    if err:
+        try:
+            from lib import snapfallback
+            snap = snapfallback.dvol_daily(currency)
+            # Days the committed CSV already has came straight from Deribit's own daily
+            # candles; a 15-minute sample would only be a slightly staler copy of them.
+            try:
+                col = read_csv("vl_dvol.csv").get(f"DVOL_{currency}_UTC")
+                last = col.dropna().index.max() if col is not None else None
+                if last is not None and pd.notna(last):
+                    newer = snap[snap.index > last]
+                    snap = newer if len(newer) else snap.iloc[-1:]
+            except Exception:  # noqa: BLE001 - unreadable CSV: keep every snapshot day
+                pass
+            return snap
+        except Exception as ex2:  # noqa: BLE001
+            raise RuntimeError(f"{err}; snapshot fallback failed: {str(ex2)[:120]}") from None
     idx = pd.to_datetime(df["ts"], unit="ms").dt.normalize()
     s = pd.Series(df["close"].astype(float).values, index=idx.values, name=currency)
     s = s[~s.index.duplicated(keep="last")].sort_index()

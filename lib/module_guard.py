@@ -70,9 +70,11 @@ def ensure(spec) -> list[str]:
 
 # The shared fetch layer, in dependency order, with the names pages rely on.
 def hub_spec():
-    from lib import deribit, data_hub
+    from lib import deribit, data_hub, snapfallback, spot_fallback
     return [
-        (deribit, ("dvol_history", "get_dvol_page", "POOL_MAXSIZE")),
+        (spot_fallback, ("ohlc", "fetch_hourly", "to_bars")),
+        (snapfallback, ("dvol_daily", "market_frame")),
+        (deribit, ("dvol_history", "get_dvol_page", "POOL_MAXSIZE", "diagnostics")),
         (data_hub, ("topup", "autorefresh_when_ready", "as_of_text", "clear_jobs", "job_info", "store_clear",
                     "fred_many", "fred_frame", "yahoo_many", "treasury_years", "dvol_daily",
                     "fetch_kalshi_fed_events", "parse_treasury_raw", "PROBE_TIMEOUT")),

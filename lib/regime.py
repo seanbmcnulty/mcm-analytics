@@ -139,13 +139,17 @@ def _paginate_ohlcv(instrument: str, start_ms: int, end_ms: int, get_ohlc) -> pd
         cur = nxt
     if not out:
         return pd.DataFrame(columns=["open", "high", "low", "close", "volume"])
+    spot = sorted({c.attrs["source"] for c in out if c.attrs.get("source")})
     df = pd.concat(out, ignore_index=True)
     df["timestamp"] = pd.to_datetime(df["timestamp"])
     if getattr(df["timestamp"].dt, "tz", None) is not None:
         df["timestamp"] = df["timestamp"].dt.tz_convert("UTC").dt.tz_localize(None)
     df = df.set_index("timestamp").sort_index()
     df = df[~df.index.duplicated(keep="last")]
-    return df[["open", "high", "low", "close", "volume"]].astype(float)
+    df = df[["open", "high", "low", "close", "volume"]].astype(float)
+    if spot:      # Deribit refused; lib/spot_fallback.py supplied the candles
+        df.attrs["spot_source"] = "; ".join(spot)
+    return df
 
 
 def load_perp_ohlcv(asset: str, days_back: int, *, get_ohlc=None, data_dir: Path | None = None,
@@ -160,7 +164,7 @@ def load_perp_ohlcv(asset: str, days_back: int, *, get_ohlc=None, data_dir: Path
     if instrument is None:
         raise RegimeDataError(f"Unsupported asset: {asset}")
     now_ts = _to_naive_utc(now if now is not None else pd.Timestamp.now(tz="UTC"))
-    getter = get_ohlc or deribit.get_tradingview_ohlc
+    getter = get_ohlc or (lambda *a: deribit.get_tradingview_ohlc(*a, fallback=True))
     csv = pd.DataFrame()
     path = ohlcv_csv_path(asset, data_dir)
     if allow_csv and path.exists():
@@ -189,14 +193,23 @@ def load_perp_ohlcv(asset: str, days_back: int, *, get_ohlc=None, data_dir: Path
     except Exception as exc:
         err = str(exc)
 
+    spot_src = live.attrs.get("spot_source")
+    if spot_src and not live.empty and not csv.empty:
+        # Spot stand-in: keep the committed Deribit candles, take only days after them.
+        live = live[live.index > csv.index.max()]
+        live.attrs["spot_source"] = spot_src
+        if live.empty:
+            err = f"{spot_src}: nothing newer than the committed OHLCV"
     if not live.empty:
+        spot_src = live.attrs.get("spot_source")
+        feed = spot_src or f"Deribit {instrument} 1D"
         if csv.empty:
             merged = live
-            source = f"Deribit {instrument} 1D (live)"
+            source = f"{feed} (live)"
         else:
             merged = pd.concat([csv[~csv.index.isin(live.index)], live]).sort_index()
             merged = merged[~merged.index.duplicated(keep="last")]
-            source = f"Deribit {instrument} 1D (committed history + live top-up)"
+            source = f"{feed} (committed history + live top-up)"
     elif not csv.empty:
         merged = csv
         why = err or (f"could not read CSV: {csv_err}" if csv_err else "live Deribit was not used")

@@ -122,6 +122,7 @@ _token_lock = threading.Lock()
 _token: dict | None = None           # access_token, refresh_token, expires_at
 _auth_fail_until = 0.0
 _auth_configured: bool | None = None  # memo of whether both secrets are present
+_auth_last = "no auth attempt yet"    # short reason of the latest /public/auth call (no secrets)
 
 
 def _usable_secret(v) -> str:
@@ -241,18 +242,28 @@ def _auth_call(params: dict) -> dict | None:
 
     A 200 whose granted scope still includes ``read_write`` is treated as
     failure — we would rather go unauthenticated than hold a write token.
+    The short reason (HTTP status or exception class, never the request
+    parameters) is kept in ``_auth_last`` for ``diagnostics()``.
     """
+    global _auth_last
     try:
         resp = _session().get(AUTH_URL, params=params, timeout=DEFAULT_TIMEOUT)
         if resp.status_code != 200:
+            _auth_last = _describe_response(resp)
             return None
         data = resp.json()
         result = data.get("result") if isinstance(data, dict) else None
         if isinstance(result, dict) and result.get("access_token"):
             if not _scope_is_read_only(result.get("scope")):
+                _auth_last = "granted scope was not read-only"
                 return None
+            _auth_last = "ok"
             return result
-    except Exception:  # noqa: BLE001
+        err = data.get("error") if isinstance(data, dict) else None
+        _auth_last = (f"{err.get('message', 'error')} (code {err.get('code', '?')})"[:120]
+                      if isinstance(err, dict) else "200 without a token")
+    except Exception as e:  # noqa: BLE001
+        _auth_last = _exc_reason(e) if isinstance(e, requests.RequestException) else type(e).__name__
         return None
     return None
 
@@ -394,6 +405,23 @@ def last_status() -> dict:
         out = dict(_last_status)
     out["breaker_open"] = time.time() < _breaker_until
     return out
+
+
+def diagnostics() -> str:
+    """One line for page alerts: the real reason Deribit calls are failing.
+
+    Auth state and the last network outcome only; never keys, tokens or URLs."""
+    st = last_status()
+    try:
+        configured = credentials_configured()
+    except Exception:  # noqa: BLE001
+        configured = False
+    auth = ("no API key set" if not configured else
+            "API key token ok" if auth_status().get("working") else
+            f"API key set but no token (last auth: {_auth_last})")
+    last = st.get("reason") or "no request yet"
+    extra = " · breaker open" if st.get("breaker_open") else ""
+    return f"{auth}; last call: {last}{extra}"
 
 
 def reset_breaker():
@@ -640,12 +668,29 @@ def get_instruments(currency: str, kind: str = "option",
 
 
 def get_tradingview_ohlc(instrument_name: str, resolution: str | int,
-                         start_ms: int, end_ms: int) -> pd.DataFrame | None:
+                         start_ms: int, end_ms: int, fallback: bool = False) -> pd.DataFrame | None:
     """
     Get OHLC candles from Deribit's tradingview endpoint.
     resolution: 1, 3, 5, 10, 15, 30, 60, 120, 180, 360, 720, 1D
     Returns DataFrame with columns: timestamp, open, high, low, close, volume
+
+    ``fallback=True`` (opt-in) makes a failed Deribit call for BTC-PERPETUAL or
+    ETH-PERPETUAL fall back to free hourly spot candles (``lib.spot_fallback``:
+    Bitstamp, Coinbase, Kraken) for whole-hour resolutions over at most 120 days.
+    The frame then carries ``df.attrs["source"]``; real Deribit candles never do.
     """
+    df = _tradingview_ohlc(instrument_name, resolution, start_ms, end_ms)
+    if df is not None or not fallback:
+        return df
+    try:
+        from lib import spot_fallback
+        return spot_fallback.ohlc(instrument_name, resolution, start_ms, end_ms)
+    except Exception:  # noqa: BLE001 - the fallback must never raise into a page
+        return None
+
+
+def _tradingview_ohlc(instrument_name: str, resolution: str | int,
+                      start_ms: int, end_ms: int) -> pd.DataFrame | None:
     result = _request("get_tradingview_chart_data", {
         "instrument_name": instrument_name,
         "resolution": str(resolution),
@@ -715,7 +760,8 @@ def get_dvol_page(currency: str, resolution: str | int, start_ms: int, end_ms: i
     }, ttl=ttl)
     if not isinstance(result, dict) or "data" not in result:
         err = (result or {}).get("error") if isinstance(result, dict) else None
-        raise RuntimeError(f"Deribit DVOL {currency} {resolution}: {err or last_status().get('reason') or 'no result'}")
+        raise RuntimeError(f"Deribit DVOL {currency} {resolution}: "
+                           f"{err or last_status().get('reason') or 'no result'} ({diagnostics()})")
     return result
 
 

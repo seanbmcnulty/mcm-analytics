@@ -151,6 +151,32 @@ def latest_market(asset: str, now: datetime | None = None) -> tuple[dict, pd.Tim
     return out, ts
 
 
+def dvol_daily(asset: str, now: datetime | None = None, df: pd.DataFrame | None = None) -> pd.Series:
+    """Daily DVOL closes from the 15-minute recorder rows (about the last 30 days).
+
+    Index is the UTC date, like ``lib.data_hub.dvol_daily``; each value is the
+    last recorded DVOL of that UTC day, so today's value is the newest row. Real
+    Deribit values read from the ``snapshots`` branch (not blocked from Streamlit
+    Cloud), never interpolated. Raises ``RuntimeError`` when the recorder has no
+    recent DVOL (older than ``MAX_AGE_H``)."""
+    frame = df if df is not None else market_frame()
+    col = f"{asset}_dvol"
+    if frame is None or col not in frame:
+        raise RuntimeError(f"no recorded {asset} DVOL snapshots")
+    rows = frame[frame[col].notna() & (frame[col] > 0)]
+    if rows.empty:
+        raise RuntimeError(f"no recorded {asset} DVOL snapshots")
+    now = now or datetime.now(timezone.utc)
+    newest = rows["timestamp"].iloc[-1]
+    if (pd.Timestamp(now) - newest) > pd.Timedelta(hours=MAX_AGE_H):
+        raise RuntimeError(f"newest {asset} DVOL snapshot is from {newest:%d %b %H:%M} UTC")
+    day = rows["timestamp"].dt.tz_convert("UTC").dt.tz_localize(None).dt.normalize()
+    s = pd.Series(rows[col].astype(float).values, index=day.values, name=asset)
+    s = s.groupby(level=0).last().sort_index()
+    s.index.name = "date"
+    return s
+
+
 def market_value(asset: str, field: str) -> float | None:
     """One market field from the latest snapshot, marking the thread as using snapshot data."""
     vals, ts = latest_market(asset)

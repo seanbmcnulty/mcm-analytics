@@ -465,8 +465,16 @@ def fetch_deribit_btc_daily(get_ohlc, start: str = DERIBIT_BTC_DAILY_START,
                     out.append(df)
                 cur = nxt
             if out:
+                spot = {d.attrs.get("source") for d in out if d is not None and d.attrs.get("source")}
                 px = pd.concat(out).drop_duplicates("timestamp")[["timestamp", "close"]]
                 px = px.sort_values("timestamp").reset_index(drop=True)
+                if spot:
+                    # Deribit refused and the getter fell back to free spot candles.
+                    name = "; ".join(sorted(spot))
+                    return FetchResult(
+                        px, "live", name, fetched_at, _as_of(px, "timestamp"), True,
+                        f"{name}: {len(px)} daily closes cut at Deribit's 08:00 UTC day.",
+                    )
                 return FetchResult(
                     px, "live", origin, fetched_at, _as_of(px, "timestamp"), True,
                     f"Deribit {len(px)} daily closes.",
@@ -525,10 +533,17 @@ def fetch_deribit_btc_daily_topup(get_ohlc, now=None, data_dir: Path | None = No
                            f"Deribit top-up failed ({recent.message}); using data/{DERIBIT_BTC_DAILY_CSV}.")
     old = base.df.assign(timestamp=pd.to_datetime(base.df["timestamp"]))
     new = recent.df.assign(timestamp=pd.to_datetime(recent.df["timestamp"]))
+    if not recent.origin.startswith("Deribit"):
+        # Spot stand-in: keep the committed Deribit closes, take only the days after them.
+        new = new[new["timestamp"] > pd.to_datetime(base.df["timestamp"]).max()]
+        if new.empty:
+            return FetchResult(base.df, "csv", base.origin, base.fetched_at, base.as_of, True,
+                               f"{recent.origin}: nothing newer than data/{DERIBIT_BTC_DAILY_CSV}; using the CSV.")
     px = (pd.concat([old[old["timestamp"] < new["timestamp"].min()], new])
           .drop_duplicates("timestamp", keep="last").sort_values("timestamp").reset_index(drop=True))
+    label = "Deribit" if recent.origin.startswith("Deribit") else recent.origin
     return FetchResult(px, "live", recent.origin, recent.fetched_at, _as_of(px, "timestamp"), True,
-                       f"Deribit {len(px)} daily closes (data/{DERIBIT_BTC_DAILY_CSV} + "
+                       f"{label} {len(px)} daily closes (data/{DERIBIT_BTC_DAILY_CSV} + "
                        f"{len(new)} live from {start}).")
 
 
