@@ -193,8 +193,9 @@ def test_bundled_csv_has_october_reference_nfp_and_is_not_stale():
     assert len(sep_cpi) == 1 and float(sep_cpi.iloc[0]["actual"]) == 3.7
     nov = raw[(raw["date"] == "2026-12-04") & (raw["event"] == "NFP")]
     assert len(nov) == 1
-    assert pd.isna(nov.iloc[0]["actual"]) or str(nov.iloc[0]["actual"]).strip() == ""
+    assert float(nov.iloc[0]["actual"]) == -6
     assert float(nov.iloc[0]["consensus"]) == 90
+    assert float(nov.iloc[0]["prior"]) == 165
     missing = mc.missing_released_actuals(raw, TODAY)
     keys = {(m["date"], m["event"]) for m in missing}
     assert ("2026-11-06", "NFP") not in keys
@@ -202,13 +203,19 @@ def test_bundled_csv_has_october_reference_nfp_and_is_not_stale():
     assert ("2026-12-04", "NFP") not in keys
 
 
-def test_november_nfp_auto_fills_once_fred_has_the_print():
-    """After the 4 Dec 2026 release, PAYEMS for 2026-11 makes the actual appear
-    without a hand edit of the CSV."""
+def test_november_nfp_auto_fills_once_fred_has_the_print(tmp_path):
+    """If the bundled row is still blank, PAYEMS for 2026-11 fills the actual
+    without a hand edit. First prints already on file are left alone."""
+    raw = pd.read_csv(CSV)
+    blank = raw.copy()
+    mask = (blank["date"].astype(str) == "2026-12-04") & (blank["event"] == "NFP")
+    blank.loc[mask, "actual"] = float("nan")
+    path = tmp_path / "calendar.csv"
+    blank.to_csv(path, index=False)
     payems = dict(PAYEMS)
     payems["2026-11"] = 159293.0 + 80  # +80k invented only inside this test
     df, meta = mc.refresh_calendar(
-        CSV, today=date(2026, 12, 4),
+        path, today=date(2026, 12, 4),
         payems=payems, cpi={k: v for k, v in CPI.items() if v is not None},
         forecasts=[], fetch_live=False,
     )
@@ -216,6 +223,14 @@ def test_november_nfp_auto_fills_once_fred_has_the_print():
     assert float(nov["actual"]) == 80
     assert nov["reference_month"] == "Nov 2026"
     assert any(a["date"] == "2026-12-04" and a["event"] == "NFP" for a in meta["added_actuals"])
+
+    kept, _ = mc.refresh_calendar(
+        CSV, today=date(2026, 12, 5),
+        payems=payems, cpi={k: v for k, v in CPI.items() if v is not None},
+        forecasts=[], fetch_live=False,
+    )
+    first = kept[(kept["date"] == pd.Timestamp("2026-12-04")) & (kept["event"] == "NFP")].iloc[0]
+    assert float(first["actual"]) == -6
 
 
 def test_load_macro_calendar_accepts_the_updated_csv():
@@ -225,3 +240,20 @@ def test_load_macro_calendar_accepts_the_updated_csv():
     oct_nfp = cal[(cal["date"] == pd.Timestamp("2026-11-06")) & (cal["event"] == "NFP")]
     assert len(oct_nfp) == 1
     assert float(oct_nfp.iloc[0]["actual"]) == 165
+
+
+def test_calendar_builder_ensures_pandas_when_actions_env_omits_it():
+    """The weekly job used to install only requests; ensure_pandas must exist
+    and be a no-op here (pandas is already installed)."""
+    import importlib.util
+    from pathlib import Path
+    import sys
+    path = Path(__file__).resolve().parents[1] / "tools" / "build_macro_calendar.py"
+    assert "def ensure_pandas" in path.read_text(encoding="utf-8")
+    name = "mcm_build_macro_calendar_testmod"
+    sys.modules.pop(name, None)
+    spec = importlib.util.spec_from_file_location(name, path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    mod.ensure_pandas()
+    import pandas  # noqa: F401

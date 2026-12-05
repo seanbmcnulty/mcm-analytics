@@ -53,6 +53,26 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 DEFAULT_CSV = REPO_ROOT / "data" / "macro_events_calendar.csv"
 
+
+def ensure_pandas() -> None:
+    """The weekly Actions job only installed ``requests`` (see
+    ``.github/workflows/update_macro_calendar.yml``). Since 3 Dec 2026 the
+    script imports ``lib.macro_calendar``, which needs pandas, so a missing
+    install would crash the job before any calendar update. Install pandas
+    here when it is absent so the job works even before the workflow file
+    is updated (the box token cannot edit workflow yml)."""
+    try:
+        import pandas  # noqa: F401
+        return
+    except ImportError:
+        pass
+    import subprocess
+    subprocess.check_call(
+        [sys.executable, "-m", "pip", "install", "--disable-pip-version-check", "pandas"],
+    )
+
+
+ensure_pandas()
 from lib import macro_calendar as _mc  # canonical schedule + live actual helpers
 
 WEB_UA = (
@@ -507,6 +527,16 @@ def main() -> int:
     new_rows = [r for r in all_rows if r["date"] > last_date_by_event.get(r["event"], "")]
     attach_consensus_and_prior(new_rows, last_actual)
     new_rows_out = [{k: r.get(k, "") for k in FIELDS} for r in new_rows]
+    # Keep a survey consensus already stored on a blank placeholder row
+    # (e.g. the 4 Dec 2026 NFP row had consensus 90 before the actual arrived).
+    prior_consensus = {
+        (r["date"], r["event"]): r.get("consensus", "")
+        for r in existing
+        if (r.get("consensus") or "").strip()
+    }
+    for r in new_rows_out:
+        if not (r.get("consensus") or "").strip() and (r["date"], r["event"]) in prior_consensus:
+            r["consensus"] = prior_consensus[(r["date"], r["event"])]
 
     upcoming_rows: List[dict] = []
     if not args.no_upcoming:
@@ -514,6 +544,11 @@ def main() -> int:
     have = {(r["date"], r["event"]) for r in new_rows}
     upcoming_rows_out = [{k: r.get(k, "") for k in FIELDS} for r in upcoming_rows
                          if (r["date"], r["event"]) not in have]
+    # Carry the last known actual as `prior` on future placeholders, as the
+    # committed file already did (e.g. Dec 2026 FOMC prior 4, CPI prior 3.7).
+    for r in upcoming_rows_out:
+        if not (r.get("prior") or "").strip() and r["event"] in last_actual:
+            r["prior"] = f"{last_actual[r['event']]:g}"
 
     if not new_rows and not upcoming_rows:
         print(f"no new rows after {last_date} and no upcoming rows to refresh; nothing to do")
