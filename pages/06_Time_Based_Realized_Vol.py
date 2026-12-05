@@ -40,13 +40,20 @@ import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
 
-from lib.deribit import get_tradingview_ohlc
 from lib import deribit, spot_fallback
 from lib import blast, freshness
 from lib import cache as cache_lib
 from lib.constants import ASSET_CONFIG, ASSET_COLORS, PLOTLY_LAYOUT
 from lib.telegram import send_message, send_photo, is_configured
 from lib import fx_style
+from lib import module_guard
+
+# Streamlit Cloud can keep the pre-deploy lib.spot_fallback in memory (hourly
+# candles only). Require the sub-hour names so that module is reloaded; then
+# re-bind get_tradingview_ohlc so we don't keep a stale function object.
+module_guard.ensure(module_guard.hub_spec())
+from lib.deribit import get_tradingview_ohlc  # noqa: E402
+from lib import deribit, spot_fallback  # noqa: E402
 
 # ---------------------------------------------------------------------------
 # Page config
@@ -326,6 +333,13 @@ def _cache_key(asset: str, lookback: str, interval: str) -> str:
     return f"{_CACHE_SCHEMA_VERSION}|{asset.upper()}|{lookback}|{interval}"
 
 
+
+def _spot_error_suffix() -> str:
+    """Bitstamp/Coinbase/Kraken errors, if the spot fallback also failed."""
+    sf = spot_fallback.last_used()
+    errs = [e for e in (sf.get("errors") or []) if e]
+    return ("; spot fallback: " + "; ".join(errs[:6])) if errs else ""
+
 def load_klines_for_intervals(
     asset: str, lookback: str, intervals: List[str],
     force_refresh: bool = False, include_live_bar_fn=None,
@@ -387,6 +401,13 @@ def load_klines_for_intervals(
         }
         chunk_specs.extend(specs)
 
+    if chunk_specs and deribit.cloudflare_blocked():
+        try:
+            inst = chunk_specs[0][0]
+            spot_fallback.warmup(inst, min(s[2] for s in chunk_specs), max(s[3] for s in chunk_specs))
+        except Exception:  # noqa: BLE001
+            pass
+
     fetched = _fetch_chunks_parallel(chunk_specs) if chunk_specs else {}
 
     for interval, plan in pending.items():
@@ -394,7 +415,8 @@ def load_klines_for_intervals(
         try:
             df = _assemble_klines([fetched.get(s) for s in plan["specs"]], plan["bar_ms"])
             if df.empty:
-                raise RuntimeError(f"No candles returned for {instrument} ({interval}); {deribit.diagnostics()}")
+                raise RuntimeError(f"No candles returned for {instrument} ({interval}); {deribit.diagnostics()}"
+                                   + _spot_error_suffix())
             df = df[(df["open_time"] >= plan["start_ms"]) & (df["open_time"] < plan["filter_end_ms"])].copy()
             if df.empty:
                 raise RuntimeError(f"No candles in requested window for {instrument} ({interval})")
@@ -1649,8 +1671,9 @@ with st.spinner("Loading comparison dataset from Deribit across selected frequen
 
 _sf = spot_fallback.last_used()
 if _sf.get("source") and time.time() - _sf["at"] < 900:
+    ver = _sf.get("version") or spot_fallback.FALLBACK_VERSION
     st.info(f"Deribit did not answer for some requests, so those bars come from {_sf['source']} spot candles "
-            "(a close proxy for the perpetual, a few tenths of a percent apart).")
+            f"(a close proxy for the perpetual, a few tenths of a percent apart; fallback v{ver}).")
 if not lookback_data:
     st.error("No successful datasets for any lookback window. Deribit may be unreachable right now"
              f" ({deribit.diagnostics()}).")

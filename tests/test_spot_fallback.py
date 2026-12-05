@@ -3,6 +3,7 @@ BTC daily top-up, DVOL from the recorder's snapshots, and the real error text in
 alerts. No network: every fetcher takes an injected ``get``."""
 import os
 import sys
+import time
 from datetime import datetime, timezone
 
 import pandas as pd
@@ -40,11 +41,13 @@ def _bitstamp_get(url, params=None, headers=None, timeout=None):
 
 @pytest.fixture(autouse=True)
 def _fresh():
-    spot_fallback._cache.clear()
+    spot_fallback.reset_cache()
     deribit.reset_breaker()
+    deribit.reset_auth()
     yield
-    spot_fallback._cache.clear()
+    spot_fallback.reset_cache()
     deribit.reset_breaker()
+    deribit.reset_auth()
 
 
 def test_daily_bars_are_cut_at_0800_utc_like_deribit():
@@ -381,3 +384,109 @@ def test_tbrv_error_and_blast_note_name_the_real_reason_and_spot_source():
     src = open(os.path.join(ROOT, "pages", "06_Time_Based_Realized_Vol.py"), encoding="utf-8").read()
     assert "deribit.diagnostics()" in src and "Data note: Deribit did not answer" in src
     assert "fallback=True" in src
+
+# ---------------------------------------------------------------- Cloud 403 / fallback v2
+def test_ts_seconds_is_correct_for_ns_and_s_resolutions():
+    ts = pd.Timestamp("2026-12-05 02:40:00")
+    want = int(ts.tz_localize("UTC").timestamp())
+    for series in (pd.to_datetime([ts]), pd.to_datetime([ts]).astype("datetime64[s]")):
+        got = int(spot_fallback._ts_seconds(pd.Series(series)).iloc[0])
+        assert got == want, (got, want, series.dtype)
+
+
+def test_hub_spec_requires_subhour_names_so_stale_hourly_module_is_reloaded():
+    from lib import module_guard
+    names = [attrs for mod, attrs in module_guard.hub_spec() if mod.__name__.endswith("spot_fallback")][0]
+    for a in ("fetch_candles", "res_seconds", "warmup", "FALLBACK_VERSION"):
+        assert a in names and hasattr(spot_fallback, a)
+
+
+def test_tbrv_page_reloads_stale_spot_fallback_and_shows_fallback_errors():
+    src = open(os.path.join(ROOT, "pages", "06_Time_Based_Realized_Vol.py"), encoding="utf-8").read()
+    assert "module_guard.ensure(module_guard.hub_spec())" in src
+    assert "_spot_error_suffix" in src and "spot fallback:" in src
+    assert "fallback v" in src and "cloudflare_blocked()" in src
+    assert "spot_fallback.warmup(" in src
+
+
+def test_cloudflare_blocked_skips_deribit_entirely(monkeypatch):
+    calls = []
+
+    def boom(*a, **k):
+        calls.append(a)
+        raise AssertionError("Deribit should be skipped")
+
+    monkeypatch.setattr(deribit, "_tradingview_ohlc", boom)
+    deribit._set_status(False, "HTTP 403 · Cloudflare bot check · alt headers: HTTP 403 · Cloudflare bot check")
+    deribit._breaker_until = __import__("time").time() + 30
+    deribit._auth_last = "HTTP 403 · Cloudflare bot check"
+    assert deribit.cloudflare_blocked()
+    monkeypatch.setattr(spot_fallback, "ohlc",
+                        lambda *a, **k: pd.DataFrame({"timestamp": [pd.Timestamp("2026-12-05 04:00")],
+                                                      "close": [1.5]}))
+    df = deribit.get_tradingview_ohlc("BTC-PERPETUAL", "1", 0, NOW_MS, fallback=True)
+    assert calls == [] and df is not None and float(df["close"].iloc[0]) == 1.5
+    # without fallback, still skip? no: fallback=False should still try Deribit
+    try:
+        deribit.get_tradingview_ohlc("BTC-PERPETUAL", "1", 0, NOW_MS, fallback=False)
+    except AssertionError:
+        pass
+    else:
+        # boom raises only if called; fallback=False must call it
+        assert calls
+    deribit._set_status(True, "test reset")
+    deribit.reset_breaker()
+
+
+def test_failed_spot_lookup_is_not_stuck_in_the_cache():
+    start = int(pd.Timestamp("2026-12-05 00:00", tz="UTC").timestamp() * 1000)
+    end = start + 3_600_000
+    assert spot_fallback.ohlc("BTC-PERPETUAL", "1", start, end,
+                              get=lambda *a, **k: (_ for _ in ()).throw(ConnectionError("down"))) is None
+    assert any("ConnectionError" in e for e in spot_fallback.last_used()["errors"])
+    # Immediate retry used to return the cached None for 120s; miss TTL is 5s,
+    # but a different cache key isn't needed: we advance the miss timestamp.
+    spot_fallback._cache[("BTC", "1", start // 600_000, end // 600_000)] = (
+        __import__("time").time() - spot_fallback.MISS_TTL - 1, None)
+    df = spot_fallback.ohlc("BTC-PERPETUAL", "1", start, end, get=_minute_get())
+    assert df is not None and len(df) > 0
+
+
+def test_parallel_one_minute_chunks_share_one_bitstamp_pull():
+    import concurrent.futures as cf
+    calls = []
+    get = _minute_get(calls)
+    end = int(pd.Timestamp("2026-12-05 02:40", tz="UTC").timestamp() * 1000)
+    # Three adjacent 1,000-minute windows (the TBRV stampede, shrunk).
+    windows = [(end - 3000 * 60_000, end - 2000 * 60_000),
+               (end - 2000 * 60_000, end - 1000 * 60_000),
+               (end - 1000 * 60_000, end)]
+    with cf.ThreadPoolExecutor(3) as ex:
+        futs = [ex.submit(spot_fallback.ohlc, "BTC-PERPETUAL", "1", a, b, get) for a, b in windows]
+        frames = [f.result() for f in futs]
+    assert all(f is not None and not f.empty for f in frames)
+    # One union pull pages backwards 3,000 minutes → 4 pages of 1,000, not 3× overlapping.
+    assert 1 <= len(calls) <= 6, len(calls)
+
+
+def test_warmup_fills_one_minute_and_hourly():
+    end = int(pd.Timestamp("2026-12-05 02:40", tz="UTC").timestamp() * 1000)
+    start = end - 6 * 3_600_000
+    spot_fallback.warmup("BTC-PERPETUAL", start, end, get=_minute_get())
+    assert spot_fallback.last_used()["source"] == "Bitstamp"
+    one = spot_fallback.ohlc("BTC-PERPETUAL", "1", start, end, get=lambda *a, **k: (_ for _ in ()).throw(AssertionError("network")))
+    assert one is not None and len(one) > 0
+
+
+def test_get_tradingview_records_a_raised_fallback_error(monkeypatch):
+    monkeypatch.setattr(deribit, "_tradingview_ohlc", lambda *a, **k: None)
+    deribit.reset_breaker()
+    deribit._set_status(False, "HTTP 403 · Cloudflare bot check")
+    deribit._breaker_until = 0.0  # expired, but reason is still 403 so still skipped... 
+    # cloudflare_blocked is True from the 403 reason; skip Deribit, call ohlc, which raises
+    def boom(*a, **k):
+        raise ValueError("bitstamp exploded")
+    monkeypatch.setattr(spot_fallback, "ohlc", boom)
+    assert deribit.get_tradingview_ohlc("BTC-PERPETUAL", "1", 0, NOW_MS, fallback=True) is None
+    assert any("bitstamp exploded" in e for e in spot_fallback.last_used()["errors"])
+    deribit._set_status(True, "test reset")

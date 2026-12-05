@@ -407,6 +407,20 @@ def last_status() -> dict:
     return out
 
 
+def cloudflare_blocked() -> bool:
+    """True when Deribit (or Cloudflare in front of it) has just refused us.
+
+    Used to skip further Deribit attempts and go straight to the spot fallback,
+    so a 403 does not stall a page that already has a working alternative.
+    Looks at the circuit breaker, the last HTTP reason, and the last auth
+    outcome (never tokens or keys)."""
+    if time.time() < _breaker_until:
+        return True
+    st = last_status()
+    text = f"{st.get('reason') or ''} {_auth_last or ''}"
+    return any(k in text for k in ("403", "451", "Cloudflare", "access denied"))
+
+
 def diagnostics() -> str:
     """One line for page alerts: the real reason Deribit calls are failing.
 
@@ -675,17 +689,25 @@ def get_tradingview_ohlc(instrument_name: str, resolution: str | int,
     Returns DataFrame with columns: timestamp, open, high, low, close, volume
 
     ``fallback=True`` (opt-in) makes a failed Deribit call for BTC-PERPETUAL or
-    ETH-PERPETUAL fall back to free hourly spot candles (``lib.spot_fallback``:
-    Bitstamp, Coinbase, Kraken) for whole-hour resolutions over at most 120 days.
+    ETH-PERPETUAL fall back to free spot candles (``lib.spot_fallback``:
+    Bitstamp, Coinbase, Kraken) for every tradingview resolution (1m through 1D)
+    over at most 120 days. If Cloudflare has already refused us (HTTP 403 / the
+    breaker is open), Deribit is skipped entirely so the page does not stall.
     The frame then carries ``df.attrs["source"]``; real Deribit candles never do.
     """
-    df = _tradingview_ohlc(instrument_name, resolution, start_ms, end_ms)
+    skip = fallback and cloudflare_blocked()
+    df = None if skip else _tradingview_ohlc(instrument_name, resolution, start_ms, end_ms)
     if df is not None or not fallback:
         return df
     try:
         from lib import spot_fallback
         return spot_fallback.ohlc(instrument_name, resolution, start_ms, end_ms)
-    except Exception:  # noqa: BLE001 - the fallback must never raise into a page
+    except Exception as ex:  # noqa: BLE001 - the fallback must never raise into a page
+        try:
+            from lib import spot_fallback
+            spot_fallback.record_error(f"{type(ex).__name__}: {str(ex)[:120]}")
+        except Exception:  # noqa: BLE001
+            pass
         return None
 
 
