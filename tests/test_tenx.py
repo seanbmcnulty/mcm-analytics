@@ -234,12 +234,12 @@ def test_builders_run_through_latest_close():
     assert st_tri["date"] == last["BTC"] and st_rsi["date"] == last["BTC"]
     assert st_gold["date"] == last["GOLD"]
     # pair_frame is on Coinbase trading days
-    assert st_coin["date"] == last["COIN"]
+    both = pr.df[["BTC", "COIN"]].dropna().index.max()      # a day Yahoo has only one of is not a pair day
+    assert st_coin["date"] == both
 
     ext = pr.df.copy()
-    nxt_btc = last["BTC"] + pd.Timedelta(days=3)
-    nxt_gold = last["GOLD"] + pd.Timedelta(days=3)
-    nxt_coin = last["COIN"] + pd.Timedelta(days=3)
+    # one shared future day: the data Action can leave a day with Gold and COIN but no BTC yet
+    nxt_btc = nxt_gold = nxt_coin = max(last.values()) + pd.Timedelta(days=3)
     ext.loc[nxt_btc, "BTC"] = float(pr.df["BTC"].dropna().iloc[-1]) * 1.01
     ext.loc[nxt_gold, "GOLD"] = float(pr.df["GOLD"].dropna().iloc[-1]) * 1.01
     ext.loc[nxt_coin, ["COIN", "BTC"]] = [

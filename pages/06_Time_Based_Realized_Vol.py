@@ -110,11 +110,13 @@ MATRIX_METRIC_OPTIONS = {
     "RK/PA RV (%)": "RK/PA RV (%)",
 }
 
-# Deribit's tradingview endpoint isn't documented with a hard per-call candle
-# cap; chunk conservatively (same order of magnitude as Binance's 1000-candle
-# cap) so a 1m/30d request (43,200 candles) doesn't risk a silently truncated
-# single response.
-_MAX_BARS_PER_CALL = 1000
+# Deribit's get_tradingview_chart_data answers at most 5,000 candles per call and,
+# when the window holds more, silently returns only the NEWEST 5,000 (checked
+# 5 Dec 2026: a 43,200-bar 1m window comes back as 5,001 bars). Chunks must stay
+# under that. They used to be 1,000 bars, which made a 30-day all-frequency load
+# 67 requests inside a few seconds; from Streamlit Cloud's shared IPs that burst
+# is what Deribit / Cloudflare refused. 4,500 bars cuts it to 16 requests.
+_MAX_BARS_PER_CALL = 4500
 
 _CACHE_SCHEMA_VERSION = "v1_deribit_perp"
 _SNAP_KEY = f"_tbrv_last_good_snapshots_{_CACHE_SCHEMA_VERSION}"
@@ -273,8 +275,8 @@ def _fetch_chunks_parallel(
     if not chunk_specs:
         return results
     with concurrent.futures.ThreadPoolExecutor(max_workers=min(max_workers, len(chunk_specs))) as ex:
-        # fallback=True: whole-hour and daily chunks use free spot candles when Deribit
-        # refuses (lib/spot_fallback.py); 1m-30m chunks stay None, as before.
+        # fallback=True: every interval uses free spot candles (Bitstamp, Coinbase,
+        # Kraken) when Deribit refuses (lib/spot_fallback.py).
         future_map = {ex.submit(get_tradingview_ohlc, *spec, fallback=True): spec for spec in chunk_specs}
         for fut in concurrent.futures.as_completed(future_map):
             spec = future_map[fut]
@@ -392,7 +394,7 @@ def load_klines_for_intervals(
         try:
             df = _assemble_klines([fetched.get(s) for s in plan["specs"]], plan["bar_ms"])
             if df.empty:
-                raise RuntimeError(f"No candles returned for {instrument} ({interval})")
+                raise RuntimeError(f"No candles returned for {instrument} ({interval}); {deribit.diagnostics()}")
             df = df[(df["open_time"] >= plan["start_ms"]) & (df["open_time"] < plan["filter_end_ms"])].copy()
             if df.empty:
                 raise RuntimeError(f"No candles in requested window for {instrument} ({interval})")
@@ -1390,6 +1392,8 @@ def send_time_based_rv_report_to_telegram(
         f"Best for long gamma (highest composite RV): <b>{top['Interval']}</b> ({top[metric_col]:.2f}%)\n"
         f"Best for short gamma (lowest composite RV): <b>{low['Interval']}</b> ({low[metric_col]:.2f}%)\n"
         f"Time: {fx_style.local_now():%Y-%m-%d %H:%M} {fx_style.DISPLAY_TZ_LABEL}"
+        + (f"\nData note: Deribit did not answer; some bars are {_sf['source']} spot candles."
+           if (_sf := spot_fallback.last_used()).get("source") and time.time() - _sf["at"] < 900 else "")
     ):
         stats["sent"] += 1
     ok = True
@@ -1645,8 +1649,8 @@ with st.spinner("Loading comparison dataset from Deribit across selected frequen
 
 _sf = spot_fallback.last_used()
 if _sf.get("source") and time.time() - _sf["at"] < 900:
-    st.info(f"Deribit did not answer, so whole-hour and daily intervals use {_sf['source']} spot candles "
-            "(a close proxy for the perpetual). Intervals under 1h need Deribit and are skipped.")
+    st.info(f"Deribit did not answer for some requests, so those bars come from {_sf['source']} spot candles "
+            "(a close proxy for the perpetual, a few tenths of a percent apart).")
 if not lookback_data:
     st.error("No successful datasets for any lookback window. Deribit may be unreachable right now"
              f" ({deribit.diagnostics()}).")
