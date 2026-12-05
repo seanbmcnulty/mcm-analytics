@@ -61,9 +61,9 @@ def test_daily_bars_are_cut_at_0800_utc_like_deribit():
     assert b["volume"] == 19.0           # 08:00 .. 02:00 next day = 19 hourly candles
 
 
-def test_unsupported_resolutions_return_none_not_made_up_bars():
+def test_resolutions_deribit_does_not_offer_return_none_not_made_up_bars():
     h = pd.DataFrame({"timestamp": _hours(), "open": 1.0, "high": 2.0, "low": 0.5, "close": 1.5, "volume": 1.0})
-    for res in ("1", "5", "15", "30", "90", "1440"):
+    for res in ("2", "4", "90", "240", "1440", "x"):
         assert spot_fallback.to_bars(h, res) is None
     assert spot_fallback.ohlc("SOL-PERPETUAL", "1D", NOW_MS - 86_400_000, NOW_MS, get=_bitstamp_get) is None
 
@@ -279,3 +279,105 @@ def test_regime_top_up_names_the_spot_source(tmp_path):
     df, source = regime.load_perp_ohlcv("BTC", 30, get_ohlc=get_ohlc, data_dir=tmp_path,
                                         now=pd.Timestamp("2026-12-05 02:40", tz="UTC"))
     assert "Bitstamp BTC-USD spot" in source and df.index.max() == pd.Timestamp("2026-12-03 08:00")
+
+
+# ---------------------------------------------------------------- sub-hour bars (Time Based RV)
+def _minute_get(calls=None):
+    """Fake Bitstamp like the real one: the NEWEST ``limit`` candles at or before ``end``."""
+    def get(url, params=None, headers=None, timeout=None):
+        assert "bitstamp.net" in url, url
+        if calls is not None:
+            calls.append(dict(params))
+        step, start, end, limit = params["step"], params["start"], params["end"], params["limit"]
+        last = end - end % step
+        first = max(start + (-start) % step, last - (limit - 1) * step)
+        rows = [{"timestamp": str(t), "open": str(t % 1000), "high": str(t % 1000 + 2),
+                 "low": str(t % 1000 - 2), "close": str(t % 1000 + 1), "volume": "1"}
+                for t in range(first, last + 1, step)]
+        return Resp({"data": {"ohlc": rows}})
+    return get
+
+
+@pytest.mark.parametrize("res,base", [("1", 60), ("3", 60), ("5", 300), ("10", 300), ("15", 900), ("30", 1800)])
+def test_sub_hour_resolutions_use_the_largest_native_candle_that_divides_them(res, base):
+    assert spot_fallback.base_for("bitstamp", spot_fallback.res_seconds(res)) == base
+
+
+def test_coinbase_has_no_30_minute_candle_so_it_uses_15():
+    assert spot_fallback.base_for("coinbase", 1800) == 900 and spot_fallback.base_for("coinbase", 60) == 60
+
+
+@pytest.mark.parametrize("res", ["1", "3", "5", "10", "15", "30"])
+def test_sub_hour_bars_are_epoch_aligned_and_count_correctly(res):
+    start = int(pd.Timestamp("2026-12-05 00:00", tz="UTC").timestamp() * 1000)
+    end = start + 6 * 3_600_000
+    df = spot_fallback.ohlc("BTC-PERPETUAL", res, start, end, get=_minute_get())
+    step = int(res) * 60
+    ts = (df["timestamp"].astype("int64") // 10**9).tolist() if str(df["timestamp"].dtype).endswith("[ns]") else \
+        [int(t.timestamp()) for t in df["timestamp"]]
+    assert all(t % step == 0 for t in ts)
+    assert len(df) == 6 * 3600 // step + 1 and df["timestamp"].is_monotonic_increasing
+    assert df["timestamp"].is_unique
+    assert (df["high"] >= df["low"]).all() and df.attrs.get("source") is not None
+
+
+def test_ten_minute_bar_is_two_five_minute_candles():
+    start = int(pd.Timestamp("2026-12-05 00:00", tz="UTC").timestamp() * 1000)
+    h = pd.DataFrame({"timestamp": pd.date_range("2026-12-05 00:00", periods=4, freq="5min"),
+                      "open": [1.0, 2, 3, 4], "high": [5.0, 9, 6, 7], "low": [0.5, 1, 2, 3],
+                      "close": [1.5, 2.5, 3.5, 4.5], "volume": [1.0, 1, 1, 1]})
+    b = spot_fallback.to_bars(h, "10")
+    assert len(b) == 2
+    assert (b.iloc[0][["open", "high", "low", "close", "volume"]].tolist() == [1.0, 9.0, 0.5, 2.5, 2.0])
+
+
+def test_one_minute_thirty_day_window_pages_through_bitstamp_1000_at_a_time():
+    calls = []
+    end = int(pd.Timestamp("2026-12-05 02:40", tz="UTC").timestamp() * 1000)
+    df = spot_fallback.ohlc("BTC-PERPETUAL", "1", end - 4_500 * 60_000, end, get=_minute_get(calls))
+    assert len(calls) == 5 and all(c["step"] == 60 and c["limit"] == 1000 for c in calls)
+    assert [c["end"] for c in calls] == sorted((c["end"] for c in calls), reverse=True)   # paged backwards
+    assert len(df) == 4501 and df["timestamp"].is_unique and df["timestamp"].is_monotonic_increasing
+
+
+def test_windows_needing_too_many_native_candles_are_refused():
+    called = []
+    end = int(pd.Timestamp("2026-12-05 02:40", tz="UTC").timestamp() * 1000)
+    assert spot_fallback.ohlc("BTC-PERPETUAL", "1", end - 40 * 86_400_000, end,
+                              get=lambda *a, **k: called.append(1)) is None and not called
+
+
+def test_kraken_pages_with_last_when_a_window_is_longer_than_one_call():
+    calls = []
+
+    def get(url, params=None, headers=None, timeout=None):
+        if "bitstamp" in url or "coinbase" in url:
+            return Resp({}, status=500)
+        calls.append(params["since"])
+        since = params["since"]
+        rows = [[since + i * 60, "1", "2", "0.5", "1.5", "1.2", "3", 9] for i in range(700)]
+        return Resp({"error": [], "result": {"XXBTZUSD": rows, "last": since + 700 * 60}})
+
+    end = int(pd.Timestamp("2026-12-05 02:40", tz="UTC").timestamp())
+    start = end - 1400 * 60
+    h, name, errs = spot_fallback.fetch_candles("BTC", start * 1000, end * 1000, 60, get=get)
+    assert name == "Kraken" and len(calls) >= 2 and len(h) >= 1400
+
+
+def test_tbrv_chunks_stay_under_deribits_5000_candle_cap_and_far_fewer_than_before():
+    import re
+    src = open(os.path.join(ROOT, "pages", "06_Time_Based_Realized_Vol.py"), encoding="utf-8").read()
+    n = int(re.search(r"^_MAX_BARS_PER_CALL = (\d+)", src, re.M).group(1))
+    assert 1000 < n < 5000
+    # all nine frequencies over 30 days: bars per interval / chunk size
+    bars = {m: 30 * 86400 // s for m, s in (("1m", 60), ("5m", 300), ("10m", 600), ("15m", 900), ("30m", 1800),
+                                            ("1h", 3600), ("2h", 7200), ("12h", 43200), ("1d", 86400))}
+    chunks = sum(-(-b // n) for b in bars.values())
+    assert chunks <= 20            # was 67 at 1,000 bars per call
+
+
+def test_tbrv_error_and_blast_note_name_the_real_reason_and_spot_source():
+    import re
+    src = open(os.path.join(ROOT, "pages", "06_Time_Based_Realized_Vol.py"), encoding="utf-8").read()
+    assert "deribit.diagnostics()" in src and "Data note: Deribit did not answer" in src
+    assert "fallback=True" in src
