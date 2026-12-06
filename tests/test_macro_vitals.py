@@ -228,7 +228,7 @@ def _ctx(meetings=None, drop=()):
     rng = np.random.default_rng(0)
     cols = {}
     for sid in mv.fred_ids():
-        if sid in ("A191RL1Q225SBEA", "GDPNOW"):
+        if sid in ("A191RL1Q225SBEA", "GDPNOW", "OPHNFB"):
             idx = idx_q
         elif sid in ("ICSA", "CCSA", "WALCL", "NFCI"):
             idx = idx_w
@@ -365,3 +365,33 @@ def test_real_csv_core_pce_and_gdp_latest():
     assert 3.4 < mv.pct_annualised(p, 1).iloc[-1] < 3.8 and 3.4 < mv.pct_annualised(p, 3).iloc[-1] < 3.8
     g = df["A191RL1Q225SBEA"].dropna()
     assert 2.0 < g.tail(4).mean() < 2.6
+
+
+# ------------------------------------- productivity by business cycle (EconVitals 6 Dec 2026 issue)
+def test_cycle_growth_maths_and_ongoing_cycle():
+    q = pd.Series(100 * 1.01 ** np.arange(12), index=pd.date_range("2000-01-01", periods=12, freq="QS"))
+    cyc = mv.cycle_growth(q, ("2000Q1", "2001Q1"))
+    assert cyc["label"].tolist() == ["2000-01", "2001-Q4 2002"]
+    assert np.allclose(cyc["growth"], (1.01 ** 4 - 1) * 100) and cyc["ongoing"].tolist() == [False, True]
+    assert np.isclose(mv.long_run_growth(q), (1.01 ** 4 - 1) * 100)
+    assert mv.cycle_growth(q, ("1990Q1", "1995Q1")).empty            # peaks before the data: nothing filled
+
+
+def test_productivity_cycles_chart_real_csv_matches_published_figures():
+    """Committed real FRED OPHNFB: peak-to-peak growth near the published cycle averages (within 0.2 pp)."""
+    c = next(c for c in mv.CHARTS if c.key == "productivity_cycles")
+    assert c.section == "Growth" and c.ids == ("OPHNFB",) and c.kind == "cycles"
+    df = dh.read_csv(mv.FRED_CSV)
+    s = df["OPHNFB"].dropna()
+    assert s.index[0] <= pd.Timestamp("1947-01-01")                  # full history kept in the CSV
+    cyc = mv.cycle_growth(s).set_index("label")["growth"]
+    expect = {"1948-53": 3.5, "1953-57": 2.1, "1957-60": 2.2, "1960-69": 2.7, "1969-73": 3.0, "1973-80": 1.4,
+              "1980-90": 1.6, "1990-01": 2.1, "2001-07": 2.8, "2007-19": 1.5}
+    for lab, v in expect.items():
+        assert abs(cyc[lab] - v) <= 0.2, (lab, cyc[lab], v)
+    assert abs(cyc.iloc[-1] - 2.2) <= 0.2 and cyc.index[-1].startswith("2019-")
+    assert abs(mv.long_run_growth(s) - 2.2) <= 0.1
+    ctx = mvc.Ctx(df[["OPHNFB"]], {"OPHNFB": "csv"})
+    fig, info = mvc.build(c, ctx)
+    assert len(fig.data) == 2 and len(fig.data[0].x) == 11
+    assert "average since 1947" in info["latest"] and "OPHNFB" in info["source"]
