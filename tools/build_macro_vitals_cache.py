@@ -21,7 +21,10 @@ def main() -> int:
         return 1
     import pandas as pd
     df = pd.DataFrame({sid: got[sid] for sid in ids}).sort_index()   # stable column order
-    df = df[df.index >= mv.CSV_START]
+    # Rows before CSV_START keep only the FULL_HISTORY series (long-history charts); the rest start at CSV_START.
+    early = df.index < mv.CSV_START
+    df.loc[early, [c for c in df.columns if c not in mv.FULL_HISTORY]] = float("nan")
+    df = df[~early | df.notna().any(axis=1)]
     df.index.name = "date"
     out = data_hub.DATA_DIR / mv.FRED_CSV
     df.to_csv(out, date_format="%Y-%m-%d")

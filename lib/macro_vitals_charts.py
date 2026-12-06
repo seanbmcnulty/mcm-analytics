@@ -375,10 +375,37 @@ def k_kalshi_next(c, ctx):
     return fig, _info(ctx.fetched or pd.Timestamp.now(), "Kalshi public FOMC markets (live, KXFED)", "; ".join(parts))
 
 
+def k_cycles(c, ctx):
+    a = c.args
+    raw = _s(ctx, a["series"])
+    cyc = mv.cycle_growth(raw, a["peaks"])
+    if cyc.empty:
+        raise NoData(f"{a['series']}: no complete business cycle in the data")
+    avg = mv.long_run_growth(raw)
+    first = raw.dropna().index[0]
+    fig = go.Figure()
+    fig.add_bar(x=cyc["label"], y=cyc["growth"], showlegend=False,
+                marker_color=[PALETTE[1] if o else PALETTE[0] for o in cyc["ongoing"]],
+                text=[f"{v:.1f}%" for v in cyc["growth"]], textposition="outside", cliponaxis=False,
+                hovertemplate="%{x}: %{y:.2f}% a year<extra></extra>")
+    fig.add_scatter(x=cyc["label"], y=[avg] * len(cyc), mode="lines", name=f"Average since {first.year}: {avg:.1f}%",
+                    line=dict(color=INK, width=1.4, dash="dot"), hoverinfo="skip")
+    style(fig, c.title)
+    fig.update_yaxes(ticksuffix="%", rangemode="tozero", range=[0, max(cyc["growth"].max(), avg) * 1.18])
+    fig.update_xaxes(type="category", title_text="Business cycle, peak to peak (last bar: 2019 peak to latest)")
+    fig.update_layout(hovermode="closest")
+    last = cyc.iloc[-1]
+    end = raw.dropna().index[-1]
+    latest = (f"{last['label']} {last['growth']:.1f}% a year vs {avg:.1f}% average since {first.year} "
+              f"(Q{end.quarter} {end.year})")
+    return fig, _info(end, _fred_src(ctx, c.ids), latest)
+
+
 KINDS = {"lines": k_lines, "yoy": k_yoy, "cleveland": k_cleveland, "bars": k_bars, "jolts": k_jolts,
          "gdpnow": k_gdpnow, "fedrange": k_fedrange, "g10": k_g10, "kalshi_path": k_kalshi_path,
          "kalshi_next": k_kalshi_next,
-         "ratio": k_ratio, "beveridge": k_beveridge, "tightness": k_tightness}
+         "ratio": k_ratio, "beveridge": k_beveridge, "tightness": k_tightness,
+         "cycles": k_cycles}
 
 
 def build(chart: mv.Chart, ctx: Ctx):

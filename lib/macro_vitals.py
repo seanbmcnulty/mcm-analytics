@@ -32,6 +32,12 @@ import pandas as pd
 
 FRED_CSV = "macrovitals_fred.csv"
 CSV_START = "2000-01-01"
+# Series kept in the committed CSV from their first observation (charts that need the long history).
+FULL_HISTORY = ("OPHNFB",)
+# NBER business-cycle peak quarters since 1948 (https://www.nber.org/research/data/us-business-cycle-expansions-and-contractions).
+# Productivity growth is measured peak to peak so each cycle has a whole expansion and recession.
+NBER_PEAKS = ("1948Q4", "1953Q2", "1957Q3", "1960Q2", "1969Q4", "1973Q4", "1980Q1", "1990Q3",
+              "2001Q1", "2007Q4", "2019Q4")
 PATH_MEETINGS = 5          # Kalshi quotes thin, scattered strikes beyond ~5 meetings out
 SECTIONS = ("Inflation", "Labor", "Growth", "Rates & Fed", "Fed path odds", "Dollar & global",
             "Liquidity & financial conditions")
@@ -158,6 +164,12 @@ CHARTS: tuple[Chart, ...] = (
     C("retail", "Growth", "Consumer demand: retail and food services sales (% y/y)", "yoy",
       "Year-on-year change in nominal retail and food services sales (Census).",
       ("RSAFS",), dict(series=[("RSAFS", "Retail sales")], years=8, target=None)),
+    C("productivity_cycles", "Growth", "US Productivity Growth by Business Cycle", "cycles",
+      "Average annual growth of output per hour in the nonfarm business sector (BLS), compounded from one NBER "
+      "business-cycle peak quarter to the next; the last bar runs from the 2019 peak to the latest quarter, so that "
+      "cycle is not finished. The dotted line is the average since 1947. Added 6 Dec 2026 to put the AI "
+      "productivity debate in historical context.",
+      ("OPHNFB",), dict(series="OPHNFB", peaks=NBER_PEAKS)),
     # --------------------------------------------------------------- Rates & Fed
     C("fedfunds", "Rates & Fed", "Policy rate: fed funds target range and effective rate", "fedrange",
       "The FOMC's target range for the federal funds rate (band) and the effective rate banks actually trade at.",
@@ -261,6 +273,40 @@ def pct_annualised(s: pd.Series, months: int) -> pd.Series:
     s = s.dropna()
     prev = s.reindex(s.index - pd.DateOffset(months=months))
     return pd.Series(((s.values / prev.values) ** (12.0 / months) - 1.0) * 100.0, index=s.index).dropna()
+
+
+def cycle_growth(s: pd.Series, peaks=NBER_PEAKS) -> pd.DataFrame:
+    """Compound annual % growth of a quarterly level series between consecutive peak quarters, then from the
+    last peak to the latest quarter. Columns: label, start, end, growth, ongoing. A cycle whose start or end
+    quarter has no value is left out (nothing is filled)."""
+    s = s.dropna()
+    if s.empty:
+        return pd.DataFrame(columns=["label", "start", "end", "growth", "ongoing"])
+    q = s.groupby(s.index.to_period("Q")).last()
+    pts = [pd.Period(p, "Q") for p in peaks]
+    last = q.index[-1]
+    if last > pts[-1]:
+        pts.append(last)
+    rows = []
+    for a, b in zip(pts, pts[1:]):
+        if a not in q.index or b not in q.index:
+            continue
+        n = (b - a).n
+        ongoing = b == last and str(b) not in peaks
+        label = f"{a.year}-{str(b.year)[2:]}" if not ongoing else f"{a.year}-Q{b.quarter} {b.year}"
+        rows.append(dict(label=label, start=a.start_time, end=b.start_time,
+                         growth=((q[b] / q[a]) ** (4.0 / n) - 1.0) * 100.0, ongoing=ongoing))
+    return pd.DataFrame(rows, columns=["label", "start", "end", "growth", "ongoing"])
+
+
+def long_run_growth(s: pd.Series) -> float:
+    """Compound annual % growth from the first to the last quarter of a quarterly level series."""
+    q = s.dropna()
+    q = q.groupby(q.index.to_period("Q")).last()
+    n = (q.index[-1] - q.index[0]).n
+    if n <= 0:
+        return float("nan")
+    return ((q.iloc[-1] / q.iloc[0]) ** (4.0 / n) - 1.0) * 100.0
 
 
 def rolling_mean_dated(s: pd.Series, n: int) -> pd.Series:
