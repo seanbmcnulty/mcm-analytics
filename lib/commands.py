@@ -6,7 +6,7 @@ Mirrors the FalconX bot's command surface, backed entirely by Deribit data.
 
 from __future__ import annotations
 
-from lib import cmd_market, cmd_vol, snapfallback
+from lib import cmd_market, cmd_relay, cmd_vol, snapfallback
 
 # Commands that take an expiry / DTE choice.
 EXPIRY_COMMANDS = {
@@ -118,8 +118,53 @@ def run_command(asset: str, command: str, expiry_target_days: int | None = None)
     # Track snapshot use for this command, but do not stamp chart titles or
     # prepend a Delayed note — the page shows a single "Snapshot data" caption.
     snapfallback.begin()
+    relay = name in cmd_relay.RELAY_COMMANDS
+    if relay and _deribit_blocked():
+        # Live Deribit is refusing this server: serve the recorder's result
+        # (same code, real Deribit data, <= ~15 min old) without first
+        # stalling on calls that will fail.
+        hit = _relay(asset, name, kwargs.get("dte"))
+        if hit is not None:
+            return hit
     try:
         fig, df, text = handler(asset, **kwargs)
     except Exception as exc:  # noqa: BLE001 - surfaced to the UI as text
-        return None, None, f"/{name} failed: {short_error(exc)}"
+        fig, df, text = None, None, f"/{name} failed: {short_error(exc)}"
+    if relay and not cmd_relay.has_content(fig, df) and _deribit_blocked():
+        hit = _relay(asset, name, kwargs.get("dte"))
+        if hit is not None:
+            return hit
+        text = _with_reason(text, asset)
     return fig, df, text
+
+
+def _deribit_blocked() -> bool:
+    from lib import deribit
+    try:
+        return bool(deribit.cloudflare_blocked() or snapfallback.deribit_blocked())
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _relay(asset: str, name: str, dte):
+    try:
+        hit = cmd_relay.lookup(asset, name, dte=dte)
+    except Exception:  # noqa: BLE001 - a bad relay file must never break a tile
+        return None
+    if hit is None:
+        return None
+    fig, df, text, at = hit
+    snapfallback.mark(at)
+    return fig, df, text
+
+
+def _with_reason(text, asset: str) -> str:
+    """Append why the tile is empty: the live Deribit failure and the relay state."""
+    from lib import deribit
+    try:
+        why = deribit.diagnostics()
+    except Exception:  # noqa: BLE001
+        why = "live Deribit unreachable"
+    relay = cmd_relay.last_error(asset) or "no recent recorder result"
+    base = (text or "Nothing to show.").rstrip()
+    return f"{base} Live Deribit: {why}. Snapshot relay: {relay}."

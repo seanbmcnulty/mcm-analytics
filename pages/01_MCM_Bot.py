@@ -56,10 +56,11 @@ def _fresh_lib_modules() -> list[str]:
     """
     import importlib
     import os
-    from lib import cmd_market, cmd_vol, history, snapfallback, telegram_caption
+    from lib import cmd_market, cmd_relay, cmd_vol, history, snapfallback, spot_fallback, telegram_caption
     started = _process_start()
     reloaded, stale = [], False
-    for mod in (fx_style, telegram_caption, snapfallback, surface, history, cmd_vol, cmd_market, cmdreg):
+    for mod in (fx_style, telegram_caption, snapfallback, spot_fallback, surface, history, cmd_vol,
+                cmd_market, cmd_relay, cmdreg):
         path = getattr(mod, "__file__", None)
         try:
             mtime = os.path.getmtime(path) if path else None
@@ -723,11 +724,15 @@ if not _dbt_ok:
     from lib import snapfallback as _snapfb
     _sv, _sts = _snapfb.latest_expiry_vols("BTC")
     if _sts is not None:
-        st.caption(_snapfb.caption(_sts))
+        st.caption(f"{_snapfb.caption(_sts)} · live Deribit unreachable from this server "
+                   f"({_dbt_reason}). Option reports use the 15-minute recorder snapshots; "
+                   "basis, funding, RV and block-trade reports use the recorder's relay "
+                   "of the same reports, computed on live Deribit.")
     else:
         st.warning(f"Live Deribit unreachable from this server: {_dbt_reason}. "
                    "No recent snapshot is available — vol-surface reports stay blank. "
-                   "Funding, basis, RV, moon phase and block trades need live Deribit and stay blank.")
+                   "Basis, funding, RV and block-trade reports use the recorder relay "
+                   "when it is recent; otherwise each tile says why it is empty.")
 
 with st.expander("What each report shows"):
     st.markdown("""

@@ -120,9 +120,18 @@ def test_stale_source_is_not_presented_as_current(monkeypatch):
 
 def test_window_over_120_days_is_not_attempted():
     called = []
-    out = spot_fallback.ohlc("BTC-PERPETUAL", "1D", NOW_MS - 400 * 86_400_000, NOW_MS,
+    out = spot_fallback.ohlc("BTC-PERPETUAL", "60", NOW_MS - 121 * 86_400_000, NOW_MS,
                              get=lambda *a, **k: called.append(1))
     assert out is None and not called
+    out = spot_fallback.ohlc("BTC-PERPETUAL", "1D", NOW_MS - 401 * 86_400_000, NOW_MS,
+                             get=lambda *a, **k: called.append(1))
+    assert out is None and not called
+
+
+def test_daily_window_for_rv_plot_is_allowed():
+    """RV plot asks for 140 daily bars; that used to exceed the 120-day cap,
+    so the tile stayed blank whenever Deribit refused us."""
+    assert spot_fallback.MAX_DAYS_DAILY >= 140
 
 
 # ---------------------------------------------------------------- deribit hook
