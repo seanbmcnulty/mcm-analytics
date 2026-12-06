@@ -32,6 +32,8 @@ UA = {"User-Agent": "Mozilla/5.0 (compatible; mcm-analytics/1.0; +https://mcm-an
 TIMEOUT = 15
 FALLBACK_VERSION = "2"
 MAX_DAYS = 120
+# Daily bars are cheap (one candle a day): RV plot asks for 140 days.
+MAX_DAYS_DAILY = 400
 MAX_BASE_BARS = 50_000            # native candles per call of ``ohlc`` (1m x 30d = 43,200)
 RESOLUTIONS = ("1", "3", "5", "10", "15", "30", "60", "120", "180", "360", "720", "1D")
 CACHE_TTL = 120.0
@@ -361,7 +363,7 @@ def ohlc(instrument: str, resolution, start_ms: int, end_ms: int, get=None) -> p
     if asset is None or res_s is None:
         return None
     res = str(resolution).upper()
-    if end_ms - start_ms > MAX_DAYS * 86_400_000:
+    if end_ms - start_ms > (MAX_DAYS_DAILY if res == "1D" else MAX_DAYS) * 86_400_000:
         return None
     # Daily bars open at 08:00 UTC: start one bar early so the first one is whole.
     pad = 86_400_000 if res == "1D" else 0

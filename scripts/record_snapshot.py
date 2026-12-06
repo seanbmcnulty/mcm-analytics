@@ -127,6 +127,49 @@ def record_market(assets, slot_minutes: int | None = 15, path=None, now=None,
         return "error"
 
 
+# Same pin as requirements.txt. The workflow's pip line predates the relay and
+# does not install plotly (see ensure_packages).
+RELAY_PACKAGES = (("plotly", "plotly>=5.18.0,<6.1.0"),)
+
+
+def ensure_packages(pkgs=RELAY_PACKAGES, run=None) -> list[str]:
+    """pip-install any missing package the report relay needs. Returns what
+    was installed. Lets record_snapshots.yml keep working before its pip line
+    gains plotly (the box token cannot edit workflow files)."""
+    import importlib.util
+    import subprocess
+    run = run or subprocess.run
+    missing = [spec for mod, spec in pkgs if importlib.util.find_spec(mod) is None]
+    if missing:
+        run([sys.executable, "-m", "pip", "install", "--disable-pip-version-check", "-q", *missing],
+            check=True, timeout=120)
+    return missing
+
+
+def relay_dirs() -> list[Path]:
+    """Where relay files go: the candidate dir, plus the snapshots-branch
+    worktree ($PUB, set by record_snapshots.yml) so the publish step's
+    ``git add -A data/snapshots`` includes them even though its copy list
+    predates the relay."""
+    import os
+    dirs = [history.SNAPSHOT_DIR]
+    pub = os.environ.get("PUB")
+    if pub:
+        dirs.append(Path(pub) / "data" / "snapshots")
+    return dirs
+
+
+def record_relay(assets, budget_s: float = 150.0, dirs=None) -> dict[str, str]:
+    """Write relay_{ASSET}.json for BTC/ETH (and any asset with options). Never raises."""
+    try:
+        ensure_packages()
+        from lib import cmd_relay
+        deadline = time.time() + float(budget_s)
+        return cmd_relay.write(assets, dirs or relay_dirs(), deadline=deadline)
+    except Exception as exc:  # noqa: BLE001
+        return {"all": f"error: {type(exc).__name__}: {str(exc)[:160]}"}
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--assets", nargs="+", default=ASSETS,
@@ -139,6 +182,10 @@ def main() -> int:
                              "many minutes (15 -> :00/:15/:30/:45). Combined with --min-interval.")
     parser.add_argument("--attempts", type=int, default=3,
                         help="Attempts per asset when Deribit returns nothing (default 3)")
+    parser.add_argument("--no-relay", action="store_true",
+                        help="Skip writing relay_{ASSET}.json (report relay for the app)")
+    parser.add_argument("--relay-budget", type=float, default=150.0,
+                        help="Seconds the report relay may use (default 150)")
     args = parser.parse_args()
 
     failed = []
@@ -154,6 +201,13 @@ def main() -> int:
     # Market fields (prices / funding / OI / option activity) for the app's
     # delayed fallback. Best-effort: never fails the run.
     print(f"[market] {record_market(args.assets, slot_minutes=args.slot_minutes)}")
+
+    # Report relay for the app (lib/cmd_relay.py): basis, intraday basis,
+    # funding, RV and block-trade reports computed here on live Deribit.
+    # Best-effort and time-boxed: never fails the run or delays the core rows.
+    if not args.no_relay:
+        for asset, st in record_relay(args.assets, budget_s=args.relay_budget).items():
+            print(f"[relay {asset}] {st}")
 
     print("Done." + (" New rows written." if wrote_any else " No new rows."))
     if failed:
