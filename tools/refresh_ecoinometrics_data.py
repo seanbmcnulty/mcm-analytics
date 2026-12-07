@@ -60,7 +60,32 @@ def main(argv=None) -> int:
             print(f"fail {name}")
         else:
             print(f"ok {name}")
+    if os.environ.get("GITHUB_ACTIONS") == "true":
+        stage_refreshed_data()
     return 1 if failed == len(selected) else 0
+
+
+def stage_refreshed_data(run=None, repo=None) -> list[str]:
+    """``git add`` every tracked file under data/ that this run rewrote.
+
+    The workflow's commit step names its CSVs one by one. When a new tracked
+    output is added here (data/fred_DFEDTARU.csv, 5 Dec 2026) but not to that
+    list, the file is left modified and unstaged, and the step's
+    ``git pull --rebase`` refuses to run ("You have unstaged changes"), so the
+    whole refresh fails to push (6 Dec 2026). Staging tracked data files here
+    keeps the job working without a workflow edit. Only tracked, modified
+    files under data/ are staged (``git add -u``); nothing new is added.
+    """
+    import subprocess
+    run = run or subprocess.run
+    cwd = str(repo or Path(__file__).resolve().parent.parent)
+    out = run(["git", "diff", "--name-only", "--", "data"], cwd=cwd,
+              capture_output=True, text=True, check=False)
+    changed = [ln for ln in (out.stdout or "").splitlines() if ln.strip()]
+    if changed:
+        run(["git", "add", "-u", "--", "data"], cwd=cwd, check=False)
+        print(f"staged {len(changed)} refreshed data file(s): {' '.join(changed)}")
+    return changed
 
 
 if __name__ == "__main__":

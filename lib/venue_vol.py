@@ -76,6 +76,32 @@ def deribit_chain(asset: str, now: datetime | None = None) -> tuple[pd.DataFrame
     return ibit.deribit_chain(now, asset)
 
 
+def deribit_side(asset: str, now: datetime | None = None) -> tuple[pd.DataFrame, dict]:
+    """Deribit per-expiry metrics: live chain, else the recorder relay.
+
+    Since ~5 Dec 2026 Cloudflare refuses Deribit calls from Streamlit Cloud; the
+    "Record vol snapshots" Action publishes the same metrics computed on live
+    Deribit (``lib.cmd_relay``). ``meta["relay_at"]`` is set when the relay was
+    used. Raises when neither is available, with both reasons."""
+    now = now or datetime.now(UTC)
+    try:
+        d, meta = deribit_chain(asset, now)
+        return ibit.expiry_metrics(d), meta
+    except Exception as live_exc:  # noqa: BLE001
+        from lib import cmd_relay, deribit
+        try:
+            why = deribit.diagnostics()
+        except Exception:  # noqa: BLE001
+            why = str(live_exc)
+        hit = cmd_relay.venue_metrics(asset, now=now)
+        if hit is None:
+            raise RuntimeError(f"{live_exc} (live Deribit: {why}; snapshot relay: "
+                               f"{cmd_relay.last_error(asset) or 'no recent result'})") from live_exc
+        dm, meta, at = hit
+        meta = dict(meta, relay_at=at, live_error=why)
+        return dm, meta
+
+
 # ---------------------------------------------------------------------------
 # Term structures
 # ---------------------------------------------------------------------------
@@ -115,7 +141,11 @@ def forward_vols(grid: pd.DataFrame) -> pd.DataFrame:
 
 def compare(d_chain: pd.DataFrame, o_chain: pd.DataFrame, tenors: list[float] = TENORS) -> dict:
     """-> {'grid': merged tenor table (Deribit/OKX/diff), 'fwd': merged forward table, 'dm','om': per-expiry metrics}."""
-    dm, om = ibit.expiry_metrics(d_chain), ibit.expiry_metrics(o_chain)
+    return compare_metrics(ibit.expiry_metrics(d_chain), ibit.expiry_metrics(o_chain), tenors)
+
+
+def compare_metrics(dm: pd.DataFrame, om: pd.DataFrame, tenors: list[float] = TENORS) -> dict:
+    """``compare`` from per-expiry metrics (lets the Deribit side come from the recorder relay)."""
     dg, og = tenor_grid(dm, tenors), tenor_grid(om, tenors)
     g = dg[["tenor"]].copy()
     for c in ("atm", "rr25", "fly10"):
@@ -184,9 +214,9 @@ def render() -> None:
     @st.cache_data(ttl=TTL_LONG, show_spinner=False)
     def _load(asset: str):
         now = datetime.now(UTC)
-        d, dmeta = deribit_chain(asset, now)
         o, ometa = okx_chain(asset, now)
-        return compare(d, o), dmeta, ometa, now
+        dm, dmeta = deribit_side(asset, now)
+        return compare_metrics(dm, ibit.expiry_metrics(o)), dmeta, ometa, now
 
     st.markdown('<div class="asset-header">⚖️ Deribit vs OKX — implied vol term structure, forward vol, '
                 '25Δ risk reversal, 10Δ butterfly</div>', unsafe_allow_html=True)
@@ -202,6 +232,11 @@ def render() -> None:
             except Exception as e:  # noqa: BLE001
                 st.error(f"{asset}: could not load both chains — {e}")
                 continue
+            if dmeta.get("relay_at") is not None:
+                from lib import snapfallback
+                st.caption(f"Deribit side: {snapfallback.caption(dmeta['relay_at'])} (live Deribit unreachable "
+                           f"from this server: {dmeta.get('live_error', '')}). The recorder computes these Deribit "
+                           "metrics on live Deribit every 15 minutes; OKX is live.")
             g = res["grid"]
             i30 = g.index[g["tenor"] == 30]
             if len(i30):
