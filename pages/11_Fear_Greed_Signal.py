@@ -172,30 +172,58 @@ def fetch_fng() -> pd.DataFrame | None:
 
 
 @st.cache_data(show_spinner="Fetching perpetual OHLC...", ttl=TTL_SLOW)
-def fetch_price(asset: str, days: int) -> pd.DataFrame | None:
+def fetch_price(asset: str, days: int) -> tuple[pd.DataFrame | None, str | None, str | None]:
+    """``(daily closes, fallback source note or None, error)``.
+
+    Live Deribit first. Since ~5 Dec 2026 Cloudflare refuses Deribit calls from
+    Streamlit Cloud, so BTC / ETH then use the committed Deribit perp history
+    (``data/regime_*_ohlcv.csv``) topped up with free spot candles
+    (``lib.regime.load_perp_ohlcv``), labelled on the page."""
     instrument = ASSET_CONFIG[asset]["perp"]
     end_ms = int(time.time() * 1000)
     start_ms = end_ms - days * 24 * 3600 * 1000
     df = get_tradingview_ohlc(instrument, "1D", start_ms, end_ms)
-    if df is None or df.empty:
-        return None
-    return df.sort_values("timestamp").reset_index(drop=True)
+    if df is not None and not df.empty:
+        return df.sort_values("timestamp").reset_index(drop=True), None, None
+    from lib import deribit as _deribit
+    try:
+        why = _deribit.diagnostics()
+    except Exception:  # noqa: BLE001
+        why = "no candles returned"
+    from lib import regime as _regime
+    if asset not in _regime.PERP_INSTRUMENT:
+        return None, None, f"live Deribit: {why}; no committed history for {asset}"
+    try:
+        hist, source = _regime.load_perp_ohlcv(asset, days)
+    except Exception as exc:  # noqa: BLE001
+        return None, None, f"live Deribit: {why}; fallback: {exc}"
+    out = hist.reset_index()
+    out = out.rename(columns={out.columns[0]: "timestamp"})
+    out["timestamp"] = pd.to_datetime(out["timestamp"])
+    if getattr(out["timestamp"].dt, "tz", None) is not None:
+        out["timestamp"] = out["timestamp"].dt.tz_convert("UTC").dt.tz_localize(None)
+    return out.sort_values("timestamp").reset_index(drop=True), source, None
 
 
 fng_df = fetch_fng()
-price_df = fetch_price(selected_asset, lookback_days)
+price_df, price_note, price_err = fetch_price(selected_asset, lookback_days)
 
 if fng_df is None or fng_df.empty:
     st.error(
         "Could not fetch the Fear & Greed Index from alternative.me right now "
-        "(network issue or the API is down). Nothing else on this page depends "
-        "on Deribit, so this is the only failure mode — try again shortly."
+        "(network issue or the API is down). Perp prices fall back to committed "
+        "history when Deribit is unreachable, so this is the only hard failure — try again shortly."
     )
     blast.stop("fng", f"{selected_asset}: Fear & Greed index fetch failed")
 
 if price_df is None or price_df.empty:
-    st.error(f"Could not fetch Deribit perpetual OHLC for {selected_asset}.")
+    st.error(f"Could not fetch Deribit perpetual OHLC for {selected_asset}"
+             + (f" ({price_err})." if price_err else "."))
     blast.stop("fng", f"{selected_asset}: Deribit price fetch failed")
+
+if price_note:
+    st.caption(f"Live Deribit unreachable from this server; prices: {price_note}. "
+               f"Last close {pd.to_datetime(price_df['timestamp']).max():%d %b %Y} (UTC candle open).")
 
 
 # ---------------------------------------------------------------------------

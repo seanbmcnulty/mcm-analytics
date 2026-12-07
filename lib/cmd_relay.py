@@ -18,6 +18,10 @@ serves the newest relay result for that report and marks it as snapshot data,
 so the page shows its single "Snapshot data · as of HH:MM SGT" note. Nothing is
 recomputed or synthesized here: the figure, table and header text are the ones
 the same code produced from Deribit at the recorded time.
+
+Extras (``rec["extras"]``) carry small Deribit-side inputs other pages need:
+``venue_metrics`` is the per-expiry Deribit IV metrics table (ATM / RR / fly,
+``lib.ibit.expiry_metrics``) for the Block Trades – OKX "Deribit vs OKX" panel.
 """
 from __future__ import annotations
 
@@ -145,7 +149,34 @@ def build(asset: str, handlers: dict | None = None, deadline: float | None = Non
                     rec["errors"][cn] = str(text or "empty result")[:200]
         except Exception as exc:  # noqa: BLE001
             rec["errors"][cn] = f"{type(exc).__name__}: {str(exc)[:160]}"
+    rec["extras"] = {}
+    for name, fn in EXTRAS.items():
+        if deadline is not None and time.time() > deadline:
+            rec["errors"][name] = "skipped: recorder time budget used up"
+            continue
+        try:
+            val = fn(asset, now)
+            if val is not None:
+                rec["extras"][name] = {"at": now.isoformat(), "value": val}
+        except Exception as exc:  # noqa: BLE001
+            rec["errors"][name] = f"{type(exc).__name__}: {str(exc)[:160]}"
     return rec
+
+
+def _venue_metrics(asset: str, now: datetime):
+    """Deribit per-expiry IV metrics + chain meta for the Deribit vs OKX panel."""
+    from lib import ibit, venue_vol
+    if asset not in venue_vol.ASSETS:
+        return None
+    d, meta = venue_vol.deribit_chain(asset, now)
+    dm = ibit.expiry_metrics(d)
+    if dm is None or dm.empty:
+        return None
+    return {"dm": json.loads(dm.to_json(orient="split", date_format="iso")),
+            "meta": {k: float(v) for k, v in meta.items()}}
+
+
+EXTRAS = {"venue_metrics": _venue_metrics}
 
 
 def merge(old: dict | None, new: dict, now: datetime | None = None) -> dict:
@@ -165,6 +196,16 @@ def merge(old: dict | None, new: dict, now: datetime | None = None) -> dict:
             continue
         if (pd.Timestamp(now) - at) <= pd.Timedelta(hours=MAX_AGE_H):
             out["commands"][cn] = entry
+    out["extras"] = dict(new.get("extras") or {})
+    for name, entry in (old.get("extras") or {}).items():
+        if name in out["extras"] or name not in EXTRAS:
+            continue
+        try:
+            at = pd.Timestamp(entry["at"])
+        except Exception:  # noqa: BLE001
+            continue
+        if (pd.Timestamp(now) - at) <= pd.Timedelta(hours=MAX_AGE_H):
+            out["extras"][name] = entry
     return out
 
 
@@ -270,6 +311,52 @@ def lookup(asset: str, command: str, dte: int | None = None,
     if not has_content(fig, df):
         return None
     return fig, df, text, at
+
+
+def lookup_extra(asset: str, name: str, now: datetime | None = None, get=None):
+    """``(value, at)`` for a recent relay extra, or None."""
+    rec = load(asset, get=get)
+    entry = ((rec or {}).get("extras") or {}).get(name)
+    if not entry:
+        err = ((rec or {}).get("errors") or {}).get(name)
+        if err:
+            _last_error[asset] = f"recorder: {err}"
+        elif rec is not None:
+            _last_error[asset] = f"relay file has no {name}"
+        return None
+    try:
+        at = pd.Timestamp(entry["at"])
+    except Exception:  # noqa: BLE001
+        return None
+    now = now or datetime.now(timezone.utc)
+    if (pd.Timestamp(now) - at) > pd.Timedelta(hours=MAX_AGE_H):
+        _last_error[asset] = f"newest relay {name} is from {at:%d %b %H:%M} UTC"
+        return None
+    return entry.get("value"), at
+
+
+def venue_metrics(asset: str, now: datetime | None = None, get=None):
+    """``(dm, meta, at)`` Deribit per-expiry IV metrics from the relay, with
+    ``dte`` recomputed to ``now`` from each 08:00 UTC expiry; or None."""
+    hit = lookup_extra(asset, "venue_metrics", now=now, get=get)
+    if hit is None or not hit[0]:
+        return None
+    val, at = hit
+    d = val.get("dm") or {}
+    dm = pd.DataFrame(d.get("data") or [], columns=d.get("columns") or [])
+    if dm.empty or "expiry" not in dm:
+        return None
+    dm["expiry"] = pd.to_datetime(dm["expiry"], utc=True, format="ISO8601")
+    now = now or datetime.now(timezone.utc)
+    dm["dte"] = (dm["expiry"] - pd.Timestamp(now)).dt.total_seconds() / 86400.0
+    dm = dm[dm["dte"] >= 1.0].reset_index(drop=True)   # expiry_metrics min_dte
+    if dm.empty:
+        return None
+    meta = dict(val.get("meta") or {})
+    for k in ("n_contracts", "n_expiries"):
+        if k in meta:
+            meta[k] = int(meta[k])
+    return dm, meta, at
 
 
 def last_error(asset: str) -> str:
