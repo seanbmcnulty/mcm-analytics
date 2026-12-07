@@ -173,12 +173,72 @@ def figure_btc_triangle(df: pd.DataFrame, stats: dict, source: str) -> go.Figure
     return fig
 
 
+def figure_btc_slide(df: pd.DataFrame, stats: dict, source: str) -> go.Figure:
+    title = "Bitcoin: the slide from the October high"
+    if df is None or df.empty:
+        return _empty(title, "No Bitcoin candles available")
+    st = stats
+    fig = go.Figure()
+    fig.add_trace(go.Candlestick(x=df.index, open=df["open"], high=df["high"], low=df["low"], close=df["close"],
+                                 name="BTC daily", increasing=dict(line=dict(color=GREY, width=1), fillcolor=BG),
+                                 decreasing=dict(line=dict(color=INK, width=1), fillcolor=INK), showlegend=True))
+    fig.add_trace(go.Scatter(x=df.index, y=df["slow"], name=f"{st['slow_n']}-day average",
+                             line=dict(color=VIOLET, width=2.2), hovertemplate="$%{y:,.0f}"))
+    fig.add_trace(go.Scatter(x=df.index, y=df["fast"], name=f"{st['fast_n']}-day average",
+                             line=dict(color=LILAC, width=2.2), hovertemplate="$%{y:,.0f}"))
+    fig.add_trace(go.Scatter(x=[st["high_date"], st["low_date"]], y=[st["high"], st["low"]], mode="lines+markers",
+                             name=f"High to low: {st['fall']:.0f}%", line=dict(color=VIOLET, width=2, dash="dot"),
+                             marker=dict(size=8, color=VIOLET), hovertemplate="$%{y:,.0f}"))
+    fig.add_annotation(x=st["high_date"], y=st["high"], text=f"High {st['high']:,.0f}", showarrow=True, ax=40, ay=-30,
+                       font=dict(color=INK, size=13), arrowcolor=MUTED)
+    fig.add_annotation(x=st["low_date"], y=st["low"], text=f"Low {st['low']:,.0f}", showarrow=True, ax=-60, ay=25,
+                       font=dict(color=INK, size=13), arrowcolor=MUTED)
+    sub = (f"BTC {st['close']:,.0f} · high to low {st['fall']:.1f}% in {st['weeks']:.0f} weeks · "
+           f"{st['from_low']:+.1f}% off the low · {st['fast_n']}d avg {st['fast']:,.0f} · "
+           f"{st['slow_n']}d avg {st['slow']:,.0f}")
+    notes = ("Daily candles on UTC days. High: the highest intraday high from the October top; low: the lowest "
+             "intraday low after it. Averages are of the daily close. A day Yahoo did not return is left out. "
+             f"Source: {source}.")
+    style(fig, title, sub, notes)
+    fig.update_layout(xaxis_rangeslider_visible=False)
+    fig.update_xaxes(tickformat="%d %b")
+    fig.update_yaxes(tickformat=",.0f")
+    return fig
+
+
+def figure_btc_iv1w(df: pd.DataFrame, stats: dict, source: str) -> go.Figure:
+    title = "Bitcoin 1-week implied volatility (%)"
+    if df is None or df.empty:
+        return _empty(title, "No implied volatility estimate available")
+    st = stats
+    fig = go.Figure()
+    fig.add_trace(go.Scatter(x=df.index, y=df["iv_max"], name="1-week ATM IV, highest sample of the day",
+                             line=dict(color=LILAC, width=1), opacity=0.7, hovertemplate="%{y:.0f}%"))
+    if "dvol" in df and df["dvol"].notna().any():
+        fig.add_trace(go.Scatter(x=df.index, y=df["dvol"], name="Deribit DVOL (30-day)",
+                                 line=dict(color=GREY, width=1.5), hovertemplate="%{y:.0f}%"))
+    fig.add_trace(go.Scatter(x=df.index, y=df["iv"], name="1-week ATM IV, daily average",
+                             line=dict(color=VIOLET, width=2), hovertemplate="%{y:.0f}%"))
+    fig.add_annotation(x=st["peak_date"], y=st["peak"], text=f"{st['peak']:.0f}", showarrow=True, ax=-30, ay=-25,
+                       font=dict(color=INK, size=13), arrowcolor=MUTED)
+    sub = (f"Latest {st['iv']:.0f}% (day's high {st['iv_max']:.0f}%) · highest daily average {st['peak']:.0f}% · "
+           f"highest sample {st['peak_max']:.0f}% · median since start {st['median']:.0f}%")
+    if "dvol" in st:
+        sub += f" · DVOL {st['dvol']:.0f}%"
+    notes = ("MCM estimate, not Glassnode's series: six samples per UTC day of Deribit BTC option trades within 5% of "
+             "the money, median IV per expiry, interpolated in total variance to 7 days. From late 2024 only (Deribit's "
+             f"free trade history keeps about two years). Source: {source}. DVOL: Deribit, UTC daily close.")
+    style(fig, title, sub, notes)
+    fig.update_yaxes(ticksuffix="%", tickformat=".0f")
+    return fig
+
+
 def _source(prices: "tenx.Prices", cols) -> str:
     parts = []
     for c in cols:
         how = prices.source.get(c, "none")
-        how = {"live": "live", "csv": "committed CSV of Yahoo closes", "live+csv": "live + committed CSV",
-               "none": "unavailable"}[how]
+        how = {"live": "live", "csv": "committed CSV" if c in tenx.EXTRA_SERIES else "committed CSV of Yahoo closes",
+               "live+csv": "live + committed CSV", "none": "unavailable"}[how]
         parts.append(f"{tenx.SYMBOL_LABELS[c]} [{how}]")
     return "; ".join(parts)
 
@@ -206,4 +266,16 @@ def build_btc_triangle(prices):
     return figure_btc_triangle(df, st, _source(prices, ["BTC"])), st
 
 
-BUILDERS = {"btc_triangle": build_btc_triangle, "btc_rsi": build_btc_rsi, "gold_channel": build_gold_channel, "btc_coin": build_btc_coin}
+def build_btc_slide(prices):
+    df, st = tenx.slide_frame(prices.extra.get("BTC_OHLC", pd.DataFrame()), start="2026-08-25",
+                              peak_after="2026-10-01")
+    return figure_btc_slide(df, st, _source(prices, ["BTC_OHLC"])), st
+
+
+def build_btc_iv1w(prices):
+    df, st = tenx.iv_frame(prices.extra.get("IV1W", pd.DataFrame(columns=["iv", "iv_max"])),
+                           prices.extra.get("DVOL"))
+    return figure_btc_iv1w(df, st, _source(prices, ["IV1W"])), st
+
+
+BUILDERS = {"btc_slide_candles": build_btc_slide, "btc_iv1w": build_btc_iv1w, "btc_triangle": build_btc_triangle, "btc_rsi": build_btc_rsi, "gold_channel": build_gold_channel, "btc_coin": build_btc_coin}

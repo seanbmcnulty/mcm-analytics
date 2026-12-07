@@ -22,6 +22,17 @@ the email arrived, SGT). Before adding a chart, check ``has_post(date, title)``
 so a re-run of the daily 10x check never adds the same post twice;
 ``charts_by_post()`` groups the registry per post, newest first.
 
+Posts with nothing to rebuild
+-----------------------------
+A post whose free part has no chart, or whose charts are not reproducible from
+free data, or are already drawn elsewhere on MCM Macro Charts, goes in
+``SKIPPED`` (newest first) as a ``TenXSkip`` with ``outcome`` one of
+``"no_free_chart"``, ``"not_reproducible"`` or ``"already_had"`` and our own
+one-line ``reason``. ``has_post()`` is True for those too, so the daily check
+does not look at them again; the page lists them in a collapsed note. A post
+with some charts built and some skipped carries both: its ``TenXChart`` rows
+and a ``TenXSkip`` per skipped exhibit.
+
 Data
 ----
 Daily closes come from Yahoo Finance's chart API through ``lib.data_hub``
@@ -31,6 +42,29 @@ the CSV for anything live did not return. Chart windows have a fixed left
 edge and run through the latest live close (not the post date); titles and
 section headers are the descriptive name only, with no as-of or post date.
 Nothing is filled or invented: a missing day stays missing.
+
+Two series are not Yahoo closes (``EXTRA_SERIES``, kept in ``Prices.extra``):
+
+* ``BTC_OHLC``: Yahoo BTC-USD daily open / high / low / close (UTC days) for
+  candle charts, committed as the ``OHLC_open`` ... ``OHLC_close`` columns of
+  ``data/tenx_prices.csv``.
+* ``IV1W``: our estimate of Bitcoin's 1-week at-the-money implied volatility
+  from Deribit's free public trade history (history.deribit.com,
+  ``get_last_trades_by_currency_and_time``; every option trade carries its
+  implied vol). Per UTC day: six samples (the first 1,000 BTC option trades
+  in each 4-hour window); in each sample, the median IV of trades within 5%
+  of the index price per expiry 1-16 days out, interpolated in total variance
+  to exactly 7 days. The day's value is the mean of the samples, with the
+  highest sample kept as ``iv_max``. Deribit's public history only reaches back
+  about two years (late Nov 2024 when this was built), so the committed
+  ``IV1W_iv`` / ``IV1W_iv_max`` / ``IV1W_samples`` columns of
+  ``data/tenx_prices.csv`` keep every day once fetched, and
+  ``write_prices_csv()`` (run by the daily data Action) appends new days.
+  It is our own estimate, not Glassnode's series.
+
+Both live in ``tenx_prices.csv`` (the file the daily Action already commits)
+so no workflow change is needed. ``write_prices_csv()`` needs the Yahoo
+closes; a failed candle or Deribit fetch keeps the stored columns as they are.
 """
 from __future__ import annotations
 
@@ -56,6 +90,22 @@ SYMBOL_LABELS = {"BTC": "Bitcoin (Yahoo BTC-USD, daily close UTC)",
                  "COIN": "Coinbase (Yahoo COIN, Nasdaq close)"}
 
 
+OHLC_START = "2025-01-01"
+OHLC_PREFIX, IV_PREFIX = "OHLC_", "IV1W_"     # extra columns of tenx_prices.csv
+DERIBIT_HISTORY_URL = "https://history.deribit.com/api/v2/public/get_last_trades_by_currency_and_time"
+IV_TENOR_DAYS = 7.0
+IV_MONEYNESS = 0.05            # |ln(strike / index)| at most this: "at the money"
+IV_EXPIRY_DAYS = (1.0, 16.0)   # expiries used for the 7-day interpolation
+IV_WINDOW_HOURS = 4            # six samples per UTC day
+IV_SAMPLE_TRADES = 1000        # Deribit's page size: first 1,000 trades of each window
+EXTRA_SERIES = ("BTC_OHLC", "IV1W")
+SYMBOL_LABELS.update({
+    "BTC_OHLC": "Bitcoin daily candles (Yahoo BTC-USD open/high/low/close, UTC days)",
+    "IV1W": ("Bitcoin 1-week ATM implied vol, MCM estimate from Deribit public option trades "
+             "(history.deribit.com)"),
+})
+
+
 # ------------------------------------------------------------------ registry
 @dataclass(frozen=True)
 class TenXChart:
@@ -73,7 +123,47 @@ class TenXChart:
         return post_id(self.post_date, self.post_title)
 
 
+@dataclass(frozen=True)
+class TenXSkip:
+    """A post (or one exhibit of it) checked and deliberately not rebuilt."""
+    post_title: str
+    post_date: str        # email received date, SGT, YYYY-MM-DD
+    post_url: str
+    outcome: str          # "no_free_chart" | "not_reproducible" | "already_had"
+    reason: str           # our own one-line reason
+    exhibit: str = ""     # the exhibit it concerns ("" = the whole post)
+
+    @property
+    def post_id(self) -> str:
+        return post_id(self.post_date, self.post_title)
+
+
+SKIP_OUTCOMES = ("no_free_chart", "not_reproducible", "already_had")
+
 REGISTRY: tuple[TenXChart, ...] = (
+    TenXChart(
+        key="btc_slide_candles",
+        tab="BTC slide from the high",
+        exhibit="Bitcoin's 50% decline in 10 weeks and the support zone",
+        post_title="Five Signals, One Zone: Where Bitcoin's Capitulation Could End",
+        post_date="2026-12-06",
+        post_url="https://update.10xresearch.com/p/five-signals-one-zone-where-bitcoin-s-capitulation-could-end",
+        summary=("Bitcoin daily candles since late Aug 2026 with 10- and 20-day averages of the close, marking the "
+                 "October high and the low since, and the size of the fall between them."),
+        series=("BTC_OHLC",),
+    ),
+    TenXChart(
+        key="btc_iv1w",
+        tab="BTC 1-week implied vol",
+        exhibit="Bitcoin 1-week implied volatility",
+        post_title="The Hidden Structure That Turned a Bitcoin Dip Into a 3-Sigma Crash",
+        post_date="2026-12-05",
+        post_url="https://update.10xresearch.com/p/the-hidden-structure-that-turned-a-bitcoin-dip-into-a-3-sigma-crash",
+        summary=("Our daily estimate of Bitcoin's 1-week at-the-money implied volatility from Deribit's public "
+                 "option trades (from late 2024, as far back as Deribit's free history goes), with Deribit's "
+                 "30-day DVOL for comparison."),
+        series=("IV1W",),
+    ),
     TenXChart(
         key="btc_triangle",
         tab="BTC range",
@@ -123,6 +213,27 @@ REGISTRY: tuple[TenXChart, ...] = (
 )
 
 
+SKIPPED: tuple[TenXSkip, ...] = (
+    TenXSkip(
+        post_title="What we told paying subscribers on December 1",
+        post_date="2026-12-06",
+        post_url="https://update.10xresearch.com/p/what-we-told-paying-subscribers-on-december-1",
+        outcome="not_reproducible",
+        exhibit="What Matters post card (trend model signal)",
+        reason=("The only image is a promotional card for 10x's What Matters post on its proprietary trend-model "
+                "signal; there is no data chart to rebuild."),
+    ),
+    TenXSkip(
+        post_title="Bitcoin Just Broke the Level We Warned About",
+        post_date="2026-12-03",
+        post_url="https://update.10xresearch.com/p/bitcoin-just-broke-the-level-we-warned-about",
+        outcome="no_free_chart",
+        reason=("The free part is one sentence pointing back to the 1 Dec air-pocket report (already rebuilt); "
+                "the rest is for paying subscribers."),
+    ),
+)
+
+
 def post_id(post_date: str, post_title: str) -> str:
     """Registry key for one 10x post: "YYYY-MM-DD | title" (whitespace-normalised)."""
     return f"{pd.Timestamp(post_date):%Y-%m-%d} | {' '.join(str(post_title).split())}"
@@ -140,8 +251,18 @@ def charts_by_post() -> dict[str, list[TenXChart]]:
     return out
 
 
+def skipped_by_post() -> dict[str, list[TenXSkip]]:
+    """post_id -> its skip records, posts newest first."""
+    out: dict[str, list[TenXSkip]] = {}
+    for s in sorted(SKIPPED, key=lambda s: s.post_date, reverse=True):
+        out.setdefault(s.post_id, []).append(s)
+    return out
+
+
 def has_post(post_date: str, post_title: str) -> bool:
-    return post_id(post_date, post_title) in charts_by_post()
+    """True when the post is recorded: rebuilt charts and/or a skip record."""
+    pid = post_id(post_date, post_title)
+    return pid in charts_by_post() or pid in skipped_by_post()
 
 
 def anchor(*parts) -> str:
@@ -156,6 +277,7 @@ class Prices:
     df: pd.DataFrame                 # index date (naive), one column per YAHOO_SYMBOLS key
     source: dict                     # column -> "live" | "csv" | "live+csv" | "none"
     errors: list                     # human-readable fetch errors
+    extra: dict = field(default_factory=dict)   # EXTRA_SERIES name -> DataFrame (source in ``source``)
 
 
 def parse_yahoo_chart(payload: dict, name: str) -> pd.Series:
@@ -184,7 +306,9 @@ def load_prices(get=None, data_dir: Path | None = None, live: bool = True) -> Pr
     """Committed CSV, plus live Yahoo through lib.data_hub when ``live``.
 
     The hub asks Yahoo for the same 5-year range as Daily Shot, so BTC-USD and
-    GC=F are fetched once for both pages; closes before PRICES_START are dropped."""
+    GC=F are fetched once for both pages; closes before PRICES_START are dropped.
+    ``extra`` carries the BTC candles and the 1-week implied vol estimate
+    (committed CSVs, topped up live when ``live``)."""
     live_cols, errors = {}, []
     if live:
         got, errs = data_hub.yahoo_many(list(YAHOO_SYMBOLS.values()), range_="5y", get=get, timeout=20)
@@ -194,19 +318,296 @@ def load_prices(get=None, data_dir: Path | None = None, live: bool = True) -> Pr
                 live_cols[name] = got[sym][got[sym].index >= start].rename(name)
         errors = list(errs)
     df, source = merge_live_csv(live_cols, load_prices_csv(data_dir))
-    return Prices(df, source, errors)
+    extra = {}
+    ohlc, src, err = load_btc_ohlc(get=get, data_dir=data_dir, live=live)
+    extra["BTC_OHLC"], source["BTC_OHLC"] = ohlc, src
+    errors += err
+    iv, src, err = load_iv1w(get=get, data_dir=data_dir, live=live)
+    extra["IV1W"], source["IV1W"] = iv, src
+    errors += err
+    try:   # Deribit DVOL (30-day), committed by the vol-lead Action, for comparison only
+        extra["DVOL"] = data_hub.read_csv("vl_dvol.csv", data_dir)["DVOL_BTC_UTC"].dropna()
+    except Exception:   # noqa: BLE001 - the comparison line is optional
+        extra["DVOL"] = pd.Series(dtype=float)
+    return Prices(df, source, errors, extra)
 
 
-def write_prices_csv(data_dir: Path | None = None, get=None) -> Path:
-    """Refresh the committed fallback from live Yahoo (real closes only)."""
+def write_prices_csv(data_dir: Path | None = None, get=None, iv_refetch_days: int = 3,
+                     iv_backfill_from: str | None = None) -> Path:
+    """Refresh the committed fallback: live Yahoo closes (required), the BTC candles and
+    the 1-week implied vol estimate (new days appended; on a failed fetch the stored
+    columns are kept). Real data only; today's partial bar is dropped."""
     pr = load_prices(get=get, data_dir=data_dir)
-    if pr.errors:
-        raise RuntimeError("; ".join(pr.errors))
+    yahoo_errs = [e for e in pr.errors if not e.startswith(("Yahoo BTC-USD OHLC", "Deribit history"))]
+    if yahoo_errs:
+        raise RuntimeError("; ".join(yahoo_errs))
     p = (data_dir or DATA_DIR) / PRICES_CSV
     today = pd.Timestamp.now(tz="UTC").tz_localize(None).normalize()
-    df = pr.df[(pr.df.index >= pd.Timestamp(PRICES_START)) & (pr.df.index < today)]  # drop today's partial bar
+    ohlc = pr.extra.get("BTC_OHLC", pd.DataFrame())
+    ohlc = ohlc[ohlc.index >= pd.Timestamp(OHLC_START)] if len(ohlc) else ohlc
+    try:
+        iv = updated_iv1w(data_dir=data_dir, get=get, refetch_days=iv_refetch_days, backfill_from=iv_backfill_from)
+    except Exception:   # noqa: BLE001 - keep the stored estimate
+        iv = _read_extra(IV_PREFIX, data_dir)
+    parts = [pr.df]
+    if len(ohlc):
+        parts.append(ohlc[list(OHLC_COLS)].add_prefix(OHLC_PREFIX))
+    if len(iv):
+        parts.append(iv[["iv", "iv_max", "samples"]].add_prefix(IV_PREFIX))
+    df = pd.concat(parts, axis=1).sort_index()
+    df.index.name = "date"
+    df = df[(df.index >= pd.Timestamp(PRICES_START)) & (df.index < today)]
     df.to_csv(p, date_format="%Y-%m-%d", float_format="%.4f")
     return p
+
+
+# ------------------------------------------------------------ BTC candles
+OHLC_COLS = ("open", "high", "low", "close")
+
+
+def parse_yahoo_ohlc(payload: dict) -> pd.DataFrame:
+    """Yahoo v8 chart JSON (crypto, UTC days) -> open/high/low/close by UTC date.
+    A day with any missing field is dropped, not filled."""
+    res = (payload.get("chart") or {}).get("result") or []
+    if not res:
+        raise ValueError("Yahoo OHLC: empty result")
+    res = res[0]
+    ts = res.get("timestamp") or []
+    q = ((res.get("indicators") or {}).get("quote") or [{}])[0]
+    cols = {c: q.get(c) or [] for c in OHLC_COLS}
+    if any(len(v) != len(ts) for v in cols.values()):
+        raise ValueError("Yahoo OHLC: field lengths differ")
+    idx = pd.to_datetime(ts, unit="s", utc=True).tz_localize(None).normalize()
+    df = pd.DataFrame({c: pd.to_numeric(pd.Series(v, dtype="float64"), errors="coerce").values
+                       for c, v in cols.items()}, index=idx)
+    df = df[(df > 0).all(axis=1)]
+    df = df[~df.index.duplicated(keep="last")]
+    df.index.name = "date"
+    return df.sort_index()
+
+
+def fetch_btc_ohlc(get=None, start: str = OHLC_START, timeout: float = 15) -> pd.DataFrame:
+    import requests
+    get = get or requests.get
+    params = {"period1": int(pd.Timestamp(start, tz="UTC").timestamp()),
+              "period2": int(time.time()) + 86400, "interval": "1d"}
+    r = get(YAHOO_URL.format(sym="BTC-USD"), params=params, headers=UA, timeout=timeout)
+    r.raise_for_status()
+    return parse_yahoo_ohlc(r.json())
+
+
+def _read_extra(prefix: str, data_dir: Path | None) -> pd.DataFrame:
+    """The ``prefix`` columns of the committed tenx_prices.csv, prefix stripped, empty rows dropped."""
+    p = (data_dir or DATA_DIR) / PRICES_CSV
+    if not p.exists():
+        return pd.DataFrame()
+    df = pd.read_csv(p, parse_dates=["date"]).set_index("date").sort_index()
+    cols = [c for c in df.columns if c.startswith(prefix)]
+    if not cols:
+        return pd.DataFrame()
+    out = df[cols].apply(pd.to_numeric, errors="coerce").dropna(how="all")
+    out.columns = [c[len(prefix):] for c in cols]
+    return out
+
+
+def _merge_frames(live: pd.DataFrame | None, csv: pd.DataFrame) -> tuple[pd.DataFrame, str]:
+    """Live rows win on a shared date; the CSV supplies the rest."""
+    has_live = live is not None and not live.empty
+    if not has_live:
+        return csv, ("csv" if not csv.empty else "none")
+    if csv.empty:
+        return live, "live"
+    out = pd.concat([csv[~csv.index.isin(live.index)], live]).sort_index()
+    return out, "live+csv"
+
+
+def load_btc_ohlc(get=None, data_dir: Path | None = None, live: bool = True) -> tuple[pd.DataFrame, str, list]:
+    csv = _read_extra(OHLC_PREFIX, data_dir)
+    live_df, errors = None, []
+    if live:
+        try:
+            live_df = fetch_btc_ohlc(get=get)
+        except Exception as ex:   # noqa: BLE001 - the CSV still draws the chart
+            errors.append(f"Yahoo BTC-USD OHLC: {type(ex).__name__}")
+    df, src = _merge_frames(live_df, csv)
+    return df, src, errors
+
+
+def slide_frame(ohlc: pd.DataFrame, fast: int = 10, slow: int = 20, start=None,
+                peak_after=None) -> tuple[pd.DataFrame, dict]:
+    """Candles with fast / slow averages of the close, the highest high in the window
+    (from ``peak_after`` if given) and the lowest low after it."""
+    if ohlc is None or ohlc.empty or not set(OHLC_COLS) <= set(ohlc.columns):
+        return pd.DataFrame(), {}
+    o = ohlc.dropna(subset=list(OHLC_COLS)).sort_index()
+    df = o[list(OHLC_COLS)].copy()
+    df["fast"] = df["close"].rolling(fast, min_periods=fast).mean()
+    df["slow"] = df["close"].rolling(slow, min_periods=slow).mean()
+    if start is not None:
+        df = df[df.index >= pd.Timestamp(start)]
+    if df.empty:
+        return df, {}
+    seg = df if peak_after is None else df[df.index >= pd.Timestamp(peak_after)]
+    hi_d = seg["high"].idxmax()
+    after = df[df.index >= hi_d]
+    lo_d = after["low"].idxmin()
+    last = df.iloc[-1]
+    st = {"date": df.index[-1], "close": float(last["close"]), "fast": float(last["fast"]),
+          "slow": float(last["slow"]), "fast_n": fast, "slow_n": slow,
+          "high_date": hi_d, "high": float(df.loc[hi_d, "high"]),
+          "low_date": lo_d, "low": float(df.loc[lo_d, "low"])}
+    st["fall"] = (st["low"] / st["high"] - 1) * 100
+    st["weeks"] = (lo_d - hi_d).days / 7
+    st["from_low"] = (st["close"] / st["low"] - 1) * 100
+    return df, st
+
+
+# ------------------------------------------------- 1-week implied volatility
+_MONTHS = {m: i + 1 for i, m in enumerate("JAN FEB MAR APR MAY JUN JUL AUG SEP OCT NOV DEC".split())}
+
+
+def deribit_expiry(token: str) -> pd.Timestamp:
+    """'11DEC26' -> 2026-12-11 08:00 UTC (Deribit options expire at 08:00 UTC)."""
+    m = re.fullmatch(r"(\d{1,2})([A-Z]{3})(\d{2})", token)
+    if not m:
+        raise ValueError(f"bad expiry {token!r}")
+    return pd.Timestamp(2000 + int(m.group(3)), _MONTHS[m.group(2)], int(m.group(1)), 8, tz="UTC")
+
+
+def iv_sample(trades: list, tenor: float = IV_TENOR_DAYS, moneyness: float = IV_MONEYNESS,
+              expiry_days: tuple = IV_EXPIRY_DAYS, min_trades: int = 3) -> float:
+    """One sample of ATM implied vol at ``tenor`` days from a list of Deribit trades.
+
+    Per expiry: median trade IV and median time to expiry of trades within
+    ``moneyness`` (log strike / index) of the money. The two expiries either side
+    of ``tenor`` are interpolated linearly in total variance (sigma^2 * t); if
+    ``tenor`` is not bracketed, NaN (no extrapolation)."""
+    by: dict = {}
+    for t in trades:
+        parts = str(t.get("instrument_name", "")).split("-")
+        iv, idx, ts = t.get("iv"), t.get("index_price"), t.get("timestamp")
+        if len(parts) != 4 or parts[3] not in ("C", "P") or not iv or not idx or not ts:
+            continue
+        try:
+            tte = (deribit_expiry(parts[1]).value / 1e6 - float(ts)) / 86_400_000
+            k = float(parts[2])
+        except (ValueError, KeyError):
+            continue
+        if not expiry_days[0] <= tte <= expiry_days[1] or abs(np.log(k / float(idx))) > moneyness:
+            continue
+        by.setdefault(parts[1], []).append((tte, float(iv)))
+    pts = sorted((float(np.median([a for a, _ in v])), float(np.median([b for _, b in v])))
+                 for v in by.values() if len(v) >= min_trades)
+    lo = [q for q in pts if q[0] <= tenor]
+    hi = [q for q in pts if q[0] > tenor]
+    if not lo or not hi:
+        return float("nan")
+    (t1, v1), (t2, v2) = lo[-1], hi[0]
+    w1, w2 = (v1 / 100) ** 2 * t1, (v2 / 100) ** 2 * t2
+    w = w1 + (tenor - t1) / (t2 - t1) * (w2 - w1)
+    return float(100 * np.sqrt(w / tenor)) if w > 0 else float("nan")
+
+
+def fetch_iv1w_day(day, get=None, timeout: float = 20) -> dict:
+    """{"iv": mean of the day's samples, "iv_max": highest sample, "samples": n} for one UTC day."""
+    import requests
+    get = get or requests.get
+    d0 = pd.Timestamp(day).normalize()
+    if d0.tzinfo is None:
+        d0 = d0.tz_localize("UTC")
+    vals = []
+    for h in range(0, 24, IV_WINDOW_HOURS):
+        s = int((d0 + pd.Timedelta(hours=h)).timestamp() * 1000)
+        e = s + IV_WINDOW_HOURS * 3_600_000 - 1
+        r = get(DERIBIT_HISTORY_URL, params={"currency": "BTC", "kind": "option", "start_timestamp": s,
+                                             "end_timestamp": e, "count": IV_SAMPLE_TRADES, "sorting": "asc"},
+                timeout=timeout)
+        r.raise_for_status()
+        v = iv_sample((r.json().get("result") or {}).get("trades") or [])
+        if np.isfinite(v):
+            vals.append(v)
+    if not vals:
+        return {"iv": float("nan"), "iv_max": float("nan"), "samples": 0}
+    return {"iv": float(np.mean(vals)), "iv_max": float(np.max(vals)), "samples": len(vals)}
+
+
+def fetch_iv1w(days, get=None, workers: int = 6) -> tuple[pd.DataFrame, list]:
+    """Frame (date -> iv, iv_max, samples) for the given UTC days; failed days are left out."""
+    import concurrent.futures as cf
+    rows, errors = {}, []
+    days = [pd.Timestamp(d).normalize() for d in days]
+    with cf.ThreadPoolExecutor(max_workers=max(1, min(workers, len(days) or 1))) as ex:
+        futs = {ex.submit(fetch_iv1w_day, d, get): d for d in days}
+        for f in cf.as_completed(futs):
+            d = futs[f]
+            try:
+                row = f.result()
+                if row["samples"]:
+                    rows[d] = row
+            except Exception as e:   # noqa: BLE001
+                errors.append(f"Deribit history {d:%Y-%m-%d}: {type(e).__name__}")
+    df = pd.DataFrame.from_dict(rows, orient="index", columns=["iv", "iv_max", "samples"])
+    df.index.name = "date"
+    return df.sort_index(), sorted(errors)
+
+
+def load_iv1w(get=None, data_dir: Path | None = None, live: bool = True,
+              max_live_days: int = 10) -> tuple[pd.DataFrame, str, list]:
+    """Committed estimate, plus up to ``max_live_days`` completed UTC days after it when ``live``
+    (today's partial day is never used)."""
+    csv = _read_extra(IV_PREFIX, data_dir)
+    live_df, errors = None, []
+    if live:
+        today = pd.Timestamp.now(tz="UTC").tz_localize(None).normalize()
+        first = (csv.index.max() + pd.Timedelta(days=1)) if not csv.empty else today - pd.Timedelta(days=max_live_days)
+        first = max(first, today - pd.Timedelta(days=max_live_days))
+        days = list(pd.date_range(first, today - pd.Timedelta(days=1)))
+        if days:
+            live_df, errors = fetch_iv1w(days, get=get)
+    df, src = _merge_frames(live_df, csv)
+    return df, src, errors
+
+
+def updated_iv1w(data_dir: Path | None = None, get=None, refetch_days: int = 3,
+                 backfill_from: str | None = None) -> pd.DataFrame:
+    """The stored estimate with completed UTC days appended (re-fetching the last
+    ``refetch_days``). Older stored days are kept as they are: Deribit's public
+    history rolls off after about two years."""
+    csv = _read_extra(IV_PREFIX, data_dir)
+    today = pd.Timestamp.now(tz="UTC").tz_localize(None).normalize()
+    if backfill_from:
+        first = pd.Timestamp(backfill_from)
+    elif csv.empty:
+        raise RuntimeError("no stored IV estimate; pass backfill_from")
+    else:
+        first = csv.index.max() - pd.Timedelta(days=refetch_days - 1)
+    days = list(pd.date_range(first, today - pd.Timedelta(days=1)))
+    new, errors = fetch_iv1w(days, get=get)
+    if errors and new.empty:
+        raise RuntimeError("; ".join(errors[:5]))
+    df, _ = _merge_frames(new, csv)
+    out = df[["iv", "iv_max", "samples"]].copy()
+    out["samples"] = out["samples"].astype(int)
+    return out
+
+
+def iv_frame(iv: pd.DataFrame, dvol: pd.Series | None = None, start=None) -> tuple[pd.DataFrame, dict]:
+    df = iv[["iv", "iv_max"]].dropna(subset=["iv"]).sort_index().copy()
+    if dvol is not None and len(dvol):
+        df["dvol"] = pd.Series(dvol, dtype="float64").reindex(df.index)
+    if start is not None:
+        df = df[df.index >= pd.Timestamp(start)]
+    if df.empty:
+        return df, {}
+    last = df.iloc[-1]
+    pk = df["iv"].idxmax()
+    st = {"date": df.index[-1], "iv": float(last["iv"]), "iv_max": float(last["iv_max"]),
+          "peak_date": pk, "peak": float(df.loc[pk, "iv"]), "peak_max": float(df["iv_max"].max()),
+          "peak_max_date": df["iv_max"].idxmax(), "first": df.index[0],
+          "median": float(df["iv"].median())}
+    if "dvol" in df and df["dvol"].notna().any():
+        st["dvol"] = float(df["dvol"].dropna().iloc[-1])
+    return df, st
 
 
 # --------------------------------------------------------------------- maths
