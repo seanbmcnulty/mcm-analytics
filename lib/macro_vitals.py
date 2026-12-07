@@ -33,7 +33,7 @@ import pandas as pd
 FRED_CSV = "macrovitals_fred.csv"
 CSV_START = "2000-01-01"
 # Series kept in the committed CSV from their first observation (charts that need the long history).
-FULL_HISTORY = ("OPHNFB",)
+FULL_HISTORY = ("OPHNFB", "PAYEMS")
 # NBER business-cycle peak quarters since 1948 (https://www.nber.org/research/data/us-business-cycle-expansions-and-contractions).
 # Productivity growth is measured peak to peak so each cycle has a whole expansion and recession.
 NBER_PEAKS = ("1948Q4", "1953Q2", "1957Q3", "1960Q2", "1969Q4", "1973Q4", "1980Q1", "1990Q3",
@@ -101,6 +101,20 @@ CHARTS: tuple[Chart, ...] = (
       "Added 4 Dec 2026 after the November jobs report.",
       ("USPRIV",),
       dict(series="USPRIV", mode="diff", ma=3, years=4, unit="k", scale=1.0)),
+    C("payroll_revision_size", "Labor", "How big are payroll revisions? Average size by year, in today's jobs",
+      "revisions",
+      "Average absolute gap, per year, between the first estimate of the monthly change in nonfarm payrolls and the "
+      "third (after both monthly revisions, before the annual benchmark), from the BLS revisions table. Each year "
+      "is rescaled by total payroll employment (today's level over that year's average) so years with fewer jobs "
+      "compare fairly; hover for the unscaled figure and the share of jobs. The latest year is to date. "
+      "Added 7 Dec 2026 after the November jobs report.",
+      ("PAYEMS",), dict(col="rev3_1", how="abs", emp="PAYEMS")),
+    C("payroll_revision_direction", "Labor", "Which way do payroll revisions go? Average net revision by year",
+      "revisions",
+      "Average signed gap, per year, between the first and third estimates of the monthly change in nonfarm "
+      "payrolls (BLS revisions table; below zero means first prints were too high). The latest year is to date. "
+      "Added 7 Dec 2026 after the November jobs report.",
+      ("PAYEMS",), dict(col="rev3_1", how="net", emp="PAYEMS")),
     C("wages_ann", "Labor", "Pay growth: average hourly earnings, annualised monthly rate", "bars",
       "Month-on-month change in private average hourly earnings, annualised (bars), against the 3-month "
       "annualised change (line). Added 4 Dec 2026 after the November jobs report.",
@@ -307,6 +321,49 @@ def long_run_growth(s: pd.Series) -> float:
     if n <= 0:
         return float("nan")
     return ((q.iloc[-1] / q.iloc[0]) ** (4.0 / n) - 1.0) * 100.0
+
+
+def revisions_by_year(rev: pd.DataFrame, emp: pd.Series | None = None, col: str = "rev3_1") -> pd.DataFrame:
+    """Per calendar year of a monthly revisions frame (column ``col``, thousands): mean absolute and mean signed
+    revision over the months that have one (missing months are skipped, never filled), month count, average
+    employment that year (``emp``, a monthly level in thousands) and the absolute mean rescaled to the latest
+    employment level (``abs_scaled``) and as a % of that year's jobs (``abs_pct``)."""
+    cols = ["n", "abs", "net", "emp", "abs_scaled", "abs_pct"]
+    r = rev[col].dropna() if col in rev.columns else pd.Series(dtype=float)
+    if r.empty:
+        return pd.DataFrame(columns=cols)
+    g = r.groupby(r.index.year)
+    out = pd.DataFrame({"n": g.size(), "abs": g.apply(lambda x: x.abs().mean()), "net": g.mean()})
+    out["emp"] = out["abs_scaled"] = out["abs_pct"] = float("nan")
+    if emp is not None and len(emp.dropna()):
+        e = emp.dropna()
+        out["emp"] = e.groupby(e.index.year).mean().reindex(out.index)
+        out["abs_scaled"] = out["abs"] * float(e.iloc[-1]) / out["emp"]
+        out["abs_pct"] = out["abs"] / out["emp"] * 100.0
+    out.index.name = "year"
+    return out[cols]
+
+
+def sign_streak(net: pd.Series) -> tuple[int, int]:
+    """(length of the run of same-signed values ending at the last value, signed +1/-1/0)."""
+    v = net.dropna()
+    if v.empty:
+        return 0, 0
+    sgn = int(np.sign(v.iloc[-1]))
+    n = 0
+    for x in v.iloc[::-1]:
+        if sgn == 0 or int(np.sign(x)) != sgn:
+            break
+        n += 1
+    return n, sgn
+
+
+def longest_streak(net: pd.Series, sgn: int) -> int:
+    best = cur = 0
+    for x in net.dropna():
+        cur = cur + 1 if int(np.sign(x)) == sgn else 0
+        best = max(best, cur)
+    return best
 
 
 def rolling_mean_dated(s: pd.Series, n: int) -> pd.Series:

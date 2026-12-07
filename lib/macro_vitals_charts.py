@@ -27,6 +27,8 @@ class Ctx:
     meetings: list = field(default_factory=list)   # Kalshi, via mv.parse_meetings
     kalshi_error: str = ""
     fetched: pd.Timestamp | None = None
+    revisions: pd.DataFrame | None = None  # BLS CES revisions (lib.data_hub.ces_revisions_frame)
+    revisions_source: str = "none"         # "live" | "csv" | "live+csv" | "none"
 
 
 class NoData(ValueError):
@@ -401,11 +403,86 @@ def k_cycles(c, ctx):
     return fig, _info(end, _fred_src(ctx, c.ids), latest)
 
 
+REV_SRC = "BLS CES revisions table (cesnaicsrev.htm, total nonfarm, SA; {how})"
+
+
+def _latest_report(rev: pd.DataFrame) -> str:
+    """Revision made by the latest jobs report: the 2nd estimate of the month before the newest 1st estimate,
+    and the 3rd estimate of the month before that."""
+    f = rev["first"].dropna()
+    if len(f) < 3:
+        return ""
+    m = f.index[-1]
+    m1, m2 = m - pd.DateOffset(months=1), m - pd.DateOffset(months=2)
+    r1 = rev["rev2_1"].get(m1, np.nan)
+    r2 = rev["rev3_2"].get(m2, np.nan)
+    if np.isnan(r1) or np.isnan(r2):
+        return ""
+    return (f"the {m:%b %Y} report revised the two prior months by {r1 + r2:+,.0f}k combined "
+            f"({m1:%b} {r1:+,.0f}k, {m2:%b} {r2:+,.0f}k)")
+
+
+def k_revisions(c, ctx):
+    a = c.args
+    rev = ctx.revisions
+    if rev is None or rev.empty or a["col"] not in rev.columns:
+        raise NoData("BLS payroll revisions table: no data")
+    emp = ctx.fred[a["emp"]].dropna() if a["emp"] in ctx.fred.columns else pd.Series(dtype=float)
+    yr = mv.revisions_by_year(rev, emp if len(emp) else None, a["col"])
+    if yr.empty:
+        raise NoData("BLS payroll revisions table: no revisions")
+    last_month = rev[a["col"]].dropna().index[-1]
+    last_y = int(yr.index[-1])
+    ytd = f" (to {last_month:%b})" if last_month.month < 12 else ""
+    x = [str(y) for y in yr.index]
+    fig = go.Figure()
+    src = REV_SRC.format(how=HOW[ctx.revisions_source])
+    if a["how"] == "abs":
+        if yr["abs_scaled"].isna().all():
+            raise NoData(f"{a['emp']}: no employment data to rescale by")
+        y = yr["abs_scaled"]
+        hover = [f"{yy}: {s_:,.0f}k in today's jobs<br>unscaled {r_:,.0f}k = {p_:.3f}% of {e_ / 1000:,.1f}M jobs"
+                 f"<br>{int(n_)} months" for yy, s_, r_, p_, e_, n_ in
+                 zip(x, y, yr["abs"], yr["abs_pct"], yr["emp"], yr["n"])]
+        colors = [PALETTE[1] if yy == last_y else PALETTE[0] for yy in yr.index]
+        fig.add_bar(x=x, y=y, marker_color=colors, showlegend=False, hovertext=hover, hoverinfo="text")
+        avg = y.mean()
+        fig.add_scatter(x=x, y=[avg] * len(x), mode="lines", name=f"Average {x[0]}-{x[-1]}: {avg:,.0f}k",
+                        line=dict(color=INK, width=1.4, dash="dot"), hoverinfo="skip")
+        style(fig, c.title)
+        fig.update_yaxes(ticksuffix="k", tickformat=",", rangemode="tozero",
+                         title_text=f"Thousands of jobs at {emp.index[-1]:%b %Y} employment")
+        r = yr.iloc[-1]
+        latest = (f"{last_y}{ytd} average {r['abs']:,.0f}k a month ({r['abs_pct']:.3f}% of {r['emp'] / 1000:,.0f}M jobs; "
+                  f"{r['abs_scaled']:,.0f}k in today's jobs) vs {avg:,.0f}k average since {x[0]}")
+        src = f"{src}; {_fred_src(ctx, (a['emp'],))}"
+    else:
+        y = yr["net"]
+        fig.add_bar(x=x, y=y, marker_color=[POS if v >= 0 else NEG for v in y], showlegend=False,
+                    hovertext=[f"{yy}: {v:+,.0f}k a month<br>{int(n_)} months" for yy, v, n_ in zip(x, y, yr["n"])],
+                    hoverinfo="text")
+        fig.add_hline(y=0, line=dict(color=MUTED, width=1))
+        style(fig, c.title)
+        fig.update_yaxes(ticksuffix="k", tickformat=",", title_text="Thousands of jobs a month")
+        n, sgn = mv.sign_streak(y)
+        word = "negative" if sgn < 0 else "positive"
+        run = f"{n} {word} year{'s' if n != 1 else ''} in a row"
+        if n > 1 and mv.longest_streak(y.iloc[:-n], sgn) < n:
+            run += f", the longest such run since {x[0]}"
+        latest = f"{last_y}{ytd} average {y.iloc[-1]:+,.0f}k a month; {run}"
+    rep = _latest_report(rev)
+    if rep:
+        latest += f"; {rep}"
+    fig.update_xaxes(type="category", tickangle=-60, nticks=len(x))
+    fig.update_layout(hovermode="closest")
+    return fig, _info(last_month, src, latest)
+
+
 KINDS = {"lines": k_lines, "yoy": k_yoy, "cleveland": k_cleveland, "bars": k_bars, "jolts": k_jolts,
          "gdpnow": k_gdpnow, "fedrange": k_fedrange, "g10": k_g10, "kalshi_path": k_kalshi_path,
          "kalshi_next": k_kalshi_next,
          "ratio": k_ratio, "beveridge": k_beveridge, "tightness": k_tightness,
-         "cycles": k_cycles}
+         "cycles": k_cycles, "revisions": k_revisions}
 
 
 def build(chart: mv.Chart, ctx: Ctx):

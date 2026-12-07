@@ -244,7 +244,16 @@ def _ctx(meetings=None, drop=()):
     ev = [{"event_ticker": f"KXFED-{t}", "markets": [_market(s, p, p) for s, p in
           [(3.75, "0.99"), (4.0, "0.8"), (4.25, "0.3"), (4.5, "0.05")]] } for t in ("26DEC", "27JAN", "27MAR")]
     ms = mv.parse_meetings(ev, center=4.0) if meetings is None else meetings
-    return mvc.Ctx(df, {i: "live" for i in df.columns}, ms, "", pd.Timestamp("2026-11-29"))
+    idx_r = pd.date_range("2018-01-01", periods=106, freq="MS")
+    f = rng.normal(150, 80, len(idx_r)).round()
+    rev = pd.DataFrame({"first": f, "second": f + rng.normal(-5, 30, len(idx_r)).round()}, index=idx_r)
+    rev["third"] = rev["second"] + rng.normal(-5, 30, len(idx_r)).round()
+    rev.loc[idx_r[-1], ["second", "third"]] = np.nan
+    rev.loc[idx_r[-2], "third"] = np.nan
+    rev["rev2_1"], rev["rev3_2"], rev["rev3_1"] = (rev["second"] - rev["first"], rev["third"] - rev["second"],
+                                                   rev["third"] - rev["first"])
+    return mvc.Ctx(df, {i: "live" for i in df.columns}, ms, "", pd.Timestamp("2026-11-29"),
+                   revisions=rev, revisions_source="live")
 
 
 def test_every_chart_builds_with_info():
@@ -395,3 +404,94 @@ def test_productivity_cycles_chart_real_csv_matches_published_figures():
     fig, info = mvc.build(c, ctx)
     assert len(fig.data) == 2 and len(fig.data[0].x) == 11
     assert "average since 1947" in info["latest"] and "OPHNFB" in info["source"]
+
+
+# ------------------------------------- payroll revisions by year (EconVitals 7 Dec 2026 issue)
+_BLS_HTML = """<html><body>
+<table id="2026"><thead><tr><th>Month</th><th>Year</th><th>1st</th><th>2nd</th><th>3rd</th>
+<th>2nd - 1st</th><th>3rd - 2nd</th><th>3rd - 1st</th><th>n1</th><th>n2</th></tr></thead><tbody>
+<tr><td>Jan.</td><td>2026</td><td>130</td><td>126</td><td>160</td><td>-4</td><td>34</td><td>30</td><td>1</td><td>1</td></tr>
+<tr><td>Feb.</td><td>2026</td><td>-92</td><td>-133</td><td></td><td>-41</td><td></td><td></td><td>1</td><td>1</td></tr>
+<tr><td>Mar.</td><td>2026</td><td>-(A)</td><td>-105 (B)</td><td>NA***</td><td>-(A)</td><td>31(c)</td><td>-(A)</td><td>1</td><td>1</td></tr>
+<tr><td>Mean revision</td><td>2026</td><td></td><td></td><td></td><td>-4</td><td>34</td><td>30</td><td>1</td><td>1</td></tr>
+</tbody></table></body></html>"""
+
+
+def test_parse_ces_revisions_footnotes_are_missing_not_zero():
+    df = dh.parse_ces_revisions(_BLS_HTML)
+    assert list(df.columns) == list(dh.CES_REV_COLS) and len(df) == 3     # mean rows dropped
+    assert df.loc["2026-01-01", "rev3_1"] == 30 and df.loc["2026-02-01", "second"] == -133
+    assert np.isnan(df.loc["2026-02-01", "third"]) and np.isnan(df.loc["2026-03-01", "first"])
+    assert df.loc["2026-03-01", "second"] == -105 and df.loc["2026-03-01", "rev3_2"] == 31
+    got = dh.fetch_ces_revisions(get=lambda url, headers=None, timeout=None: FakeResp(_BLS_HTML))
+    assert len(got) == 3
+
+
+def test_ces_revisions_frame_falls_back_to_committed_csv():
+    dh.store_clear()
+
+    def boom(*a, **k):
+        raise TimeoutError("bls down")
+    df, src, errs = dh.ces_revisions_frame(get=boom)
+    assert src == "csv" and errs and "committed CSV" in errs[0] and len(df) > 500
+    dh.store_clear()
+
+
+def test_revisions_by_year_maths_and_streaks():
+    idx = pd.date_range("2020-01-01", periods=30, freq="MS")
+    rev = pd.DataFrame({"rev3_1": [10.0, -30.0] * 15}, index=idx)
+    rev.iloc[5, 0] = np.nan                                            # a missing month is skipped, not zero
+    emp = pd.Series(np.r_[[100.0] * 12, [200.0] * 12, [400.0] * 6], index=idx)
+    yr = mv.revisions_by_year(rev, emp)
+    assert yr.loc[2020, "n"] == 11 and np.isclose(yr.loc[2020, "abs"], (10 * 6 + 30 * 5) / 11)
+    assert np.isclose(yr.loc[2021, "net"], -10) and np.isclose(yr.loc[2021, "abs_scaled"], 20 * 400 / 200)
+    assert np.isclose(yr.loc[2022, "abs_pct"], 20 / 400 * 100)
+    net = pd.Series([1.0, -1, -2, 3, -1, -1, -1])
+    assert mv.sign_streak(net) == (3, -1) and mv.longest_streak(net.iloc[:-3], -1) == 2
+
+
+def test_payroll_revision_size_chart_builds():
+    c = next(c for c in mv.CHARTS if c.key == "payroll_revision_size")
+    assert c.section == "Labor" and c.kind == "revisions" and c.ids == ("PAYEMS",)
+    fig, info = mvc.build(c, _ctx())
+    assert len(fig.data) == 2 and len(fig.data[0].x) == 9 and "today's jobs" in info["latest"]
+    assert "BLS CES revisions" in info["source"] and "PAYEMS" in info["source"]
+
+
+def test_payroll_revision_direction_chart_builds():
+    c = next(c for c in mv.CHARTS if c.key == "payroll_revision_direction")
+    assert c.section == "Labor" and c.kind == "revisions"
+    fig, info = mvc.build(c, _ctx())
+    assert len(fig.data) >= 1 and "in a row" in info["latest"] and "BLS CES revisions" in info["source"]
+
+
+def test_revision_charts_skip_cleanly_without_bls_data():
+    ctx = _ctx()
+    ctx.revisions = None
+    for key in ("payroll_revision_size", "payroll_revision_direction"):
+        with pytest.raises(mvc.NoData, match="BLS"):
+            mvc.build(next(c for c in mv.CHARTS if c.key == key), ctx)
+
+
+def test_payroll_revisions_real_csv_match_published_figures():
+    """Committed real BLS table + FRED PAYEMS: 2026 average absolute first-to-third revision about 40k
+    (~0.025% of ~159M jobs, i.e. the same height as ~34k on 2005's ~134M jobs); net revisions negative
+    every year 2022-2026, a run not seen since 1979; the Nov 2026 report revised Oct and Sep by -78k."""
+    rev = dh.read_csv(dh.CES_REV_CSV)
+    assert rev.index[0] == pd.Timestamp("1979-01-01")
+    df = dh.read_csv(mv.FRED_CSV)
+    emp = df["PAYEMS"].dropna()
+    assert emp.index[0] <= pd.Timestamp("1979-01-01")               # full PAYEMS history kept in the CSV
+    yr = mv.revisions_by_year(rev, emp)
+    assert abs(yr.loc[2026, "abs"] - 40) <= 1.5 and abs(yr.loc[2026, "emp"] / 1000 - 159) <= 1.5
+    assert abs(yr.loc[2005, "emp"] / 1000 - 134) <= 1.5
+    assert abs(yr.loc[2026, "abs"] * yr.loc[2005, "emp"] / yr.loc[2026, "emp"] - 34) <= 1.5
+    assert (yr.loc[2022:2026, "net"] < 0).all() and mv.sign_streak(yr["net"]) == (5, -1)
+    assert mv.longest_streak(yr["net"].loc[:2021], -1) < 5
+    r = rev.loc["2026-10-01", "rev2_1"] + rev.loc["2026-09-01", "rev3_2"]
+    assert r == -78
+    ctx = mvc.Ctx(df[["PAYEMS"]], {"PAYEMS": "csv"}, revisions=rev, revisions_source="csv")
+    for key in ("payroll_revision_size", "payroll_revision_direction"):
+        fig, info = mvc.build(next(c for c in mv.CHARTS if c.key == key), ctx)
+        assert len(fig.data[0].x) == 48 and "-78k combined" in info["latest"], key
+        assert "committed CSV" in info["source"]
