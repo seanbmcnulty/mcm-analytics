@@ -57,7 +57,7 @@ jobs:
 
       - name: Install dependencies
         timeout-minutes: 3
-        run: pip install --disable-pip-version-check requests pandas numpy scipy pyarrow
+        run: pip install --disable-pip-version-check requests pandas numpy scipy pyarrow "plotly>=5.18.0,<6.1.0"
 
       - name: Check out snapshots branch
         timeout-minutes: 2
@@ -122,6 +122,7 @@ jobs:
               cp data/snapshots/*_surface.* "$PUB/data/snapshots/"
               cp data/snapshots/*_expiry.csv "$PUB/data/snapshots/" 2>/dev/null || true
               cp data/snapshots/market.csv "$PUB/data/snapshots/" 2>/dev/null || true
+              cp data/snapshots/relay_*.json "$PUB/data/snapshots/" 2>/dev/null || true
             else
               # Branch moved: merge our rows onto the new tip, re-validate.
               git -C "$PUB" fetch --depth=1 origin snapshots
@@ -129,6 +130,7 @@ jobs:
               rm -rf "$BASELINE" && mkdir -p "$BASELINE"
               cp "$PUB"/data/snapshots/*_surface.* "$BASELINE"/
               python scripts/snapshot_tools.py merge --base "$PUB/data/snapshots" --incoming data/snapshots
+              cp data/snapshots/relay_*.json "$PUB/data/snapshots/" 2>/dev/null || true
               python scripts/merge_expiry.py "$PUB/data/snapshots" data/snapshots
               python scripts/merge_market.py "$PUB/data/snapshots" data/snapshots
               python scripts/snapshot_tools.py validate --published "$BASELINE" --candidate "$PUB/data/snapshots" --max-added 2

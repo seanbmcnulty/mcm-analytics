@@ -35,7 +35,7 @@ jobs:
           python-version: '3.11'
 
       - name: Install dependencies
-        run: pip install --disable-pip-version-check requests
+        run: pip install --disable-pip-version-check requests pandas
 
       - name: Update calendar
         env:

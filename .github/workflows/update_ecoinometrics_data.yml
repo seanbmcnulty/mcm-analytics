@@ -78,7 +78,7 @@ jobs:
         run: |
           git config user.name "mcm-ecoinometrics-data-bot"
           git config user.email "actions@users.noreply.github.com"
-          git add -- data/fred_DFF.csv data/fred_NASDAQCOM.csv data/fed_tone.csv
+          git add -- data/fred_DFF.csv data/fred_NASDAQCOM.csv data/fed_tone.csv data/fred_DFEDTARU.csv
           for f in data/etf_flows.csv data/fred_NASDAQ100.csv data/strategy_funding.csv data/yield_curve.csv data/deribit_btc_daily.csv; do
             if [ -f "$f" ]; then
               git add -- "$f"
