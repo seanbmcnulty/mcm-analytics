@@ -35,7 +35,7 @@ for _m in (mv, mvc):
 # Section of pages/13_MCM_Macro_Charts.py (30 Nov 2026): the combined page sets the page
 # config and draws the part heading.
 st.caption("A standing US macro dashboard from free public data "
-           "(FRED and Kalshi's public FOMC markets). Each chart names its source and latest reading. "
+           "(FRED, the BLS payroll revisions table and Kalshi's public FOMC markets). Each chart names its source and latest reading. "
            "The committed data draws at once and live data replaces it in the background; "
            "live data is cached for up to an hour.")
 
@@ -63,20 +63,40 @@ def _live(ids: tuple):
             got["kalshi"] = data_hub.fetch_kalshi_fed_events()
         except Exception as ex:
             got["kalshi"] = ex
+    def bls():
+        try:
+            got["bls"] = data_hub.ces_revisions_frame()
+        except Exception as ex:
+            got["bls"] = ex
     t = threading.Thread(target=kalshi, daemon=True)
     t.start()
+    tb = threading.Thread(target=bls, daemon=True)
+    tb.start()
     fred = data_hub.fred_frame(ids, mv.FRED_CSV)
     t.join(30)
-    return fred, got.get("kalshi", TimeoutError("Kalshi did not answer")), fx_style.local_now()
+    tb.join(30)
+    return fred, got.get("kalshi", TimeoutError("Kalshi did not answer")), fx_style.local_now(), got.get("bls")
 
 
 _ids = tuple(mv.fred_ids())
 _val, _state = data_hub.topup("macrovitals", lambda: _live(_ids), ttl=data_hub.TTL)
 _now = fx_style.local_now()
+@st.cache_data(ttl=600, show_spinner=False)
+def _bls_csv():
+    """Committed data/bls_ces_revisions.csv (real BLS values): drawn at once."""
+    return data_hub.ces_revisions_frame(live=False)
+
+
+_bls = None
 if _val is not None:
-    (df, source, fred_errors), kalshi_got, _fetched = _val
+    (df, source, fred_errors), kalshi_got, _fetched, *_rest = _val
+    _bls = _rest[0] if _rest else None
 else:
     (df, source, fred_errors), kalshi_got, _fetched = _fred_csv(_ids), None, None
+if not isinstance(_bls, tuple):        # still loading, or the live thread failed: the committed CSV
+    _bls = _bls_csv()
+rev_df, rev_source, rev_errors = _bls
+fred_errors = list(fred_errors) + list(rev_errors)
 meetings, kalshi_error = [], ""
 if kalshi_got is None:
     kalshi_error = "Kalshi's FOMC markets are loading; the Fed path charts appear when they are in."
@@ -88,7 +108,8 @@ else:
         meetings = mv.parse_meetings(kalshi_got, center=center)
     except Exception as ex:
         kalshi_error = f"Kalshi's FOMC markets could not be read ({type(ex).__name__}); Fed path charts skipped."
-ctx = mvc.Ctx(df, source, meetings, kalshi_error, pd.Timestamp(_now).tz_localize(None) if pd.Timestamp(_now).tzinfo else pd.Timestamp(_now))
+ctx = mvc.Ctx(df, source, meetings, kalshi_error, pd.Timestamp(_now).tz_localize(None) if pd.Timestamp(_now).tzinfo else pd.Timestamp(_now),
+              revisions=rev_df, revisions_source=rev_source)
 
 groups = mv.sections()
 st.sidebar.caption(f"{len(mv.CHARTS)} charts in {len(groups)} sections.")

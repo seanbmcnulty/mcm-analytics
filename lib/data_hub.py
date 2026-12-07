@@ -107,6 +107,12 @@ TREASURY_URL = ("https://home.treasury.gov/resource-center/data-chart-center/int
                 "&field_tdr_date_value={year}&page&_format=csv")
 KALSHI_URL = "https://api.elections.kalshi.com/trade-api/v2/events"
 KALSHI_SERIES = "KXFED"
+# BLS CES revisions table: 1st, 2nd and 3rd estimates of the monthly total nonfarm change since 1979.
+# bls.gov answers 403 to browser-like or generic agents; it serves a User-Agent that carries contact details.
+BLS_CES_REV_URL = "https://www.bls.gov/web/empsit/cesnaicsrev.htm"
+BLS_UA = {"User-Agent": "mcm-analytics/1.0 (seanbmcnulty@gmail.com)"}
+CES_REV_CSV = "bls_ces_revisions.csv"
+CES_REV_COLS = ("first", "second", "third", "rev2_1", "rev3_2", "rev3_1")
 MAX_WORKERS = 6
 YAHOO_WORKERS = 8
 
@@ -635,6 +641,77 @@ def fetch_kalshi_fed_events(get=None, timeout: float = 15, limit: int = 20) -> l
     if not events:
         raise ValueError("Kalshi: no open KXFED events")
     return events
+
+
+_MONTHS = {"jan": 1, "feb": 2, "mar": 3, "apr": 4, "may": 5, "jun": 6, "jul": 7, "aug": 8, "sep": 9,
+           "oct": 10, "nov": 11, "dec": 12}
+
+
+def _bls_num(v) -> float:
+    """A BLS cell -> float. Footnote marks ("31(c)", "-105 (B)") are dropped; "-(A)", "NA***" and blanks are
+    missing (NaN), never zero."""
+    m = re.match(r"\s*(-?\d[\d,]*(?:\.\d+)?)", str(v))
+    return float(m.group(1).replace(",", "")) if m else float("nan")
+
+
+def parse_ces_revisions(html: str) -> pd.DataFrame:
+    """BLS cesnaicsrev.htm -> monthly DataFrame (month-start index) with the seasonally adjusted total nonfarm
+    over-the-month change at its 1st, 2nd and 3rd estimate and BLS's published revisions (thousands):
+    columns ``CES_REV_COLS``. Mean rows and not-yet-published estimates are left out / NaN."""
+    rows = {}
+    for t in pd.read_html(io.StringIO(html)):
+        if t.shape[1] < 8:
+            continue
+        for r in t.itertuples(index=False):
+            mon = _MONTHS.get(str(r[0]).strip().lower()[:3]) if len(str(r[0]).strip()) <= 4 else None
+            try:
+                year = int(float(str(r[1])))
+            except ValueError:
+                continue
+            if mon is None or not 1979 <= year <= 2100:
+                continue
+            d = pd.Timestamp(year, mon, 1)
+            if d not in rows:              # the page nests tables, so a month can appear twice: keep the first
+                rows[d] = [_bls_num(r[i]) for i in range(2, 8)]
+    if not rows:
+        raise ValueError("BLS CES revisions: no monthly rows")
+    df = pd.DataFrame.from_dict(rows, orient="index", columns=list(CES_REV_COLS)).sort_index()
+    df = df.dropna(how="all")
+    df.index.name = "date"
+    return df
+
+
+def fetch_ces_revisions(get=None, timeout: float = 20) -> pd.DataFrame:
+    get = get or requests.get
+    r = get(BLS_CES_REV_URL, headers=BLS_UA, timeout=timeout)
+    r.raise_for_status()
+    return parse_ces_revisions(_content(r).decode("utf-8", errors="replace"))
+
+
+def ces_revisions_frame(live: bool = True, get=None, data_dir: Path | None = None):
+    """(DataFrame, source, [errors]): BLS payroll revisions, live from bls.gov when ``live`` with the committed
+    ``data/bls_ces_revisions.csv`` (real earlier BLS values) for any month live does not return.
+    ``source`` is "live", "live+csv", "csv" or "none"."""
+    csv = read_csv(CES_REV_CSV, data_dir)
+    errors = []
+    lv = None
+    if live:
+        key = ("ces_revisions",)
+        lv = _store_get(key, TTL)
+        if lv is None:
+            try:
+                lv = fetch_ces_revisions(get)
+                _store_put(key, lv)
+            except Exception as ex:
+                errors.append(f"BLS payroll revisions table did not answer ({type(ex).__name__}); "
+                              "using the committed CSV")
+    if lv is not None and len(lv):
+        extra = csv[~csv.index.isin(lv.index)] if len(csv) else csv
+        df = pd.concat([lv, extra]).sort_index() if len(extra) else lv
+        return df, ("live+csv" if len(extra) else "live"), errors
+    if len(csv):
+        return csv, "csv", errors
+    return pd.DataFrame(columns=list(CES_REV_COLS)).rename_axis("date"), "none", errors
 
 
 # ------------------------------------------------------------ cached (1 h)
