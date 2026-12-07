@@ -22,7 +22,7 @@ def test_registry_shape():
         assert c.key in tenx_charts.BUILDERS
         assert c.post_url.startswith("https://update.10xresearch.com/p/")
         pd.Timestamp(c.post_date)
-        assert set(c.series) <= set(tenx.YAHOO_SYMBOLS)
+        assert set(c.series) <= set(tenx.YAHOO_SYMBOLS) | set(tenx.EXTRA_SERIES)
     dates = [pd.Timestamp(c.post_date) for c in tenx.REGISTRY]
     assert dates == sorted(dates, reverse=True), "registry must be newest first"
 
@@ -120,7 +120,8 @@ def test_load_prices_offline_from_csv():
         p = Path(d) / tenx.PRICES_CSV
         pd.DataFrame({"date": ["2026-01-02", "2026-01-05"], "BTC": [1, 2], "GOLD": [3, 4], "COIN": [5, 6]}).to_csv(p, index=False)
         pr = tenx.load_prices(data_dir=Path(d), live=False)
-        assert pr.source == {"BTC": "csv", "GOLD": "csv", "COIN": "csv"}
+        assert {k: pr.source[k] for k in tenx.YAHOO_SYMBOLS} == {"BTC": "csv", "GOLD": "csv", "COIN": "csv"}
+        assert pr.source["BTC_OHLC"] == "none" and pr.source["IV1W"] == "none"   # no extra CSVs in the temp dir
         assert len(pr.df) == 2
 
 
@@ -226,7 +227,7 @@ def test_builders_run_through_latest_close():
     """Charts are not frozen at the post date; a newer close in the frame is drawn."""
     from lib import tenx_charts
     pr = tenx.load_prices(live=False)
-    last = {col: pr.df[col].dropna().index.max() for col in tenx.YAHOO_SYMBOLS}
+    last = {col: pr.df[col].dropna().index.max() for col in tenx.YAHOO_SYMBOLS}  # Yahoo closes only
     _, st_tri = tenx_charts.build_btc_triangle(pr)
     _, st_rsi = tenx_charts.build_btc_rsi(pr)
     _, st_gold = tenx_charts.build_gold_channel(pr)
@@ -251,3 +252,113 @@ def test_builders_run_through_latest_close():
     assert tenx_charts.build_btc_rsi(pr2)[1]["date"] == nxt_btc
     assert tenx_charts.build_gold_channel(pr2)[1]["date"] == nxt_gold
     assert tenx_charts.build_btc_coin(pr2)[1]["date"] == nxt_coin
+
+
+# ---------------------------------------------------------- 7 Dec 2026 posts
+def test_dec_posts_all_recorded():
+    """The four 10x posts of 3-6 Dec 2026: two rebuilt, two recorded as skipped."""
+    for d, t in (("2026-12-03", "Bitcoin Just Broke the Level We Warned About"),
+                 ("2026-12-05", "The Hidden Structure That Turned a Bitcoin Dip Into a 3-Sigma Crash"),
+                 ("2026-12-06", "What we told paying subscribers on December 1"),
+                 ("2026-12-06", "Five Signals, One Zone: Where Bitcoin's Capitulation Could End")):
+        assert tenx.has_post(d, t), t
+    assert not tenx.has_post("2026-12-04", "Bitcoin Just Broke the Level We Warned About")
+    for s in tenx.SKIPPED:
+        assert s.outcome in tenx.SKIP_OUTCOMES and s.reason
+        assert s.post_url.startswith("https://update.10xresearch.com/p/")
+        pd.Timestamp(s.post_date)
+    dates = [pd.Timestamp(s.post_date) for s in tenx.SKIPPED]
+    assert dates == sorted(dates, reverse=True)
+    assert set(tenx.skipped_by_post()) == {s.post_id for s in tenx.SKIPPED}
+
+
+def test_parse_yahoo_ohlc_drops_gaps():
+    ts = [int(pd.Timestamp(d, tz="UTC").timestamp()) for d in ("2026-12-04", "2026-12-05", "2026-12-06")]
+    payload = {"chart": {"result": [{"timestamp": ts, "indicators": {"quote": [{
+        "open": [52760.0, 45358.0, None], "high": [53516.0, 45844.0, None],
+        "low": [41949.0, 40863.0, None], "close": [45358.0, 43018.0, None]}]}}]}}
+    df = tenx.parse_yahoo_ohlc(payload)
+    assert list(df.index.strftime("%Y-%m-%d")) == ["2026-12-04", "2026-12-05"]
+    assert df.loc["2026-12-05", "low"] == 40863.0
+
+
+def test_slide_frame_high_then_low():
+    idx = pd.date_range("2026-08-25", periods=60)
+    close = np.r_[np.linspace(70, 100, 30), np.linspace(100, 50, 30)]
+    o = pd.DataFrame({"open": close, "high": close + 1, "low": close - 1, "close": close}, index=idx)
+    o.loc[idx[5], "high"] = 500   # a spike before peak_after is ignored
+    df, st = tenx.slide_frame(o, fast=3, slow=5, peak_after=idx[10])
+    assert st["high_date"] == idx[29] and st["high"] == 101
+    assert st["low_date"] == idx[-1] and st["low"] == 49
+    assert abs(st["fall"] - (49 / 101 - 1) * 100) < 1e-9
+    assert tenx.slide_frame(pd.DataFrame())[1] == {}
+
+
+def _trade(inst, iv, idx, ts):
+    return {"instrument_name": inst, "iv": iv, "index_price": idx, "timestamp": ts}
+
+
+def test_deribit_expiry_and_iv_sample_interpolation():
+    assert tenx.deribit_expiry("5DEC26") == pd.Timestamp("2026-12-05 08:00", tz="UTC")
+    now = int(pd.Timestamp("2026-12-01 08:00", tz="UTC").timestamp() * 1000)
+    # 4 days at 80%, 11 days at 60%, near the money; far OTM and weird names ignored
+    trades = ([_trade("BTC-5DEC26-50000-C", 80, 50000, now)] * 3 + [_trade("BTC-12DEC26-50000-P", 60, 50000, now)] * 3
+              + [_trade("BTC-12DEC26-80000-C", 300, 50000, now)] * 5 + [_trade("BTC-PERPETUAL", 50, 50000, now)])
+    v = tenx.iv_sample(trades)
+    w = 0.8 ** 2 * 4 + (7 - 4) / (11 - 4) * (0.6 ** 2 * 11 - 0.8 ** 2 * 4)
+    assert abs(v - 100 * np.sqrt(w / 7)) < 1e-6
+    # 7 days not bracketed -> NaN, no extrapolation
+    assert np.isnan(tenx.iv_sample([_trade("BTC-5DEC26-50000-C", 80, 50000, now)] * 3))
+
+
+def test_fetch_iv1w_day_with_fake_deribit():
+    now = int(pd.Timestamp("2026-12-01 08:00", tz="UTC").timestamp() * 1000)
+    trades = [_trade("BTC-5DEC26-50000-C", 80, 50000, now)] * 3 + [_trade("BTC-12DEC26-50000-P", 60, 50000, now)] * 3
+    calls = []
+
+    class R:
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return {"result": {"trades": trades, "has_more": True}}
+
+    def get(url, params=None, timeout=None):
+        calls.append(params)
+        assert url == tenx.DERIBIT_HISTORY_URL and params["kind"] == "option" and params["currency"] == "BTC"
+        return R()
+
+    row = tenx.fetch_iv1w_day("2026-12-01", get=get)
+    assert len(calls) == 24 // tenx.IV_WINDOW_HOURS and row["samples"] == len(calls)
+    assert abs(row["iv"] - row["iv_max"]) < 1e-9 and 60 < row["iv"] < 80
+
+
+def test_committed_extra_csvs_are_real():
+    pr = tenx.load_prices(live=False)
+    o = pr.extra["BTC_OHLC"]
+    assert len(o) > 300 and (o["high"] >= o[["open", "close"]].max(axis=1) - 1e-6).all()
+    assert (o["low"] <= o[["open", "close"]].min(axis=1) + 1e-6).all()
+    iv = pr.extra["IV1W"]
+    assert len(iv) > 600 and iv.index.min() <= pd.Timestamp("2024-12-15")
+    assert iv["iv"].between(5, 400).all() and (iv["iv_max"] >= iv["iv"] - 1e-6).all()
+    assert pr.source["BTC_OHLC"] == "csv" and pr.source["IV1W"] == "csv"
+
+
+def test_extras_stored_in_prices_csv_roundtrip(tmp_path):
+    idx = pd.to_datetime(["2026-12-04", "2026-12-05"])
+    df = pd.DataFrame({"BTC": [1.0, 2.0], "GOLD": [3.0, np.nan], "COIN": [5.0, np.nan],
+                       "OHLC_open": [1, 2], "OHLC_high": [3, 4], "OHLC_low": [0.5, 1], "OHLC_close": [2, 3],
+                       "IV1W_iv": [np.nan, 99.0], "IV1W_iv_max": [np.nan, 120.0], "IV1W_samples": [np.nan, 6]},
+                      index=idx)
+    df.index.name = "date"
+    df.to_csv(tmp_path / tenx.PRICES_CSV)
+    pr = tenx.load_prices(data_dir=tmp_path, live=False)
+    assert list(pr.df.columns) == list(tenx.YAHOO_SYMBOLS)
+    assert len(pr.extra["BTC_OHLC"]) == 2 and len(pr.extra["IV1W"]) == 1   # empty IV row dropped
+    assert pr.extra["IV1W"].loc["2026-12-05", "iv_max"] == 120.0
+
+
+def test_skipped_posts_listed_on_page():
+    src = (Path(__file__).resolve().parent.parent / "page_sections" / "tenx.py").read_text(encoding="utf-8")
+    assert "tenx.skipped_by_post()" in src
+    assert "dict(pr.extra)" in src

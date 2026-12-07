@@ -13,7 +13,11 @@ grouped by post, a contents list with anchors, a collapsed Refresh data
 control, white chart cards.
 
 Data: Yahoo Finance daily closes (BTC-USD, GC=F, COIN), live, with the
-committed data/tenx_prices.csv (real Yahoo closes) for anything live misses.
+committed data/tenx_prices.csv (real Yahoo closes) for anything live misses;
+Yahoo BTC-USD daily candles and our 1-week implied vol estimate from
+Deribit's public option trade history (extra columns of the same CSV).
+Posts checked with nothing to rebuild (tenx.SKIPPED) are listed in a
+collapsed note at the end.
 """
 import importlib
 import sys
@@ -43,7 +47,7 @@ importlib.reload(tenx_charts)
 # Section of pages/13_MCM_Macro_Charts.py (30 Nov 2026): the combined page sets the page
 # config and draws the part heading.
 st.caption("Our own rebuilds of the charts in 10x Research's emails, "
-           "newest post first, drawn from public data (Yahoo Finance daily closes). "
+           "newest post first, drawn from public data (Yahoo Finance, Deribit public trade history). "
            "Signals and channel lines are MCM's reading of each chart, not 10x's model. "
            "Each section links the original post.")
 
@@ -57,13 +61,13 @@ with st.sidebar:
 def _prices_csv():
     """Committed data/tenx_prices.csv (real Yahoo closes): drawn at once."""
     pr = tenx.load_prices(live=False)
-    return pr.df, dict(pr.source), list(pr.errors)
+    return pr.df, dict(pr.source), list(pr.errors), dict(pr.extra)
 
 
 def _prices_live():
     """Live top-up (background thread, no Streamlit calls)."""
     pr = tenx.load_prices()
-    return (pr.df, dict(pr.source), list(pr.errors)), fx_style.local_now()
+    return (pr.df, dict(pr.source), list(pr.errors), dict(pr.extra)), fx_style.local_now()
 
 
 with st.expander("Refresh data", expanded=False):
@@ -113,3 +117,16 @@ for pid, charts in groups.items():
                         key=f"tenx_{chart.key}")
         st.caption(f"Rebuilt from 10x Research {chart.exhibit} in [{chart.post_title}]({chart.post_url}). "
                    f"{chart.summary}")
+
+_skipped = tenx.skipped_by_post()
+if _skipped:
+    st.divider()
+    _labels = {"no_free_chart": "no chart in the free part", "not_reproducible": "not reproducible from free data",
+               "already_had": "already on this page"}
+    with st.expander(f"Posts checked with nothing rebuilt ({len(_skipped)})", expanded=False):
+        for pid, recs in _skipped.items():
+            r0 = recs[0]
+            st.markdown(f"**[{r0.post_title}]({r0.post_url})** ({r0.post_date})")
+            for r in recs:
+                what = f"{r.exhibit}: " if r.exhibit else ""
+                st.caption(f"{what}{_labels.get(r.outcome, r.outcome)}. {r.reason}")

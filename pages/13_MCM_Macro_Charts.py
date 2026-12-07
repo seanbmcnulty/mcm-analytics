@@ -51,7 +51,7 @@ PARTS = (
      "Bitcoin ETF flows, BTC price structure and BTC against macro, inspired by the Ecoinometrics newsletter "
      "(Farside, Deribit, FRED, Treasury, SPDR, SEC EDGAR, federalreserve.gov)."),
     ("tenx", "🔟 10x Research", "part-10x-research", "tenx.py",
-     "Our own rebuilds of the charts in 10x Research's emails, newest post first (Yahoo Finance)."),
+     "Our own rebuilds of the charts in 10x Research's emails, newest post first (Yahoo Finance, Deribit)."),
 )
 
 
