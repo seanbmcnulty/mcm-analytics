@@ -32,7 +32,10 @@ def test_symbols_and_ids():
     # US CPI and UMich inflation expectations moved to Macro Vitals (duplicates removed 30 Nov 2026)
     assert "CPIAUCSL" not in ids and "MICH" not in ids
     for sid in ("EXHOSLUSM495S", "PERMIT", "MSACSR", "CSUSHPISA",
-                "XTEXVA01CNM667S", "XTIMVA01CNM667S", "IMPCH", "EXPCH"):
+                "XTEXVA01CNM667S", "XTIMVA01CNM667S", "IMPCH", "EXPCH",
+                # 7 Dec 2026 weekly check: capex vs consumption, regional Fed surveys, ADP, Korea exports
+                "A008RL1Q225SBEA", "DPCERL1Q225SBEA", "GACDISA066MSFRBNY", "GACDFSA066MSFRBPHI",
+                "BACTSAMFRBDAL", "ADPMNUSNERSA", "XTEXVA01KRM667S"):
         assert sid in ids, sid
 
 

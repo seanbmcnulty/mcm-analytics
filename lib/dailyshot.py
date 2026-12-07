@@ -106,6 +106,21 @@ CHARTS: tuple[Chart, ...] = (
     C("us_case_shiller", "United States", "US home prices, Case-Shiller (% y/y)", "fred",
       "S&P Cotality Case-Shiller national home price index, year on year.",
       {"series": [("CSUSHPISA", "Case-Shiller national")], "transform": "yoy", "years": 10, "suffix": "%"}),
+    C("us_capex_pce", "United States", "Business investment vs consumer spending (real, % q/q annualised)", "fred",
+      "Real private nonresidential fixed investment and real personal consumption expenditures, BEA quarterly "
+      "growth at an annual rate.",
+      {"series": [("A008RL1Q225SBEA", "Business investment"), ("DPCERL1Q225SBEA", "Consumer spending")],
+       "years": 5, "suffix": "%"}),
+    C("us_regional_mfg", "United States", "Regional Fed factory surveys: general business activity", "fred",
+      "Current general activity indexes from the New York (Empire State), Philadelphia and Dallas Fed "
+      "manufacturing surveys, seasonally adjusted; above zero = more firms reporting improvement.",
+      {"series": [("GACDISA066MSFRBNY", "New York (Empire)"), ("GACDFSA066MSFRBPHI", "Philadelphia"),
+                  ("BACTSAMFRBDAL", "Dallas (Texas)")], "years": 5}),
+    C("us_adp", "United States", "ADP private payrolls, monthly change (k)", "fred",
+      "ADP National Employment Report private employment, change from the previous month in thousands "
+      "(a separate, payroll-processor count from the BLS private payrolls in Macro Vitals).",
+      {"series": [("ADPMNUSNERSA", "ADP private payrolls")], "transform": "diff", "scale": 1e-3, "years": 3,
+       "bar": True}),
     # ----------------------------------------------------------------------- Canada
     C("ca_tsx_cad", "Canada", "TSX and the Canadian dollar", "dual",
       "S&P/TSX Composite (left) and USD/CAD on an inverted right axis (up = stronger loonie).",
@@ -131,6 +146,9 @@ CHARTS: tuple[Chart, ...] = (
     C("ap_markets", "Asia-Pacific", "Korea, Taiwan and Australia", "lines",
       "KOSPI, iShares MSCI Taiwan and AUD/USD, rebased to 100 a year ago.",
       {"syms": [("^KS11", "KOSPI"), ("EWT", "Taiwan (EWT)"), ("AUDUSD=X", "AUD/USD")], "years": 1, "rebase": True}),
+    C("ap_korea_exports", "Asia-Pacific", "South Korea goods exports (% y/y)", "fred",
+      "Korea's merchandise exports in US dollars (seasonally adjusted, OECD via FRED), change on a year earlier.",
+      {"series": [("XTEXVA01KRM667S", "Korea exports")], "transform": "yoy", "years": 10, "suffix": "%"}),
     # ------------------------------------------------------------------------ China
     C("cn_equities", "China", "Chinese equities", "lines",
       "Shanghai Composite, Hang Seng and FXI, rebased to 100 a year ago.",
