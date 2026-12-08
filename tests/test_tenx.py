@@ -362,3 +362,44 @@ def test_skipped_posts_listed_on_page():
     src = (Path(__file__).resolve().parent.parent / "page_sections" / "tenx.py").read_text(encoding="utf-8")
     assert "tenx.skipped_by_post()" in src
     assert "dict(pr.extra)" in src
+
+
+
+# ---------------------------------------------------------- 8 Dec 2026 post
+def test_dec7_post_recorded_and_crypto_chart_registered():
+    t = "Bitcoin's Buyers Are Gone, but the Panic Is Overpriced: The Smart Trade Now"
+    assert tenx.has_post("2026-12-07", t)
+    from lib import tenx_charts
+    assert "crypto_cap_volume" in tenx_charts.BUILDERS and "CRYPTO" in tenx.EXTRA_SERIES
+    assert tenx.REGISTRY[0].key == "crypto_cap_volume"
+
+
+def test_parse_cmc_global_drops_gaps():
+    payload = {"data": {"quotes": [
+        {"timestamp": "2026-12-04T00:00:00.000Z", "quote": [{"name": "USD", "totalMarketCap": 1.889e12, "totalVolume24H": 2.302e11}]},
+        {"timestamp": "2026-12-05T00:00:00.000Z", "quote": [{"name": "USD", "totalMarketCap": 1.665e12, "totalVolume24H": None}]},
+        {"timestamp": "2026-12-06T00:00:00.000Z", "quote": [{"name": "USD", "totalMarketCap": 1.604e12, "totalVolume24H": 1.727e11}]}]}}
+    df = tenx.parse_cmc_global(payload)
+    assert list(df.index.strftime("%Y-%m-%d")) == ["2026-12-04", "2026-12-06"]
+    assert df.loc["2026-12-06", "vol"] == 1.727e11
+    assert tenx.parse_cmc_global({}).empty
+
+
+def test_crypto_frame_units_peak_and_spikes():
+    idx = pd.date_range("2026-01-01", periods=100)
+    cap = np.r_[np.linspace(3e12, 4e12, 50), np.linspace(4e12, 2e12, 50)]
+    vol = np.full(100, 1e11)
+    vol[10], vol[60], vol[61] = 3e11, 4e11, 3.5e11   # 61 is within 25 days of 60, so not a separate spike
+    df, st = tenx.crypto_frame(pd.DataFrame({"cap": cap, "vol": vol}, index=idx), start=None)
+    assert abs(df["cap"].iloc[0] - 3.0) < 1e-9 and abs(df["vol"].iloc[60] - 400.0) < 1e-9
+    assert st["peak_date"] == idx[49] and abs(st["from_peak"] - (2e12 / 4e12 - 1) * 100) < 1e-6
+    assert idx[60] in st["spikes"] and idx[61] not in st["spikes"] and idx[10] in st["spikes"]
+    assert tenx.crypto_frame(pd.DataFrame())[1] == {}
+
+
+def test_committed_crypto_columns_are_real():
+    pr = tenx.load_prices(live=False)
+    cg = pr.extra["CRYPTO"]
+    assert len(cg) > 300 and cg.index.min() <= pd.Timestamp("2025-08-05")
+    assert (cg["cap"] > 1e11).all() and (cg["vol"] > 0).all() and pr.source["CRYPTO"] == "csv"
+    assert "CRYPTO_cap" not in pr.df.columns   # Yahoo frame is unchanged

@@ -98,11 +98,18 @@ IV_MONEYNESS = 0.05            # |ln(strike / index)| at most this: "at the mone
 IV_EXPIRY_DAYS = (1.0, 16.0)   # expiries used for the 7-day interpolation
 IV_WINDOW_HOURS = 4            # six samples per UTC day
 IV_SAMPLE_TRADES = 1000        # Deribit's page size: first 1,000 trades of each window
-EXTRA_SERIES = ("BTC_OHLC", "IV1W")
+EXTRA_SERIES = ("BTC_OHLC", "IV1W", "CRYPTO")
+# CoinMarketCap global metrics (public data-api behind coinmarketcap.com/charts): daily snapshot at
+# 00:00 UTC of total crypto market cap and trailing-24h volume, USD.
+CMC_GLOBAL_URL = "https://api.coinmarketcap.com/data-api/v3/global-metrics/quotes/historical"
+CRYPTO_PREFIX = "CRYPTO_"
+CRYPTO_START = "2025-08-01"
 SYMBOL_LABELS.update({
     "BTC_OHLC": "Bitcoin daily candles (Yahoo BTC-USD open/high/low/close, UTC days)",
     "IV1W": ("Bitcoin 1-week ATM implied vol, MCM estimate from Deribit public option trades "
              "(history.deribit.com)"),
+    "CRYPTO": ("Total crypto market cap and 24h trading volume (CoinMarketCap global metrics, "
+               "daily 00:00 UTC snapshot)"),
 })
 
 
@@ -141,6 +148,19 @@ class TenXSkip:
 SKIP_OUTCOMES = ("no_free_chart", "not_reproducible", "already_had")
 
 REGISTRY: tuple[TenXChart, ...] = (
+    TenXChart(
+        key="crypto_cap_volume",
+        tab="Crypto market cap and volume",
+        exhibit="Crypto trading volumes and crypto market cap",
+        post_title="Bitcoin's Buyers Are Gone, but the Panic Is Overpriced: The Smart Trade Now",
+        post_date="2026-12-07",
+        post_url=("https://update.10xresearch.com/p/"
+                  "bitcoin-s-buyers-are-gone-but-the-panic-is-overpriced-the-smart-trade-now"),
+        summary=("Total crypto market capitalisation (line, left axis, USD tn) against daily crypto trading "
+                 "volume (bars, right axis, USD bn) since Aug 2025, marking the October 2025 peak and the "
+                 "largest volume spikes."),
+        series=("CRYPTO",),
+    ),
     TenXChart(
         key="btc_slide_candles",
         tab="BTC slide from the high",
@@ -325,6 +345,9 @@ def load_prices(get=None, data_dir: Path | None = None, live: bool = True) -> Pr
     iv, src, err = load_iv1w(get=get, data_dir=data_dir, live=live)
     extra["IV1W"], source["IV1W"] = iv, src
     errors += err
+    cg, src, err = load_crypto_global(get=get, data_dir=data_dir, live=live)
+    extra["CRYPTO"], source["CRYPTO"] = cg, src
+    errors += err
     try:   # Deribit DVOL (30-day), committed by the vol-lead Action, for comparison only
         extra["DVOL"] = data_hub.read_csv("vl_dvol.csv", data_dir)["DVOL_BTC_UTC"].dropna()
     except Exception:   # noqa: BLE001 - the comparison line is optional
@@ -334,11 +357,12 @@ def load_prices(get=None, data_dir: Path | None = None, live: bool = True) -> Pr
 
 def write_prices_csv(data_dir: Path | None = None, get=None, iv_refetch_days: int = 3,
                      iv_backfill_from: str | None = None) -> Path:
-    """Refresh the committed fallback: live Yahoo closes (required), the BTC candles and
-    the 1-week implied vol estimate (new days appended; on a failed fetch the stored
-    columns are kept). Real data only; today's partial bar is dropped."""
+    """Refresh the committed fallback: live Yahoo closes (required), the BTC candles,
+    the 1-week implied vol estimate and the CoinMarketCap crypto totals (new days
+    appended; on a failed fetch the stored columns are kept). Real data only; today's
+    partial Yahoo bar is dropped."""
     pr = load_prices(get=get, data_dir=data_dir)
-    yahoo_errs = [e for e in pr.errors if not e.startswith(("Yahoo BTC-USD OHLC", "Deribit history"))]
+    yahoo_errs = [e for e in pr.errors if not e.startswith(("Yahoo BTC-USD OHLC", "Deribit history", "CoinMarketCap"))]
     if yahoo_errs:
         raise RuntimeError("; ".join(yahoo_errs))
     p = (data_dir or DATA_DIR) / PRICES_CSV
@@ -357,6 +381,13 @@ def write_prices_csv(data_dir: Path | None = None, get=None, iv_refetch_days: in
     df = pd.concat(parts, axis=1).sort_index()
     df.index.name = "date"
     df = df[(df.index >= pd.Timestamp(PRICES_START)) & (df.index < today)]
+    # CMC daily points are 00:00 UTC snapshots; today's is dropped like the Yahoo bar so the CSV's
+    # date index stays the Yahoo calendar.
+    cg = pr.extra.get("CRYPTO", pd.DataFrame())
+    if len(cg):
+        cg = cg[(cg.index >= pd.Timestamp(PRICES_START)) & (cg.index < today)]
+        df = df.join(cg[list(CRYPTO_COLS)].add_prefix(CRYPTO_PREFIX), how="outer").sort_index()
+        df.index.name = "date"
     df.to_csv(p, date_format="%Y-%m-%d", float_format="%.4f")
     return p
 
@@ -811,3 +842,80 @@ def pair_frame(btc: pd.Series, other: pd.Series, start=None, corr_days: int = 90
         stats["btc_chg"] = float(df["btc"].iloc[-1] / ref["btc"].iloc[-1] - 1) * 100
         stats["other_chg"] = float(df["other"].iloc[-1] / ref["other"].iloc[-1] - 1) * 100
     return df, stats
+
+# ------------------------------------------ CoinMarketCap crypto totals
+CRYPTO_COLS = ("cap", "vol")
+
+
+def parse_cmc_global(payload: dict) -> pd.DataFrame:
+    """CMC global-metrics historical JSON -> (cap, vol) in USD by UTC snapshot date.
+    Points missing either value are dropped, not filled."""
+    quotes = ((payload or {}).get("data") or {}).get("quotes") or []
+    rows = {}
+    for q in quotes:
+        usd = next((u for u in (q.get("quote") or []) if u.get("name") == "USD"), None)
+        if not usd or not q.get("timestamp"):
+            continue
+        cap, vol = usd.get("totalMarketCap"), usd.get("totalVolume24H")
+        if cap is None or vol is None:
+            continue
+        t = pd.Timestamp(q["timestamp"])
+        d = (t.tz_convert("UTC").tz_localize(None) if t.tzinfo else t).normalize()
+        rows[d] = (float(cap), float(vol))
+    df = pd.DataFrame.from_dict(rows, orient="index", columns=list(CRYPTO_COLS)).sort_index()
+    df = df[(df > 0).all(axis=1)]
+    df.index.name = "date"
+    return df
+
+
+def fetch_cmc_global(start: str = CRYPTO_START, get=None, timeout: float = 20) -> pd.DataFrame:
+    import requests
+    get = get or requests.get
+    params = {"format": "chart", "interval": "1d",
+              "timeStart": int(pd.Timestamp(start, tz="UTC").timestamp()),
+              "timeEnd": int(time.time()) + 86400}
+    r = get(CMC_GLOBAL_URL, params=params, headers=UA, timeout=timeout)
+    r.raise_for_status()
+    return parse_cmc_global(r.json())
+
+
+def load_crypto_global(get=None, data_dir: Path | None = None, live: bool = True) -> tuple[pd.DataFrame, str, list]:
+    """Committed CRYPTO_ columns of tenx_prices.csv, topped up live from CoinMarketCap when ``live``
+    (live rows win on a shared date). On a failed fetch the committed rows are kept."""
+    csv = _read_extra(CRYPTO_PREFIX, data_dir)
+    live_df, errors = None, []
+    if live:
+        try:
+            live_df = fetch_cmc_global(get=get)
+        except Exception as ex:   # noqa: BLE001 - the CSV still draws the chart
+            errors.append(f"CoinMarketCap global metrics: {type(ex).__name__}")
+    df, src = _merge_frames(live_df, csv)
+    return df, src, errors
+
+
+def crypto_frame(cg: pd.DataFrame, start: str | None = CRYPTO_START, spike_gap_days: int = 25,
+                 n_spikes: int = 6) -> tuple[pd.DataFrame, dict]:
+    """Market cap (USD tn) and volume (USD bn) from ``start``, with the market-cap peak and the
+    largest volume spikes (each at least ``spike_gap_days`` from the others)."""
+    if cg is None or cg.empty or not set(CRYPTO_COLS) <= set(cg.columns):
+        return pd.DataFrame(), {}
+    df = cg[list(CRYPTO_COLS)].dropna().sort_index().astype(float)
+    if start is not None:
+        df = df[df.index >= pd.Timestamp(start)]
+    if df.empty:
+        return df, {}
+    df = pd.DataFrame({"cap": df["cap"] / 1e12, "vol": df["vol"] / 1e9})
+    spikes = []
+    for d in df["vol"].sort_values(ascending=False).index:
+        if all(abs((d - s).days) >= spike_gap_days for s in spikes):
+            spikes.append(d)
+        if len(spikes) >= n_spikes:
+            break
+    pk = df["cap"].idxmax()
+    last = df.iloc[-1]
+    st = {"date": df.index[-1], "cap": float(last["cap"]), "vol": float(last["vol"]),
+          "peak_date": pk, "peak": float(df.loc[pk, "cap"]),
+          "from_peak": float(last["cap"] / df.loc[pk, "cap"] - 1) * 100,
+          "spikes": sorted(spikes),
+          "vol_median_30": float(df["vol"].iloc[-30:].median())}
+    return df, st
