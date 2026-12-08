@@ -233,6 +233,41 @@ def figure_btc_iv1w(df: pd.DataFrame, stats: dict, source: str) -> go.Figure:
     return fig
 
 
+def figure_crypto_cap_volume(df: pd.DataFrame, stats: dict, source: str) -> go.Figure:
+    title = "Crypto market cap and trading volume"
+    if df is None or df.empty:
+        return _empty(title, "No crypto market cap / volume data available")
+    st = stats
+    fig = make_subplots(specs=[[{"secondary_y": True}]])
+    fig.add_trace(go.Bar(x=df.index, y=df["vol"], name="Crypto trading volume (RHS)",
+                         marker=dict(color=VIOLET), opacity=0.75, hovertemplate="%{y:,.0f}bn USD"),
+                  secondary_y=True)
+    fig.add_trace(go.Scatter(x=df.index, y=df["cap"], name="Crypto market cap (LHS)",
+                             line=dict(color=INK, width=2.4), hovertemplate="%{y:.2f}tn USD"),
+                  secondary_y=False)
+    fig.add_annotation(x=st["peak_date"], y=st["peak"], text=f"{st['peak']:.2f}", showarrow=True, ax=-35, ay=-30,
+                       font=dict(color=INK, size=13), arrowcolor=MUTED, yref="y")
+    for d in st["spikes"]:
+        v = float(df.loc[d, "vol"])
+        fig.add_trace(go.Scatter(x=[d], y=[v], mode="text", text=[f"{v:.0f}"], textposition="top center",
+                                 textfont=dict(color=VIOLET, size=13), showlegend=False, hoverinfo="skip"),
+                      secondary_y=True)
+    sub = (f"Market cap {st['cap']:.2f}tn USD · {st['from_peak']:+.0f}% vs the peak of {st['peak']:.2f}tn · "
+           f"volume {st['vol']:.0f}bn USD (30-day median {st['vol_median_30']:.0f}bn)")
+    notes = ("Daily 00:00 UTC snapshots: total crypto market capitalisation and trading volume over the prior 24h. "
+             "Labels mark the market-cap peak and the largest volume spikes (at least 25 days "
+             f"apart). Source: {source}.")
+    style(fig, title, sub, notes)
+    # Left axis starts near the lowest market cap (as in the 10x chart, 1.5tn) so the swings show.
+    lo = float(np.floor(df["cap"].min() * 2) / 2) - 0.5
+    fig.update_yaxes(tickformat=".1f", ticksuffix="tn", secondary_y=False, showgrid=True, gridcolor=GRID,
+                     tickfont=dict(color=INK), range=[max(lo, 0.0), float(df["cap"].max()) * 1.2])
+    fig.update_yaxes(tickformat=",.0f", ticksuffix="bn", secondary_y=True, showgrid=False,
+                     tickfont=dict(color=INK), range=[0, float(df["vol"].max()) * 1.15])
+    fig.update_layout(bargap=0.1)
+    return fig
+
+
 def _source(prices: "tenx.Prices", cols) -> str:
     parts = []
     for c in cols:
@@ -278,4 +313,9 @@ def build_btc_iv1w(prices):
     return figure_btc_iv1w(df, st, _source(prices, ["IV1W"])), st
 
 
-BUILDERS = {"btc_slide_candles": build_btc_slide, "btc_iv1w": build_btc_iv1w, "btc_triangle": build_btc_triangle, "btc_rsi": build_btc_rsi, "gold_channel": build_gold_channel, "btc_coin": build_btc_coin}
+def build_crypto_cap_volume(prices):
+    df, st = tenx.crypto_frame(prices.extra.get("CRYPTO", pd.DataFrame()))
+    return figure_crypto_cap_volume(df, st, _source(prices, ["CRYPTO"])), st
+
+
+BUILDERS = {"crypto_cap_volume": build_crypto_cap_volume, "btc_slide_candles": build_btc_slide, "btc_iv1w": build_btc_iv1w, "btc_triangle": build_btc_triangle, "btc_rsi": build_btc_rsi, "gold_channel": build_gold_channel, "btc_coin": build_btc_coin}

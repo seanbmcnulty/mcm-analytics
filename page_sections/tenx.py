@@ -47,7 +47,7 @@ importlib.reload(tenx_charts)
 # Section of pages/13_MCM_Macro_Charts.py (30 Nov 2026): the combined page sets the page
 # config and draws the part heading.
 st.caption("Our own rebuilds of the charts in 10x Research's emails, "
-           "newest post first, drawn from public data (Yahoo Finance, Deribit public trade history). "
+           "newest post first, drawn from public data (Yahoo Finance, Deribit public trade history, CoinMarketCap global metrics). "
            "Signals and channel lines are MCM's reading of each chart, not 10x's model. "
            "Each section links the original post.")
 
