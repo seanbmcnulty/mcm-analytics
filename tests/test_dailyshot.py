@@ -42,7 +42,9 @@ def test_symbols_and_ids():
 def test_free_data_substitute_fallbacks():
     """Committed FRED values for the 30 Nov 2026 free-data substitutes."""
     fr = ds.load_fred(live=False)
-    last = {
+    # Pinned published observations (date, value): checked at their own date, so a later daily-data
+    # commit that appends a newer month does not fail the test; the series must still reach that date.
+    pinned = {
         "EXHOSLUSM495S": ("2026-10-01", 3_750_000),
         "PERMIT": ("2026-10-01", 1297),
         "MSACSR": ("2026-10-01", 8.0),
@@ -52,10 +54,11 @@ def test_free_data_substitute_fallbacks():
         "IMPCH": ("2026-09-01", 31484.594),  # rounded to 3 dp in the CSV
         "EXPCH": ("2026-09-01", 9613.591),
     }
-    for sid, (day, val) in last.items():
+    for sid, (day, val) in pinned.items():
         s = fr.df[sid].dropna()
-        assert s.index[-1] == pd.Timestamp(day), sid
-        assert abs(s.iloc[-1] - val) <= 0.001, (sid, s.iloc[-1], val)
+        assert s.index[-1] >= pd.Timestamp(day), (sid, s.index[-1])
+        assert pd.Timestamp(day) in s.index, sid
+        assert abs(s.loc[pd.Timestamp(day)] - val) <= 0.001, (sid, s.loc[pd.Timestamp(day)], val)
     # NAR existing-home sales is a short FRED window
     n = fr.df["EXHOSLUSM495S"].dropna().shape[0]
     assert 12 <= n <= 14
