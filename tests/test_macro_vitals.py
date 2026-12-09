@@ -147,7 +147,7 @@ def test_run_parallel_returns_results_and_exceptions():
 # ------------------------------------------------------------ macro_vitals
 def test_chart_list_shape():
     keys = [c.key for c in mv.CHARTS]
-    assert len(keys) == len(set(keys)) and 20 <= len(keys) <= 40
+    assert len(keys) == len(set(keys)) and 20 <= len(keys) <= 50
     for c in mv.CHARTS:
         assert c.section in mv.SECTIONS and c.kind in mvc.KINDS and c.title and c.caption, c.key
         if not c.kind.startswith("kalshi"):
@@ -228,12 +228,12 @@ def _ctx(meetings=None, drop=()):
     rng = np.random.default_rng(0)
     cols = {}
     for sid in mv.fred_ids():
-        if sid in ("A191RL1Q225SBEA", "GDPNOW", "OPHNFB"):
+        if sid in ("A191RL1Q225SBEA", "GDPNOW", "OPHNFB") or sid.startswith("PRS850"):
             idx = idx_q
         elif sid in ("ICSA", "CCSA", "WALCL", "NFCI"):
             idx = idx_w
         elif sid in ("PAYEMS", "CPIAUCSL", "CPILFESL", "PCEPI", "PCEPILFE", "INDPRO", "RSAFS", "UNRATE", "JTSJOL",
-                     "JTSQUR", "JTSJOR", "JTS1000HIR", "JTS1000TSR", "UNEMPLOY", "LNS12300060", "JTSHIR", "MICH", "EXPINF1YR", "TRMMEANCPIM158SFRBCLE", "MEDCPIM158SFRBCLE") or sid.startswith("IRLT"):
+                     "JTSQUR", "JTSJOR", "BOPGSTB", "BOPTEXP", "BOPTIMP", "JTS1000HIR", "JTS1000TSR", "UNEMPLOY", "LNS12300060", "JTSHIR", "MICH", "EXPINF1YR", "TRMMEANCPIM158SFRBCLE", "MEDCPIM158SFRBCLE") or sid.startswith("IRLT"):
             idx = idx_m
         else:
             idx = idx_d
@@ -495,3 +495,40 @@ def test_payroll_revisions_real_csv_match_published_figures():
         fig, info = mvc.build(next(c for c in mv.CHARTS if c.key == key), ctx)
         assert len(fig.data[0].x) == 48 and "-78k combined" in info["latest"], key
         assert "committed CSV" in info["source"]
+
+
+# ------------------------- 9 Dec 2026 catch-up: revised Q3 productivity release and October trade report
+def test_productivity_and_trade_charts_registered_once_and_build():
+    keys = ("productivity_q", "ulc_q", "comp_q", "hours_q", "trade_balance", "trade_flows")
+    by = {c.key: c for c in mv.CHARTS}
+    assert [by[k].section for k in keys] == ["Growth"] * 4 + ["Dollar & global"] * 2
+    assert len({c.key for c in mv.CHARTS}) == len(mv.CHARTS) and len({c.title for c in mv.CHARTS}) == len(mv.CHARTS)
+    # no other chart reads these series (page-wide de-duplication)
+    for k in keys:
+        for sid in by[k].ids:
+            assert [c.key for c in mv.CHARTS if sid in c.ids] == [k]
+    for k in keys:
+        fig, info = mvc.build(by[k], _ctx())
+        assert len(fig.data) >= 2 and info["latest"], k
+
+
+def test_real_csv_q3_productivity_and_october_trade_match_the_release():
+    """Committed real FRED values: Q3 2026 productivity +4.9% (2.4% over four quarters), unit labour costs -2.0%
+    (1.8%), hourly compensation +2.8% (4.2%), hours 0.0% (0.2%); October trade deficit $120.3bn."""
+    df = dh.read_csv(mv.FRED_CSV)
+    last = lambda sid: float(df[sid].dropna().iloc[-1])  # noqa: E731
+    assert (last("PRS85006092"), last("PRS85006091")) == (4.9, 2.4)
+    assert (last("PRS85006112"), last("PRS85006111")) == (-2.0, 1.8)
+    assert (last("PRS85006102"), last("PRS85006101")) == (2.8, 4.2)
+    assert (last("PRS85006032"), last("PRS85006031")) == (0.0, 0.2)
+    assert df["PRS85006092"].dropna().index[-1] == pd.Timestamp("2026-07-01")
+    assert abs(last("BOPGSTB") / 1000 + 120.3) < 0.1 and df["BOPGSTB"].dropna().index[-1] == pd.Timestamp("2026-10-01")
+    by = {c.key: c for c in mv.CHARTS}
+    import dataclasses
+    real = dataclasses.replace(_ctx(), fred=df, source={i: "csv" for i in df.columns})
+    _, info = mvc.build(by["productivity_q"], real)
+    assert "Q3 2026" in info["latest"] and "4.90%" in info["latest"] and "2.40%" in info["latest"], info["latest"]
+    _, info = mvc.build(by["trade_balance"], real)
+    assert "-$120.3bn" in info["latest"]
+    s = df["BOPTIMP"].dropna()
+    assert 30 < (s.iloc[-1] / s.iloc[-13] - 1) * 100 < 36           # imports ~+33% y/y

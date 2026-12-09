@@ -178,6 +178,35 @@ CHARTS: tuple[Chart, ...] = (
     C("retail", "Growth", "Consumer demand: retail and food services sales (% y/y)", "yoy",
       "Year-on-year change in nominal retail and food services sales (Census).",
       ("RSAFS",), dict(series=[("RSAFS", "Retail sales")], years=8, target=None)),
+    C("productivity_q", "Growth", "Output per hour: US productivity growth, quarterly (annualised) and over four quarters",
+      "bars",
+      "Nonfarm business output per hour (BLS): growth in each quarter at an annual rate (bars) and the change from "
+      "the same quarter a year earlier (line). Added 9 Dec 2026 after the revised Q3 productivity release.",
+      ("PRS85006092", "PRS85006091"),
+      dict(series="PRS85006092", mode="level", line="PRS85006091", line_name="4-quarter change",
+           years=3, unit="%", scale=1.0)),
+    C("ulc_q", "Growth", "Labour costs: unit labour cost growth, quarterly (annualised) and over four quarters", "bars",
+      "Nonfarm business unit labour costs (compensation per unit of output): growth in each quarter at an annual "
+      "rate (bars) and the change from a year earlier (line). Added 9 Dec 2026 after the revised Q3 productivity "
+      "release.",
+      ("PRS85006112", "PRS85006111"),
+      dict(series="PRS85006112", mode="level", line="PRS85006111", line_name="4-quarter change",
+           years=3, unit="%", scale=1.0)),
+    C("comp_q", "Growth", "Pay per hour: hourly compensation growth, quarterly (annualised) and over four quarters",
+      "bars",
+      "Nonfarm business hourly compensation: growth in each quarter at an annual rate (bars) and the change from a "
+      "year earlier (line). Added 9 Dec 2026 after the revised Q3 productivity release.",
+      ("PRS85006102", "PRS85006101"),
+      dict(series="PRS85006102", mode="level", line="PRS85006101", line_name="4-quarter change",
+           years=3, unit="%", scale=1.0)),
+    C("hours_q", "Growth", "Hours worked: nonfarm business hours growth, quarterly (annualised) and over four quarters",
+      "bars",
+      "Total hours worked in the nonfarm business sector: growth in each quarter at an annual rate (bars) and the "
+      "change from a year earlier (line). Output growth with flat hours is what lifts productivity. Added 9 Dec "
+      "2026 after the revised Q3 productivity release.",
+      ("PRS85006032", "PRS85006031"),
+      dict(series="PRS85006032", mode="level", line="PRS85006031", line_name="4-quarter change",
+           years=3, unit="%", scale=1.0)),
     C("productivity_cycles", "Growth", "US Productivity Growth by Business Cycle", "cycles",
       "Average annual growth of output per hour in the nonfarm business sector (BLS), compounded from one NBER "
       "business-cycle peak quarter to the next; the last bar runs from the 2019 peak to the latest quarter, so that "
@@ -214,6 +243,16 @@ CHARTS: tuple[Chart, ...] = (
     C("dollar", "Dollar & global", "The dollar: Fed broad trade-weighted index", "lines",
       "Fed broad trade-weighted US dollar index against a basket of major trading partners (Jan 2006 = 100).",
       ("DTWEXBGS",), dict(series=[("DTWEXBGS", "Broad dollar index")], years=6, unit="")),
+    C("trade_balance", "Dollar & global", "US trade balance: goods and services, monthly with 3-month average", "bars",
+      "Monthly US balance on goods and services (Census / BEA, seasonally adjusted); below zero is a deficit. "
+      "Bars are the month, the line is the 3-month average. Added 9 Dec 2026 after the October trade report.",
+      ("BOPGSTB",),
+      dict(series="BOPGSTB", mode="level", ma=3, years=3, unit="$bn", scale=1e-3)),
+    C("trade_flows", "Dollar & global", "Trade flows: US exports and imports, % change from a year earlier", "yoy",
+      "Year-on-year change in nominal US exports and imports of goods and services (BEA, seasonally adjusted). "
+      "Added 9 Dec 2026 after the October trade report.",
+      ("BOPTEXP", "BOPTIMP"),
+      dict(series=[("BOPTEXP", "Exports"), ("BOPTIMP", "Imports")], years=3, target=None)),
     C("g10", "Dollar & global", "Global yields: US, Germany, UK, Japan and Canada 10-year", "g10",
       "Monthly average 10-year government bond yields (OECD via FRED) with the US 10-year as a monthly average.",
       ("IRLTLT01DEM156N", "IRLTLT01GBM156N", "IRLTLT01JPM156N", "IRLTLT01CAM156N", "DGS10"),

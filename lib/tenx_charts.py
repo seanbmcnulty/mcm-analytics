@@ -148,6 +148,30 @@ def figure_btc_coin(df: pd.DataFrame, stats: dict, source: str) -> go.Figure:
     return fig
 
 
+def figure_btc_gold(df: pd.DataFrame, stats: dict, source: str) -> go.Figure:
+    title = "Bitcoin vs. gold"
+    if df is None or df.empty:
+        return _empty(title, "No Bitcoin / gold closes available")
+    fig = make_subplots(specs=[[{"secondary_y": True}]])
+    fig.add_trace(go.Scatter(x=df.index, y=df["btc"], name="Bitcoin (LHS)", line=dict(color=INK, width=2),
+                             hovertemplate="$%{y:,.0f}"), secondary_y=False)
+    fig.add_trace(go.Scatter(x=df.index, y=df["other"], name="Gold futures (RHS)", line=dict(color=VIOLET, width=2),
+                             hovertemplate="$%{y:,.0f}"), secondary_y=True)
+    st = stats
+    sub = f"BTC {st['btc']:,.0f} · gold ${st['other']:,.0f}"
+    if "btc_chg" in st:
+        sub += f" · last {st['chg_days']}d: BTC {st['btc_chg']:+.0f}%, gold {st['other_chg']:+.0f}%"
+    if np.isfinite(st.get("corr", np.nan)):
+        sub += f" · {st['corr_days']}d return correlation {st['corr']:.2f}"
+    notes = ("BTC shown on gold trading days only (no weekend points). Correlation of daily log returns. "
+             f"Source: {source}.")
+    style(fig, title, sub, notes)
+    fig.update_yaxes(tickformat=",.0f", secondary_y=False, showgrid=True, gridcolor=GRID, tickfont=dict(color=INK))
+    fig.update_yaxes(tickformat=",.0f", tickmode="auto", nticks=10, secondary_y=True, showgrid=False,
+                     tickfont=dict(color=INK))
+    return fig
+
+
 def figure_btc_triangle(df: pd.DataFrame, stats: dict, source: str) -> go.Figure:
     title = "Bitcoin: narrowing range above $58,000"
     if df is None or df.empty:
@@ -296,6 +320,11 @@ def build_btc_coin(prices):
     return figure_btc_coin(df, st, _source(prices, ["BTC", "COIN"])), st
 
 
+def build_btc_gold(prices):
+    df, st = tenx.pair_frame(prices.df["BTC"], prices.df["GOLD"], start="2023-01-01")
+    return figure_btc_gold(df, st, _source(prices, ["BTC", "GOLD"])), st
+
+
 def build_btc_triangle(prices):
     df, st = tenx.range_frame(prices.df["BTC"], start="2026-08-15")
     return figure_btc_triangle(df, st, _source(prices, ["BTC"])), st
@@ -318,4 +347,4 @@ def build_crypto_cap_volume(prices):
     return figure_crypto_cap_volume(df, st, _source(prices, ["CRYPTO"])), st
 
 
-BUILDERS = {"crypto_cap_volume": build_crypto_cap_volume, "btc_slide_candles": build_btc_slide, "btc_iv1w": build_btc_iv1w, "btc_triangle": build_btc_triangle, "btc_rsi": build_btc_rsi, "gold_channel": build_gold_channel, "btc_coin": build_btc_coin}
+BUILDERS = {"btc_gold": build_btc_gold, "crypto_cap_volume": build_crypto_cap_volume, "btc_slide_candles": build_btc_slide, "btc_iv1w": build_btc_iv1w, "btc_triangle": build_btc_triangle, "btc_rsi": build_btc_rsi, "gold_channel": build_gold_channel, "btc_coin": build_btc_coin}

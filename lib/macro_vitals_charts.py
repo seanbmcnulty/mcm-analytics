@@ -50,6 +50,8 @@ def _fred_src(ctx: Ctx, ids) -> str:
 
 
 def _fmt(v: float, unit: str) -> str:
+    if unit == "$bn":
+        return f"{'-' if v < 0 else ''}${abs(v):,.1f}bn"
     return f"{v:,.0f}k" if unit == "k" else f"{v:,.2f}{unit}"
 
 
@@ -179,17 +181,28 @@ def k_bars(c, ctx):
         avg = mv.pct_annualised(raw, a["ma"]) if a["mode"] == "pct_ann" else base.rolling(a["ma"]).mean()
         m = mv.window(avg, a["years"])
         fig.add_scatter(x=m.index, y=m, name=f"{a['ma']}-{a.get('ma_unit', 'month')} average", line=dict(color=INK, width=2))
+    line_txt = ""
+    if a.get("line"):
+        ls = mv.window(_s(ctx, a["line"]), a["years"])
+        fig.add_scatter(x=ls.index, y=ls, name=a.get("line_name", a["line"]), line=dict(color=INK, width=2))
+        if len(ls):
+            line_txt = f"; {a.get('line_name', a['line']).lower()} {_fmt(ls.iloc[-1], unit)}"
     fig.add_hline(y=0, line=dict(color=MUTED, width=1))
     style(fig, c.title)
     if unit == "%":
         fig.update_yaxes(ticksuffix="%")
+    elif unit == "$bn":
+        fig.update_yaxes(tickprefix="$", ticksuffix="bn", tickformat=",.0f")
     elif unit == "k":
         fig.update_yaxes(ticksuffix="k", tickformat=",")
     ma_txt = ""
     if a.get("ma"):
         avg_all = mv.pct_annualised(raw, a["ma"]) if a["mode"] == "pct_ann" else base.rolling(a["ma"]).mean()
         ma_txt = f"; {a['ma']}-{a.get('ma_unit', 'month')} average {_fmt(avg_all.dropna().iloc[-1], unit)}"
-    return fig, _info(s.index[-1], _fred_src(ctx, c.ids), f"{_fmt(s.iloc[-1], unit)}{ma_txt} ({_dstr(s.index[-1], True)})")
+    last = s.index[-1]
+    when = (f"Q{(last.month - 1) // 3 + 1} {last.year}" if a.get("ma_unit") == "quarter" or a.get("line")
+            else _dstr(last, True))
+    return fig, _info(s.index[-1], _fred_src(ctx, c.ids), f"{_fmt(s.iloc[-1], unit)}{ma_txt}{line_txt} ({when})")
 
 
 def k_jolts(c, ctx):
