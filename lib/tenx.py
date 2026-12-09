@@ -149,6 +149,17 @@ SKIP_OUTCOMES = ("no_free_chart", "not_reproducible", "already_had")
 
 REGISTRY: tuple[TenXChart, ...] = (
     TenXChart(
+        key="btc_gold",
+        tab="Bitcoin vs gold",
+        exhibit="Bitcoin (LHS) vs. Gold (RHS)",
+        post_title="Gold Knew What Warsh Would Do. What Is It Telling Bitcoin Now?",
+        post_date="2026-12-09",
+        post_url="https://update.10xresearch.com/p/gold-knew-what-warsh-would-do-what-is-it-telling-bitcoin-now",
+        summary=("Bitcoin (left axis) against gold futures (right axis) since Jan 2023: gold has fallen back "
+                 "from its 2026 peak while Bitcoin has dropped much further."),
+        series=("BTC", "GOLD"),
+    ),
+    TenXChart(
         key="crypto_cap_volume",
         tab="Crypto market cap and volume",
         exhibit="Crypto trading volumes and crypto market cap",
@@ -234,6 +245,15 @@ REGISTRY: tuple[TenXChart, ...] = (
 
 
 SKIPPED: tuple[TenXSkip, ...] = (
+    TenXSkip(
+        post_title="Bitcoin's Long-Term Holders Are Selling, but Not the Ones You Think",
+        post_date="2026-12-08",
+        post_url="https://update.10xresearch.com/p/bitcoin-s-long-term-holders-are-selling-but-not-the-ones-you-think",
+        outcome="not_reproducible",
+        exhibit="Bitcoin vs. Value Days Destroyed (selling into a bear market)",
+        reason=("Value Days Destroyed with its high / low bands and multiple is a paid on-chain metric "
+                "(Glassnode); no free public source carries it, and we do not approximate it from price."),
+    ),
     TenXSkip(
         post_title="What we told paying subscribers on December 1",
         post_date="2026-12-06",

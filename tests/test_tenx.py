@@ -371,7 +371,7 @@ def test_dec7_post_recorded_and_crypto_chart_registered():
     assert tenx.has_post("2026-12-07", t)
     from lib import tenx_charts
     assert "crypto_cap_volume" in tenx_charts.BUILDERS and "CRYPTO" in tenx.EXTRA_SERIES
-    assert tenx.REGISTRY[0].key == "crypto_cap_volume"
+    assert "crypto_cap_volume" in tenx.registry_keys()
 
 
 def test_parse_cmc_global_drops_gaps():
@@ -403,3 +403,26 @@ def test_committed_crypto_columns_are_real():
     assert len(cg) > 300 and cg.index.min() <= pd.Timestamp("2025-08-05")
     assert (cg["cap"] > 1e11).all() and (cg["vol"] > 0).all() and pr.source["CRYPTO"] == "csv"
     assert "CRYPTO_cap" not in pr.df.columns   # Yahoo frame is unchanged
+
+
+# ---------------------------------------------------------- 9 Dec 2026 posts
+def test_dec8_and_dec9_posts_recorded():
+    assert tenx.has_post("2026-12-09", "Gold Knew What Warsh Would Do. What Is It Telling Bitcoin Now?")
+    assert tenx.has_post("2026-12-08", "Bitcoin's Long-Term Holders Are Selling, but Not the Ones You Think")
+    skips = [s for s in tenx.SKIPPED if s.post_date == "2026-12-08"]
+    assert len(skips) == 1 and skips[0].outcome == "not_reproducible" and "Glassnode" in skips[0].reason
+    assert tenx.REGISTRY[0].key == "btc_gold" and tenx.REGISTRY[0].post_date == "2026-12-09"
+
+
+def test_btc_gold_chart_is_new_and_matches_latest_closes():
+    from lib import tenx_charts
+    pr = tenx.load_prices(live=False)
+    fig, st = tenx_charts.BUILDERS["btc_gold"](pr)
+    assert len(fig.data) == 2 and fig.data[0].name.startswith("Bitcoin") and fig.data[1].name.startswith("Gold")
+    g = pr.df["GOLD"].dropna()
+    assert st["date"] == g.index.max() and abs(st["other"] - float(g.iloc[-1])) < 1e-6
+    assert abs(st["btc"] - float(pr.df.loc[st["date"], "BTC"])) < 1e-6
+    assert fig.data[0].x[0] <= pd.Timestamp("2023-01-10")          # 10x's window starts in Jan 2023
+    # not a duplicate of the gold-channel chart: different series layout and title
+    other, _ = tenx_charts.BUILDERS["gold_channel"](pr)
+    assert fig.layout.title.text != other.layout.title.text
