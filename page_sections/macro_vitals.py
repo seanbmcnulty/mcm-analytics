@@ -35,7 +35,7 @@ for _m in (mv, mvc):
 # Section of pages/13_MCM_Macro_Charts.py (30 Nov 2026): the combined page sets the page
 # config and draws the part heading.
 st.caption("A standing US macro dashboard from free public data "
-           "(FRED, the BLS payroll revisions table and Kalshi's public FOMC markets). Each chart names its source and latest reading. "
+           "(FRED, the BLS payroll revisions table, Census trade by country and Kalshi's public FOMC markets). Each chart names its source and latest reading. "
            "The committed data draws at once and live data replaces it in the background; "
            "live data is cached for up to an hour.")
 
@@ -68,14 +68,23 @@ def _live(ids: tuple):
             got["bls"] = data_hub.ces_revisions_frame()
         except Exception as ex:
             got["bls"] = ex
+    def census():
+        try:
+            got["census"] = data_hub.census_country_imports_frame()
+        except Exception as ex:
+            got["census"] = ex
     t = threading.Thread(target=kalshi, daemon=True)
     t.start()
     tb = threading.Thread(target=bls, daemon=True)
     tb.start()
+    tc = threading.Thread(target=census, daemon=True)
+    tc.start()
     fred = data_hub.fred_frame(ids, mv.FRED_CSV)
     t.join(30)
     tb.join(30)
-    return fred, got.get("kalshi", TimeoutError("Kalshi did not answer")), fx_style.local_now(), got.get("bls")
+    tc.join(30)
+    return (fred, got.get("kalshi", TimeoutError("Kalshi did not answer")), fx_style.local_now(), got.get("bls"),
+            got.get("census"))
 
 
 _ids = tuple(mv.fred_ids())
@@ -88,15 +97,28 @@ def _bls_csv():
 
 
 _bls = None
+_census = None
 if _val is not None:
     (df, source, fred_errors), kalshi_got, _fetched, *_rest = _val
     _bls = _rest[0] if _rest else None
+    _census = _rest[1] if len(_rest) > 1 else None
 else:
     (df, source, fred_errors), kalshi_got, _fetched = _fred_csv(_ids), None, None
 if not isinstance(_bls, tuple):        # still loading, or the live thread failed: the committed CSV
     _bls = _bls_csv()
 rev_df, rev_source, rev_errors = _bls
-fred_errors = list(fred_errors) + list(rev_errors)
+
+
+@st.cache_data(ttl=600, show_spinner=False)
+def _census_csv():
+    """Committed data/census_country_goods_imports.csv (real Census values): drawn at once."""
+    return data_hub.census_country_imports_frame(live=False)
+
+
+if not isinstance(_census, tuple):     # still loading, or the live thread failed: the committed CSV
+    _census = _census_csv()
+census_df, census_source, census_errors = _census
+fred_errors = list(fred_errors) + list(rev_errors) + list(census_errors)
 meetings, kalshi_error = [], ""
 if kalshi_got is None:
     kalshi_error = "Kalshi's FOMC markets are loading; the Fed path charts appear when they are in."
@@ -109,7 +131,8 @@ else:
     except Exception as ex:
         kalshi_error = f"Kalshi's FOMC markets could not be read ({type(ex).__name__}); Fed path charts skipped."
 ctx = mvc.Ctx(df, source, meetings, kalshi_error, pd.Timestamp(_now).tz_localize(None) if pd.Timestamp(_now).tzinfo else pd.Timestamp(_now),
-              revisions=rev_df, revisions_source=rev_source)
+              revisions=rev_df, revisions_source=rev_source,
+              census_country=census_df, census_country_source=census_source)
 
 groups = mv.sections()
 st.sidebar.caption(f"{len(mv.CHARTS)} charts in {len(groups)} sections.")

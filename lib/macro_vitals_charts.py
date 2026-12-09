@@ -29,6 +29,8 @@ class Ctx:
     fetched: pd.Timestamp | None = None
     revisions: pd.DataFrame | None = None  # BLS CES revisions (lib.data_hub.ces_revisions_frame)
     revisions_source: str = "none"         # "live" | "csv" | "live+csv" | "none"
+    census_country: pd.DataFrame | None = None   # Census goods imports by partner (data_hub.census_country_imports_frame)
+    census_country_source: str = "none"          # "live" | "csv" | "none"
 
 
 class NoData(ValueError):
@@ -491,11 +493,66 @@ def k_revisions(c, ctx):
     return fig, _info(last_month, src, latest)
 
 
+CENSUS_COUNTRY_SRC = ("Census Bureau, US trade in goods by partner (foreign-trade/balance/country.xlsx; "
+                     "Census basis, NSA; {how})")
+
+
+def _signed_bn(v: float) -> str:
+    return f"{'+' if v >= 0 else '−'}${abs(v):,.0f}bn"
+
+
+def k_country_change(c, ctx):
+    a = c.args
+    df = ctx.census_country
+    if df is None or df.empty:
+        raise NoData("Census goods imports by partner: no data")
+    ch = mv.imports_change_by_country(df, a.get("years_apart", 2))
+    if ch.empty:
+        raise NoData("Census goods imports by partner: no comparable 12-month windows")
+    end, base = ch.attrs["end"], ch.attrs["base"]
+    thr = float(a.get("min_abs_bn", 5.0))
+    sel = ch[ch["change"].abs() >= thr - 1e-9].sort_values("change", ascending=True)   # plotly draws bottom-up
+    if sel.empty:
+        raise NoData(f"Census goods imports by partner: no partner changed by ${thr:,.0f}bn")
+    span_now = f"12 months to {end:%b %Y}"
+    span_then = f"12 months to {base:%b %Y}"
+    hover = [f"{n}<br>{span_then}: ${b:,.1f}bn<br>{span_now}: ${w:,.1f}bn<br>Change: {v:+,.1f} $bn"
+             for n, b, w, v in zip(sel["country"], sel["then"], sel["now"], sel["change"])]
+    fig = go.Figure()
+    fig.add_bar(x=sel["change"], y=sel["country"], orientation="h",
+                marker_color=[POS if v >= 0 else NEG for v in sel["change"]], showlegend=False,
+                hovertext=hover, hoverinfo="text",
+                text=[_signed_bn(v).replace("bn", "") for v in sel["change"]], textposition="outside",
+                cliponaxis=False, textfont=dict(color=INK))
+    fig.add_vline(x=0, line=dict(color=MUTED, width=1))
+    style(fig, c.title, height=max(430, 26 * len(sel) + 110))
+    lo, hi = float(sel["change"].min()), float(sel["change"].max())
+    pad = 0.16 * (hi - lo)
+    fig.update_xaxes(range=[lo - pad, hi + pad], tickprefix="$", ticksuffix="bn", title_text=
+                     f"Change, {span_now} vs {span_then} ($bn)")
+    fig.update_yaxes(type="category", showgrid=False)
+    fig.update_layout(hovermode="closest")
+    wn, wt = ch.attrs["world_now"], ch.attrs["world_then"]
+    pct = (wn / wt - 1) * 100 if wt else float("nan")
+    latest = (f"{span_now} vs {span_then}: imports from all countries {'+' if wn >= wt else '−'}"
+              f"${abs(wn - wt):,.0f}bn ({pct:+.1f}%), from ${wt:,.0f}bn to ${wn:,.0f}bn")
+    ups, downs = sel[sel["change"] > 0], sel[sel["change"] < 0]
+    if len(ups):
+        up = ups.iloc[-1]
+        latest += f"; biggest rise {up['country']} {_signed_bn(up['change'])}"
+    if len(downs):
+        down = downs.iloc[0]
+        latest += (", " if len(ups) else "; ") + f"biggest fall {down['country']} {_signed_bn(down['change'])}"
+    src = CENSUS_COUNTRY_SRC.format(how=HOW[ctx.census_country_source])
+    return fig, _info(end, src, latest)
+
+
 KINDS = {"lines": k_lines, "yoy": k_yoy, "cleveland": k_cleveland, "bars": k_bars, "jolts": k_jolts,
          "gdpnow": k_gdpnow, "fedrange": k_fedrange, "g10": k_g10, "kalshi_path": k_kalshi_path,
          "kalshi_next": k_kalshi_next,
          "ratio": k_ratio, "beveridge": k_beveridge, "tightness": k_tightness,
-         "cycles": k_cycles, "revisions": k_revisions}
+         "cycles": k_cycles, "revisions": k_revisions,
+         "country_change": k_country_change}
 
 
 def build(chart: mv.Chart, ctx: Ctx):

@@ -2,13 +2,14 @@
 Ecoinometrics pages draw first (before their live top-up).
 
 Usage:
-  python tools/refresh_daily_data.py [--datasets all|dailyshot|tenx|macrovitals|ces_revisions|deribit_btc[,...]]
+  python tools/refresh_daily_data.py [--datasets all|dailyshot|tenx|macrovitals|ces_revisions|census_country|deribit_btc[,...]]
 
 Writes (real fetched values only; a dataset whose fetch fails is left as it was):
   dailyshot   -> data/dailyshot_prices.csv, data/dailyshot_fred.csv, data/dailyshot_yields.csv
   tenx        -> data/tenx_prices.csv
   macrovitals -> data/macrovitals_fred.csv
   ces_revisions -> data/bls_ces_revisions.csv (BLS payroll revisions table)
+  census_country -> data/census_country_goods_imports.csv (Census goods imports by partner)
   deribit_btc -> data/deribit_btc_daily.csv
 
 Used by .github/workflows/update_daily_data.yml. Exit 0 when at least one
@@ -22,7 +23,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-DATASETS = ("dailyshot", "tenx", "macrovitals", "ces_revisions", "deribit_btc")
+DATASETS = ("dailyshot", "tenx", "macrovitals", "ces_revisions", "census_country", "deribit_btc")
 
 
 def _dailyshot() -> str:
@@ -50,6 +51,13 @@ def _ces_revisions() -> str:
     return "data/bls_ces_revisions.csv"
 
 
+def _census_country() -> str:
+    import build_census_country_cache
+    if build_census_country_cache.main() != 0:
+        raise RuntimeError("Census country trade fetch failed")
+    return "data/census_country_goods_imports.csv"
+
+
 def _deribit_btc() -> str:
     from lib import eco_refresh
     result = eco_refresh.build_deribit_btc(log=print)
@@ -59,7 +67,8 @@ def _deribit_btc() -> str:
 
 
 RUNNERS = {"dailyshot": _dailyshot, "tenx": _tenx, "macrovitals": _macrovitals,
-           "ces_revisions": _ces_revisions, "deribit_btc": _deribit_btc}
+           "ces_revisions": _ces_revisions, "census_country": _census_country,
+           "deribit_btc": _deribit_btc}
 
 
 def main(argv=None) -> int:

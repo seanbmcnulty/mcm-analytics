@@ -150,7 +150,7 @@ def test_chart_list_shape():
     assert len(keys) == len(set(keys)) and 20 <= len(keys) <= 50
     for c in mv.CHARTS:
         assert c.section in mv.SECTIONS and c.kind in mvc.KINDS and c.title and c.caption, c.key
-        if not c.kind.startswith("kalshi"):
+        if not c.kind.startswith("kalshi") and c.kind != "country_change":   # Census file, not FRED
             assert c.ids, c.key
     assert sum(len(v) for _, v in mv.sections()) == len(mv.CHARTS)
     assert len(mv.fred_ids()) == len(set(mv.fred_ids()))
@@ -252,8 +252,10 @@ def _ctx(meetings=None, drop=()):
     rev.loc[idx_r[-2], "third"] = np.nan
     rev["rev2_1"], rev["rev3_2"], rev["rev3_1"] = (rev["second"] - rev["first"], rev["third"] - rev["second"],
                                                    rev["third"] - rev["first"])
+    census = dh.read_csv(dh.CENSUS_COUNTRY_CSV)
     return mvc.Ctx(df, {i: "live" for i in df.columns}, ms, "", pd.Timestamp("2026-11-29"),
-                   revisions=rev, revisions_source="live")
+                   revisions=rev, revisions_source="live",
+                   census_country=census, census_country_source="csv")
 
 
 def test_every_chart_builds_with_info():
@@ -532,3 +534,101 @@ def test_real_csv_q3_productivity_and_october_trade_match_the_release():
     assert "-$120.3bn" in info["latest"]
     s = df["BOPTIMP"].dropna()
     assert 30 < (s.iloc[-1] / s.iloc[-13] - 1) * 100 < 36           # imports ~+33% y/y
+
+
+# ------------------------- 9 Dec 2026 EconVitals Morning Note: US goods imports by trading partner
+def _census_country_ctx():
+    cc, src, _ = dh.census_country_imports_frame(live=False)
+    return cc, mvc.Ctx(pd.DataFrame(), {}, [], "", None, census_country=cc, census_country_source=src)
+
+
+def test_imports_by_country_chart_registered_once_and_builds():
+    by = {c.key: c for c in mv.CHARTS}
+    c = by["imports_by_country_2y"]
+    assert c.section == "Dollar & global" and c.kind == "country_change"
+    assert c.args == {"years_apart": 2, "min_abs_bn": 5.0}
+    assert len({x.key for x in mv.CHARTS}) == len(mv.CHARTS) and len({x.title for x in mv.CHARTS}) == len(mv.CHARTS)
+    assert sum(x.kind == "country_change" for x in mv.CHARTS) == 1
+    cc, ctx = _census_country_ctx()
+    fig, info = mvc.build(c, ctx)
+    assert len(fig.data) >= 1 and info["latest"] and "Census" in info["source"]
+
+
+def test_imports_by_country_real_csv_matches_published_two_year_changes():
+    """Committed real Census values: 12 months to Oct 2026 vs 12 months to Oct 2024. All countries +$492bn,
+    from $3,207bn to $3,699bn; 19 partners moved by $5bn or more: Taiwan +182, Vietnam +145, Mexico +137,
+    Thailand +79, South Korea +41, Malaysia +35, India +16, Philippines +15, France +13, Venezuela +8,
+    Indonesia +7, Cambodia +6, Chile +6, Italy +5, Brazil -5, Netherlands -8, Canada -12, Ireland -40,
+    China -145 ($bn, rounded)."""
+    cc, ctx = _census_country_ctx()
+    ch = mv.imports_change_by_country(cc, 2)
+    assert ch.attrs["end"] == pd.Timestamp("2026-10-01") and ch.attrs["base"] == pd.Timestamp("2024-10-01")
+    assert round(ch.attrs["world_then"]) == 3207 and round(ch.attrs["world_now"]) == 3699
+    assert round(ch.attrs["world_now"] - ch.attrs["world_then"]) == 492
+    sel = ch[ch["change"].abs() >= 5.0]
+    got = [(n, int(round(v))) for n, v in zip(sel["country"], sel["change"])]
+    assert got == [("Taiwan", 182), ("Vietnam", 145), ("Mexico", 137), ("Thailand", 79), ("South Korea", 41),
+                   ("Malaysia", 35), ("India", 16), ("Philippines", 15), ("France", 13), ("Venezuela", 8),
+                   ("Indonesia", 7), ("Cambodia", 6), ("Chile", 6), ("Italy", 5), ("Brazil", -5),
+                   ("Netherlands", -8), ("Canada", -12), ("Ireland", -40), ("China", -145)]
+    assert not sel["code"].str.startswith("00").any()          # no areas / special groups
+    c = next(x for x in mv.CHARTS if x.key == "imports_by_country_2y")
+    fig, info = mvc.build(c, ctx)
+    bar = fig.data[0]
+    assert bar.orientation == "h" and len(bar.y) == 19 and bar.y[-1] == "Taiwan" and bar.y[0] == "China"
+    assert "+$492bn (+15.3%)" in info["latest"] and "Taiwan +$182bn" in info["latest"]
+    assert "China −$145bn" in info["latest"]
+
+
+def test_imports_by_country_chart_skips_cleanly_without_census_data():
+    c = next(x for x in mv.CHARTS if x.key == "imports_by_country_2y")
+    ctx = mvc.Ctx(pd.DataFrame(), {}, [], "", None)
+    with pytest.raises(mvc.NoData):
+        mvc.build(c, ctx)
+
+
+def test_census_country_frame_falls_back_to_committed_csv():
+    def boom(*a, **k):
+        raise ConnectionError("census down")
+    df, src, errs = dh.census_country_imports_frame(get=boom)
+    assert src == "csv" and len(df) >= 36 and errs
+
+
+def _mini_census_xlsx() -> bytes:
+    """A tiny country.xlsx: world NSA and South Korea for 2026, months after March not yet published (0)."""
+    import io
+    import zipfile
+    ns = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+    strings = ["year", "CTY_CODE", "CTYNAME", "IJAN", "IFEB", "IMAR", "IAPR", "IMAY", "IJUN", "IJUL", "IAUG",
+               "ISEP", "IOCT", "INOV", "IDEC", "0015", "World, Not Seasonally Adjusted", "5800", "Korea, South"]
+    sst = f'<sst xmlns="{ns}">' + "".join(f"<si><t>{x}</t></si>" for x in strings) + "</sst>"
+    cols = "ABCDEFGHIJKLMNO"
+
+    def shared(col, row, text):
+        return f'<c r="{col}{row}" t="s"><v>{strings.index(text)}</v></c>'
+
+    def num(col, row, v):
+        return f'<c r="{col}{row}"><v>{v}</v></c>'
+    head = '<row r="1">' + "".join(shared(cols[i], 1, strings[i]) for i in range(15)) + "</row>"
+    rows = [head]
+    for n, (code, name, vals) in enumerate([("0015", "World, Not Seasonally Adjusted", [10, 11, 12]),
+                                            ("5800", "Korea, South", [1, 2, 3])], start=2):
+        cells = num("A", n, 2026) + shared("B", n, code) + shared("C", n, name)
+        cells += "".join(num(cols[3 + i], n, v) for i, v in enumerate(list(vals) + [0] * 9))
+        rows.append(f'<row r="{n}">{cells}</row>')
+    sheet = f'<worksheet xmlns="{ns}"><sheetData>' + "".join(rows) + "</sheetData></worksheet>"
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as z:
+        z.writestr("xl/sharedStrings.xml", sst)
+        z.writestr("xl/worksheets/sheet1.xml", sheet)
+    return buf.getvalue()
+
+
+def test_parse_census_country_xlsx_drops_unpublished_months():
+    df = dh.parse_census_country_imports(_mini_census_xlsx())
+    assert list(df.index) == list(pd.date_range("2026-01-01", periods=3, freq="MS"))
+    assert df["0015|World, Not Seasonally Adjusted"].tolist() == [10, 11, 12]
+    assert df["5800|Korea, South"].tolist() == [1, 2, 3]
+    assert mv.imports_change_by_country(df).empty          # too short for two 12-month windows
+    cols, names = mv.census_split_columns(df)
+    assert names["5800"] == "South Korea"

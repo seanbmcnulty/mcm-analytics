@@ -714,6 +714,143 @@ def ces_revisions_frame(live: bool = True, get=None, data_dir: Path | None = Non
     return pd.DataFrame(columns=list(CES_REV_COLS)).rename_axis("date"), "none", errors
 
 
+# ------------------------------------------- Census: US goods imports by country
+# census.gov/foreign-trade/balance/country.xlsx: monthly US trade in goods with every
+# partner and area since 1985, millions of dollars, Census basis, not seasonally
+# adjusted (imports IJAN..IDEC, exports EJAN..EDEC). No key. The Census API needs a
+# key, so this file is the keyless route. Codes 00xx are areas and special groups
+# (EU, world SA/NSA, USMCA, ...), 0015 is the world total NSA.
+CENSUS_COUNTRY_URL = "https://www.census.gov/foreign-trade/balance/country.xlsx"
+CENSUS_COUNTRY_CSV = "census_country_goods_imports.csv"
+CENSUS_COUNTRY_START = "2020-01-01"      # committed CSV keeps this much history (the chart needs 3 years)
+CENSUS_WORLD_NSA = "0015"
+_CENSUS_UA = {"User-Agent": "Mozilla/5.0 (compatible; mcm-analytics)"}
+_XLSX_NS = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
+_IMPORT_MONTH_COLS = ("IJAN", "IFEB", "IMAR", "IAPR", "IMAY", "IJUN", "IJUL", "IAUG", "ISEP", "IOCT", "INOV",
+                      "IDEC")
+
+
+def _xlsx_col(ref: str) -> int:
+    n = 0
+    for ch in re.match(r"[A-Z]+", ref).group(0):
+        n = n * 26 + ord(ch) - 64
+    return n - 1
+
+
+def read_xlsx_rows(content: bytes) -> list[dict]:
+    """First worksheet of an .xlsx -> [{column index: cell text}], standard library only
+    (no openpyxl: the daily data workflow installs requests, pandas and numpy only)."""
+    import xml.etree.ElementTree as ET
+    z = zipfile.ZipFile(io.BytesIO(content))
+    strings = []
+    if "xl/sharedStrings.xml" in z.namelist():
+        for si in ET.fromstring(z.read("xl/sharedStrings.xml")).findall(f"{_XLSX_NS}si"):
+            strings.append("".join(t.text or "" for t in si.iter(f"{_XLSX_NS}t")))
+    sheets = sorted(n for n in z.namelist() if n.startswith("xl/worksheets/sheet"))
+    if not sheets:
+        raise ValueError("xlsx: no worksheet")
+    rows = []
+    for _, el in ET.iterparse(io.BytesIO(z.read(sheets[0]))):
+        if el.tag != f"{_XLSX_NS}row":
+            continue
+        row = {}
+        for c in el.findall(f"{_XLSX_NS}c"):
+            v = c.find(f"{_XLSX_NS}v")
+            t = c.get("t")
+            if t == "s" and v is not None:
+                val = strings[int(v.text)]
+            elif t == "inlineStr":
+                val = "".join(x.text or "" for x in c.iter(f"{_XLSX_NS}t"))
+            else:
+                val = v.text if v is not None else None
+            row[_xlsx_col(c.get("r"))] = val
+        rows.append(row)
+        el.clear()
+    return rows
+
+
+def parse_census_country_imports(content: bytes) -> pd.DataFrame:
+    """Census country.xlsx -> monthly US goods imports by partner (millions of dollars, Census basis, NSA),
+    month-start index, columns ``"<Census country code>|<name>"``. Months not yet published are 0 in the file
+    and are dropped (the world total is never 0)."""
+    rows = read_xlsx_rows(content)
+    if not rows:
+        raise ValueError("Census country.xlsx: empty sheet")
+    header = [str(rows[0].get(i) or "").strip() for i in range(max(rows[0]) + 1)]
+    idx = {h: i for i, h in enumerate(header)}
+    missing = [h for h in ("year", "CTY_CODE", "CTYNAME", *_IMPORT_MONTH_COLS) if h not in idx]
+    if missing:
+        raise ValueError(f"Census country.xlsx: missing column(s) {missing}")
+    recs: dict = {}
+    names: dict = {}
+    for r in rows[1:]:
+        try:
+            year = int(float(r.get(idx["year"])))
+        except (TypeError, ValueError):
+            continue
+        code = str(r.get(idx["CTY_CODE"]) or "").strip()
+        if code.isdigit():
+            code = code.zfill(4)
+        if not re.fullmatch(r"\d{4}", code):
+            continue
+        name = str(r.get(idx["CTYNAME"]) or "").strip()
+        if name:
+            names[(year, code)] = name
+        for m, col in enumerate(_IMPORT_MONTH_COLS, 1):
+            try:
+                v = float(r.get(idx[col]))
+            except (TypeError, ValueError):
+                v = float("nan")
+            recs.setdefault(pd.Timestamp(year, m, 1), {})[code] = v
+    if CENSUS_WORLD_NSA not in {c for row in recs.values() for c in row}:
+        raise ValueError("Census country.xlsx: no world total (0015)")
+    df = pd.DataFrame.from_dict(recs, orient="index").sort_index()
+    latest_name: dict = {}
+    for (_y, code), n in sorted(names.items()):
+        latest_name[code] = n
+    world = df[CENSUS_WORLD_NSA]
+    published = world[world > 0]
+    if published.empty:
+        raise ValueError("Census country.xlsx: world total is empty")
+    df = df.loc[:published.index.max()]
+    df = df[sorted(df.columns)]
+    df.columns = [f"{c}|{latest_name.get(c, c)}" for c in df.columns]
+    df.index.name = "date"
+    return df
+
+
+def fetch_census_country_imports(get=None, timeout: float = 40) -> pd.DataFrame:
+    get = get or requests.get
+    r = get(CENSUS_COUNTRY_URL, headers=_CENSUS_UA, timeout=timeout)
+    r.raise_for_status()
+    return parse_census_country_imports(_content(r))
+
+
+def census_country_imports_frame(live: bool = True, get=None, data_dir: Path | None = None):
+    """(DataFrame, source, [errors]): monthly US goods imports by partner, live from the Census country.xlsx
+    when ``live`` (whole history, which replaces the committed copy), else the committed
+    ``data/census_country_goods_imports.csv`` (real earlier Census values).
+    ``source`` is "live", "csv" or "none"."""
+    csv = read_csv(CENSUS_COUNTRY_CSV, data_dir)
+    errors = []
+    lv = None
+    if live:
+        key = ("census_country_imports",)
+        lv = _store_get(key, TTL)
+        if lv is None:
+            try:
+                lv = fetch_census_country_imports(get)
+                _store_put(key, lv)
+            except Exception as ex:
+                errors.append(f"Census country trade file did not answer ({type(ex).__name__}); "
+                              "using the committed CSV")
+    if lv is not None and len(lv):
+        return lv, "live", errors
+    if len(csv):
+        return csv, "csv", errors
+    return pd.DataFrame().rename_axis("date"), "none", errors
+
+
 # ------------------------------------------------------------ cached (1 h)
 @st.cache_data(ttl=TTL, show_spinner=False)
 def fred_series(sid: str) -> pd.Series:
