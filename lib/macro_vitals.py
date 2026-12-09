@@ -253,6 +253,14 @@ CHARTS: tuple[Chart, ...] = (
       "Added 9 Dec 2026 after the October trade report.",
       ("BOPTEXP", "BOPTIMP"),
       dict(series=[("BOPTEXP", "Exports"), ("BOPTIMP", "Imports")], years=3, target=None)),
+    C("imports_by_country_2y", "Dollar & global",
+      "Where US goods imports rose and fell: change by trading partner over two years ($bn)", "country_change",
+      "Change in US goods imports from each trading partner (Census basis, customs value, not seasonally "
+      "adjusted): the 12 months through the latest month against the same 12 months two years earlier. Partners "
+      "with a change of at least $5bn either way are shown; areas and special groups (EU, Asia, USMCA, ...) are "
+      "left out. One year earlier is skipped because the 2025 tariff front-running distorted it. "
+      "Added 9 Dec 2026 after the 9 Dec EconVitals Morning Note on the import surge.",
+      (), dict(years_apart=2, min_abs_bn=5.0)),
     C("g10", "Dollar & global", "Global yields: US, Germany, UK, Japan and Canada 10-year", "g10",
       "Monthly average 10-year government bond yields (OECD via FRED) with the US 10-year as a monthly average.",
       ("IRLTLT01DEM156N", "IRLTLT01GBM156N", "IRLTLT01JPM156N", "IRLTLT01CAM156N", "DGS10"),
@@ -485,3 +493,59 @@ def parse_meetings(events: list[dict], center: float | None = None, band: float 
                              close=close, dist=dist, expected=float(expected)))
     meetings.sort(key=lambda m: (pd.isna(m["close"]), m["close"]))
     return meetings
+
+
+# ------------------------------------------- Census goods imports by country
+CENSUS_WORLD_COL_PREFIX = "0015|"
+# Census names written the other way round, as readers expect them.
+COUNTRY_DISPLAY = {"Korea, South": "South Korea", "Korea, North": "North Korea"}
+
+
+def census_split_columns(df: pd.DataFrame) -> tuple[dict, dict]:
+    """Column ``"<code>|<name>"`` -> ({code: column}, {code: display name})."""
+    cols, names = {}, {}
+    for c in df.columns:
+        code, _, name = str(c).partition("|")
+        cols[code] = c
+        names[code] = COUNTRY_DISPLAY.get(name, name) if name else code
+    return cols, names
+
+
+def imports_change_by_country(df: pd.DataFrame, years_apart: int = 2) -> pd.DataFrame:
+    """Change in US goods imports by partner ($bn): the 12 months through the latest published month against the
+    12 months ending ``years_apart`` years earlier. Countries only (Census codes 00xx are areas and special
+    groups). Columns: ``country``, ``then``, ``now`` (12-month totals, $bn), ``change``. Sorted by change,
+    largest rise first. A partner missing any of the 24 months is dropped (never filled)."""
+    cols, names = census_split_columns(df)
+    world = cols.get("0015")
+    if world is None:
+        return pd.DataFrame(columns=["code", "country", "then", "now", "change"])
+    w = df[world].dropna()
+    w = w[w > 0]
+    if w.empty:
+        return pd.DataFrame(columns=["code", "country", "then", "now", "change"])
+    end = w.index[-1]
+    base = end - pd.DateOffset(years=years_apart)
+
+    def total(e):
+        win = df.loc[e - pd.DateOffset(months=11):e]
+        return win.sum(min_count=12)
+
+    now, then = total(end), total(base)
+    rows = []
+    for code, col in cols.items():
+        if code.startswith("00"):
+            continue
+        a, b = now[col], then[col]
+        if pd.isna(a) or pd.isna(b):
+            continue
+        rows.append({"code": code, "country": names[code], "then": b / 1000, "now": a / 1000,
+                     "change": (a - b) / 1000})
+    out = pd.DataFrame(rows, columns=["code", "country", "then", "now", "change"])
+    out = out.sort_values("change", ascending=False).reset_index(drop=True)
+    out.attrs["end"] = end
+    out.attrs["base"] = base
+    out.attrs["world_now"] = float(now[world]) / 1000
+    out.attrs["world_then"] = float(then[world]) / 1000
+    return out
+
