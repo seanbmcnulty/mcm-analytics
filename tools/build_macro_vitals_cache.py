@@ -25,8 +25,23 @@ def main() -> int:
     early = df.index < mv.CSV_START
     df.loc[early, [c for c in df.columns if c not in mv.FULL_HISTORY]] = float("nan")
     df = df[~early | df.notna().any(axis=1)]
-    df.index.name = "date"
+    # Non-FRED columns kept in the same CSV (Singapore 10-year SGS yield from MAS); if MAS does not answer,
+    # the previously committed column is kept.
     out = data_hub.DATA_DIR / mv.FRED_CSV
+    old = data_hub.read_csv(mv.FRED_CSV)
+    for col in mv.EXTRA_CSV_COLS:
+        new = None
+        if col == "SGS10Y":
+            try:
+                from lib import singapore_data
+                new = singapore_data.fetch_mas_sgs_10y()
+            except Exception as ex:
+                print(f"MAS {col} did not answer ({type(ex).__name__}); keeping the committed column")
+        if new is None or not len(new):
+            new = old[col].dropna() if col in old else None
+        if new is not None and len(new):
+            df = df.join(new.rename(col), how="outer").sort_index()
+    df.index.name = "date"
     df.to_csv(out, date_format="%Y-%m-%d")
     print(f"wrote {out} ({len(df)} rows x {len(df.columns)} series, to {df.index[-1]:%Y-%m-%d})")
     return 0

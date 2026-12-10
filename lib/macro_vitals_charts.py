@@ -342,7 +342,10 @@ def k_g10(c, ctx):
         parts.append(f"{lab} {s.iloc[-1]:.2f}% ({_dstr(s.index[-1], True)})")
     style(fig, c.title)
     fig.update_yaxes(ticksuffix="%")
-    return fig, _info(max(ends), _fred_src(ctx, c.ids), "; ".join(parts))
+    src = _fred_src(ctx, c.ids)
+    if any(sid == "SGS10Y" for sid, _ in a["series"]):
+        src += "; Singapore: MAS SGS benchmark 10-year yield, monthly average (committed CSV)"
+    return fig, _info(max(ends), src, "; ".join(parts))
 
 
 def _need_meetings(ctx):
@@ -511,16 +514,24 @@ def k_country_change(c, ctx):
         raise NoData("Census goods imports by partner: no comparable 12-month windows")
     end, base = ch.attrs["end"], ch.attrs["base"]
     thr = float(a.get("min_abs_bn", 5.0))
-    sel = ch[ch["change"].abs() >= thr - 1e-9].sort_values("change", ascending=True)   # plotly draws bottom-up
+    keep = ch["change"].abs() >= thr - 1e-9
+    always = set(a.get("always", ()))
+    forced = ch["country"].isin(always) & ~keep          # e.g. Singapore, shown even under the threshold
+    sel = ch[keep | forced].sort_values("change", ascending=True)   # plotly draws bottom-up
     if sel.empty:
         raise NoData(f"Census goods imports by partner: no partner changed by ${thr:,.0f}bn")
     span_now = f"12 months to {end:%b %Y}"
     span_then = f"12 months to {base:%b %Y}"
     hover = [f"{n}<br>{span_then}: ${b:,.1f}bn<br>{span_now}: ${w:,.1f}bn<br>Change: {v:+,.1f} $bn"
              for n, b, w, v in zip(sel["country"], sel["then"], sel["now"], sel["change"])]
+    forced_rows = sel["country"].isin(always) & (sel["change"].abs() < thr - 1e-9)
+    labels = [f"{n} (always shown)" if f else n for n, f in zip(sel["country"], forced_rows)]
+    sel = sel.assign(label=labels)
     fig = go.Figure()
-    fig.add_bar(x=sel["change"], y=sel["country"], orientation="h",
-                marker_color=[POS if v >= 0 else NEG for v in sel["change"]], showlegend=False,
+    fig.add_bar(x=sel["change"], y=sel["label"], orientation="h", showlegend=False,
+                marker=dict(color=[POS if v >= 0 else NEG for v in sel["change"]],
+                            pattern=dict(shape=["/" if f else "" for f in forced_rows], fgcolor="white",
+                                         size=6)),
                 hovertext=hover, hoverinfo="text",
                 text=[_signed_bn(v).replace("bn", "") for v in sel["change"]], textposition="outside",
                 cliponaxis=False, textfont=dict(color=INK))
@@ -543,6 +554,10 @@ def k_country_change(c, ctx):
     if len(downs):
         down = downs.iloc[0]
         latest += (", " if len(ups) else "; ") + f"biggest fall {down['country']} {_signed_bn(down['change'])}"
+    for n, v, f in zip(sel["country"], sel["change"], forced_rows):
+        if f:
+            latest += (f"; {n} {'+' if v >= 0 else '−'}${abs(v):,.1f}bn "
+                       f"(always shown, under the ${thr:,.0f}bn threshold)")
     src = CENSUS_COUNTRY_SRC.format(how=HOW[ctx.census_country_source])
     return fig, _info(end, src, latest)
 

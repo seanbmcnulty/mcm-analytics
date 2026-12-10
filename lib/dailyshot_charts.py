@@ -170,7 +170,7 @@ def k_fred(c, ctx):
             s = ds.yoy(s)
         elif t == "diff":
             s = s.diff().dropna()
-        s = s * a.get("scale", 1)
+        s = s * a.get("scale_by_series", {}).get(sid, a.get("scale", 1))
         s = ds.window(s, a["years"])
         if a.get("bar"):
             lo, hi = a.get("clip", (None, None))
@@ -179,7 +179,8 @@ def k_fred(c, ctx):
                 fig.update_yaxes(range=[max(lo, s.min() * 1.15), min(hi, s.max() * 1.15)])
         else:
             fig.add_scatter(x=s.index, y=s, name=lab, line=dict(color=PALETTE[i % 6], width=2,
-                                                                shape="hv" if a.get("step") else "linear"))
+                                                                shape="hv" if a.get("step") else "linear",
+                                                                dash="dash" if lab in a.get("dash", ()) else "solid"))
         if a.get("ma"):
             m = s.rolling(a["ma"]).mean()
             fig.add_scatter(x=m.index, y=m, name=f"{a['ma']}-period avg", line=dict(color=PALETTE[1], width=1.5))
@@ -188,7 +189,12 @@ def k_fred(c, ctx):
     if a.get("suffix"):
         fig.update_yaxes(ticksuffix=a["suffix"])
     ids = [sid for sid, _ in a["series"]]
-    return fig, _info(max(last), f"FRED {', '.join(ids)} ({_how(ctx.fred, ids)})")
+    fred = [i for i in ids if i not in ds.SG_TRADE]
+    sg = [i for i in ids if i in ds.SG_TRADE]
+    src = f"FRED {', '.join(fred)} ({_how(ctx.fred, fred)})"
+    if sg:
+        src += f"; Singapore: SingStat merchandise trade in S$, converted to US$ with FRED EXSIUS ({_how(ctx.fred, sg)})"
+    return fig, _info(max(last), src)
 
 
 def _ysrc(ctx, cols):

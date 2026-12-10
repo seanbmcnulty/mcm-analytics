@@ -3,6 +3,7 @@ import numpy as np
 import pandas as pd
 
 from lib import dailyshot as ds
+from lib import dailyshot_charts as dsc
 
 
 def _s(vals, start="2025-01-01", freq="B"):
@@ -146,3 +147,40 @@ def test_write_fallbacks_writes_each_file_on_its_own(monkeypatch, tmp_path):
     assert raised and "FRED unreachable" in raised
     assert (tmp_path / ds.PRICES_CSV).exists() and (tmp_path / ds.YIELDS_CSV).exists()
     assert not (tmp_path / ds.FRED_CSV).exists()
+
+
+# ------------------------------------------- 10 Dec 2026: Singapore in the APAC-related Daily Shot charts
+def _ds_ctx():
+    data = ds.load_all(live=False)
+    return dsc.Ctx(*(data[k] for k in ("prices", "fred", "yields", "dvol")))
+
+
+def test_singapore_series_in_apac_daily_shot_charts():
+    by = {c.key: c for c in ds.CHARTS}
+    assert ("^STI", "Straits Times Index") in by["ap_markets"].args["syms"]
+    assert ("^STI", "Straits Times") in by["gl_world_ytd"].args["syms"]
+    assert ("SG_EXPORTS_USD", "Singapore exports") in by["ap_korea_exports"].args["series"]
+    assert ("SG_EXPORTS_USD", "Singapore exports") in by["cn_trade"].args["series"]
+    assert ("SG_IMPORTS_USD", "Singapore imports") in by["cn_trade"].args["series"]
+    assert ("IMP5590", "US imports from Singapore") in by["cn_us_trade"].args["series"]
+    assert ("EXP5590", "US exports to Singapore") in by["cn_us_trade"].args["series"]
+    sg = by["sg_sti_sgd"]
+    assert sg.section == "Asia-Pacific" and sg.args["left"][0] == "^STI" and sg.args["right"][0] == "SGD=X"
+    assert len({c.key for c in ds.CHARTS}) == len(ds.CHARTS) and len({c.title for c in ds.CHARTS}) == len(ds.CHARTS)
+    ctx = _ds_ctx()
+    for k in ("ap_markets", "gl_world_ytd", "ap_korea_exports", "cn_trade", "cn_us_trade", "sg_sti_sgd"):
+        fig, info = dsc.build(by[k], ctx)
+        assert len(fig.data) >= 1 and info["source"], k
+
+
+def test_committed_singapore_trade_and_prices_are_real_and_consistent():
+    f = ds.load_fred(live=False).df
+    ex = f["SG_EXPORTS_USD"].dropna()
+    assert ex.index[-1] >= pd.Timestamp("2026-09-01")
+    yoy = ds.yoy(ex)
+    assert 40 < yoy.loc[pd.Timestamp("2026-10-01")] < 70          # Oct 2026 about +58% y/y in US$
+    fx = f["EXSIUS"].dropna()
+    sgd_m = ex.loc[pd.Timestamp("2026-10-01")] / 1e6 * fx.loc[pd.Timestamp("2026-10-01")]
+    assert 100_000 < sgd_m < 120_000                             # SingStat Oct 2026 exports S$109.2bn
+    p = ds.load_prices(live=False).df
+    assert p["^STI"].dropna().iloc[-1] > 1000 and 1.0 < p["SGD=X"].dropna().iloc[-1] < 1.6

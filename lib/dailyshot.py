@@ -143,12 +143,14 @@ CHARTS: tuple[Chart, ...] = (
       "Nikkei 225 (left) and USD/JPY on an inverted right axis (up = stronger yen).",
       {"left": ("^N225", "Nikkei 225"), "right": ("JPY=X", "USD/JPY"), "years": 2, "invert_right": True}),
     # ----------------------------------------------------------------- Asia-Pacific
-    C("ap_markets", "Asia-Pacific", "Korea, Taiwan and Australia", "lines",
-      "KOSPI, iShares MSCI Taiwan and AUD/USD, rebased to 100 a year ago.",
-      {"syms": [("^KS11", "KOSPI"), ("EWT", "Taiwan (EWT)"), ("AUDUSD=X", "AUD/USD")], "years": 1, "rebase": True}),
-    C("ap_korea_exports", "Asia-Pacific", "South Korea goods exports (% y/y)", "fred",
-      "Korea's merchandise exports in US dollars (seasonally adjusted, OECD via FRED), change on a year earlier.",
-      {"series": [("XTEXVA01KRM667S", "Korea exports")], "transform": "yoy", "years": 10, "suffix": "%"}),
+    C("ap_markets", "Asia-Pacific", "Korea, Taiwan, Singapore and Australia", "lines",
+      "KOSPI, iShares MSCI Taiwan, Straits Times Index and AUD/USD, rebased to 100 a year ago. "
+      "Singapore added 10 Dec 2026.",
+      {"syms": [("^KS11", "KOSPI"), ("EWT", "Taiwan (EWT)"), ("^STI", "Straits Times Index"), ("AUDUSD=X", "AUD/USD")], "years": 1, "rebase": True}),
+    C("ap_korea_exports", "Asia-Pacific", "South Korea and Singapore goods exports (% y/y)", "fred",
+      "Merchandise exports in US dollars, seasonally adjusted, change on a year earlier: Korea (OECD via FRED) and "
+      "Singapore (SingStat, converted from S$ at the monthly average S$ per US$). Singapore added 10 Dec 2026.",
+      {"series": [("XTEXVA01KRM667S", "Korea exports"), ("SG_EXPORTS_USD", "Singapore exports")], "transform": "yoy", "years": 10, "suffix": "%"}),
     # ------------------------------------------------------------------------ China
     C("cn_equities", "China", "Chinese equities", "lines",
       "Shanghai Composite, Hang Seng and FXI, rebased to 100 a year ago.",
@@ -156,16 +158,25 @@ CHARTS: tuple[Chart, ...] = (
        "rebase": True}),
     C("cn_cny", "China", "USD/CNY", "lines", "Onshore yuan per dollar (up = weaker yuan).",
       {"syms": [("CNY=X", "USD/CNY")], "years": 2}),
-    C("cn_trade", "China", "China goods exports and imports (USD bn)", "fred",
-      "Merchandise trade, seasonally adjusted, in US dollars.",
-      {"series": [("XTEXVA01CNM667S", "Exports"), ("XTIMVA01CNM667S", "Imports")], "years": 10, "scale": 1e-9}),
-    C("cn_us_trade", "China", "US goods trade with China (USD bn)", "fred",
-      "US imports from China and exports to mainland China, not seasonally adjusted.",
-      {"series": [("IMPCH", "US imports from China"), ("EXPCH", "US exports to China")], "years": 10, "scale": 0.001}),
-    # ------------------------------------------------------------------------ India
+    C("cn_trade", "China", "China and Singapore goods exports and imports (USD bn)", "fred",
+      "Merchandise trade, seasonally adjusted, in US dollars: China (OECD via FRED) and Singapore (SingStat, "
+      "converted from S$ at the monthly average S$ per US$; Singapore lines dashed). Singapore added 10 Dec 2026.",
+      {"series": [("XTEXVA01CNM667S", "China exports"), ("XTIMVA01CNM667S", "China imports"),
+                  ("SG_EXPORTS_USD", "Singapore exports"), ("SG_IMPORTS_USD", "Singapore imports")],
+       "dash": ["Singapore exports", "Singapore imports"], "years": 10, "scale": 1e-9}),
+    C("cn_us_trade", "China", "US goods trade with China and Singapore (USD bn)", "fred",
+      "US imports from and exports to China and Singapore (Census basis via FRED), not seasonally adjusted; "
+      "Singapore lines dashed. Singapore added 10 Dec 2026.",
+      {"series": [("IMPCH", "US imports from China"), ("EXPCH", "US exports to China"),
+                  ("IMP5590", "US imports from Singapore"), ("EXP5590", "US exports to Singapore")],
+       "dash": ["US imports from Singapore", "US exports to Singapore"], "years": 10, "scale": 0.001}),
     C("in_nifty_inr", "India", "Nifty 50 and the rupee", "dual",
       "Nifty 50 (left) and USD/INR on an inverted right axis (up = stronger rupee).",
       {"left": ("^NSEI", "Nifty 50"), "right": ("INR=X", "USD/INR"), "years": 2, "invert_right": True}),
+    C("sg_sti_sgd", "Asia-Pacific", "Straits Times Index and the Singapore dollar", "dual",
+      "Straits Times Index (left) and USD/SGD on an inverted right axis (up = stronger Singapore dollar). "
+      "Singapore companion to the Japan and India stock-market-and-currency charts.",
+      {"left": ("^STI", "Straits Times Index"), "right": ("SGD=X", "USD/SGD"), "years": 2, "invert_right": True}),
     # ------------------------------------------------------------- Emerging Markets
     C("em_vs_us", "Emerging Markets", "EM equities relative to the S&P 500", "ratio",
       "EEM / SPY price ratio with its 200-day average.",
@@ -255,7 +266,8 @@ CHARTS: tuple[Chart, ...] = (
     C("gl_world_ytd", "Global Developments", "World equity indices, year to date (%)", "returns",
       "Year-to-date return in local currency.",
       {"syms": [("^GSPC", "S&P 500"), ("^GSPTSE", "TSX"), ("^FTSE", "FTSE 100"), ("^STOXX50E", "Euro Stoxx 50"),
-                ("^N225", "Nikkei"), ("^KS11", "KOSPI"), ("^HSI", "Hang Seng"), ("000001.SS", "Shanghai"),
+                ("^N225", "Nikkei"), ("^KS11", "KOSPI"), ("^STI", "Straits Times"), ("^HSI", "Hang Seng"),
+                ("000001.SS", "Shanghai"),
                 ("^NSEI", "Nifty 50"), ("^BVSP", "Ibovespa"), ("ACWI", "MSCI ACWI (USD)")], "period": "YTD"}),
     C("gl_vix_move", "Global Developments", "Equity and bond volatility", "dual",
       "VIX (left) and the ICE BofA MOVE index of Treasury volatility (right).",
@@ -314,7 +326,9 @@ def yahoo_symbols() -> list[str]:
 
 
 def fred_ids() -> list[str]:
-    return list(dict.fromkeys(i for c in CHARTS if c.kind == "fred" for i, _ in c.args["series"]))
+    """FRED ids used by the fred charts (the Singapore trade columns come from SingStat, not FRED)."""
+    return list(dict.fromkeys(i for c in CHARTS if c.kind == "fred" for i, _ in c.args["series"]
+                              if i not in SG_TRADE))
 
 
 # ---------------------------------------------------------------------- data
@@ -395,18 +409,69 @@ def load_prices(get=None, data_dir=None, live=True, symbols=None) -> Dataset:
     return Dataset(df, src, [f"Yahoo {e}" for e in errors])
 
 
+# Singapore merchandise trade (SingStat, seasonally adjusted, S$m) converted to US$ with the FRED monthly
+# average S$ per US$ (EXSIUS). Stored as extra columns of dailyshot_fred.csv (not FRED ids themselves).
+SG_TRADE = {"SG_EXPORTS_USD": "SG_EXPORTS_SGD", "SG_IMPORTS_USD": "SG_IMPORTS_SGD"}
+SG_FX = "EXSIUS"
+
+
+def _attach_singapore_trade(df: pd.DataFrame, src: dict, csv: pd.DataFrame, live: bool,
+                            live_ok: bool = True) -> list[str]:
+    """Add SG_EXPORTS_USD / SG_IMPORTS_USD to ``df``: live SingStat when it answers, else the committed columns."""
+    from lib import singapore_data as sg
+    errors = []
+    got = {}
+    if live and live_ok:
+        try:
+            sgd = sg.fetch_singstat_trade()
+            fx = df[SG_FX].dropna() if SG_FX in df else pd.Series(dtype=float)
+            if fx.empty:
+                live_fx, _ = data_hub.fred_many([SG_FX], timeout=FRED_TIMEOUT)
+                fx = live_fx.get(SG_FX, pd.Series(dtype=float))
+            for usd_col, sgd_col in SG_TRADE.items():
+                u = sg.to_usd(sgd[sgd_col], fx) * 1e6   # US$ million -> US$, the unit of the OECD trade series
+                if len(u):
+                    got[usd_col] = u
+        except Exception as ex:
+            errors.append(f"SingStat Singapore trade did not answer ({type(ex).__name__}); committed CSV used")
+    cols = {}
+    for usd_col in SG_TRADE:
+        old = csv[usd_col].dropna() if usd_col in csv else pd.Series(dtype=float)
+        if usd_col in got:
+            cols[usd_col] = got[usd_col].combine_first(old)
+            src[usd_col] = "live+csv" if len(old) else "live"
+        else:
+            cols[usd_col] = old
+            src[usd_col] = "csv" if len(old) else "none"
+    cols = {k: v for k, v in cols.items() if len(v)}
+    if cols:
+        idx = df.index
+        for v in cols.values():
+            idx = idx.union(v.index)
+        df = df.reindex(idx).sort_index()
+        for k, v in cols.items():
+            df[k] = v.reindex(idx)
+    return df, errors
+
+
 def load_fred(get=None, data_dir=None, live=True, timeout=FRED_TIMEOUT) -> Dataset:
     """One combined FRED request per 12 ids (lib.data_hub); if FRED does not answer
-    at all (as from Streamlit Cloud), no per-id retries: the committed CSV fills in."""
-    ids = fred_ids()
+    at all (as from Streamlit Cloud), no per-id retries: the committed CSV fills in.
+    Also carries the Singapore trade columns (SingStat, converted to US$)."""
+    ids = fred_ids() + [SG_FX]
     live_cols, errors = data_hub.fred_many(ids, get=get, timeout=timeout) if live else ({}, [])
-    df, src = merge_live_csv(live_cols, _read_csv(FRED_CSV, data_dir), ids)
+    csv = _read_csv(FRED_CSV, data_dir)
+    df, src = merge_live_csv(live_cols, csv, ids)
+    df, sg_err = _attach_singapore_trade(df, src, csv, live, live_ok=bool(live_cols) or not live)
+    errors = list(errors)   # Singapore notes are kept apart: they must not make the daily FRED refresh fail
     if not errors:
         err = []
     elif not live_cols:
         err = ["FRED unreachable (all FRED charts on the committed CSV)"]
     else:
         err = [f"FRED: {len(errors)} of {len(ids)} series failed"]
+    if sg_err:
+        print("; ".join(sg_err))
     return Dataset(df, src, err)
 
 

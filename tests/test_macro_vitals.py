@@ -239,6 +239,9 @@ def _ctx(meetings=None, drop=()):
             idx = idx_d
         cols[sid] = pd.Series(100 + np.cumsum(rng.normal(0, 0.3, len(idx))) + 20, index=idx)
     df = pd.DataFrame(cols)
+    if "SGS10Y" not in drop:      # MAS Singapore 10-year, extra committed column (not a FRED id)
+        sg = pd.Series(2 + np.cumsum(rng.normal(0, 0.05, len(idx_m))), index=idx_m)
+        df = df.join(sg.rename("SGS10Y"), how="outer")
     for sid in drop:
         df[sid] = np.nan
     ev = [{"event_ticker": f"KXFED-{t}", "markets": [_market(s, p, p) for s, p in
@@ -546,7 +549,7 @@ def test_imports_by_country_chart_registered_once_and_builds():
     by = {c.key: c for c in mv.CHARTS}
     c = by["imports_by_country_2y"]
     assert c.section == "Dollar & global" and c.kind == "country_change"
-    assert c.args == {"years_apart": 2, "min_abs_bn": 5.0}
+    assert c.args == {"years_apart": 2, "min_abs_bn": 5.0, "always": ("Singapore",)}
     assert len({x.key for x in mv.CHARTS}) == len(mv.CHARTS) and len({x.title for x in mv.CHARTS}) == len(mv.CHARTS)
     assert sum(x.kind == "country_change" for x in mv.CHARTS) == 1
     cc, ctx = _census_country_ctx()
@@ -575,7 +578,8 @@ def test_imports_by_country_real_csv_matches_published_two_year_changes():
     c = next(x for x in mv.CHARTS if x.key == "imports_by_country_2y")
     fig, info = mvc.build(c, ctx)
     bar = fig.data[0]
-    assert bar.orientation == "h" and len(bar.y) == 19 and bar.y[-1] == "Taiwan" and bar.y[0] == "China"
+    assert bar.orientation == "h" and len(bar.y) == 20 and bar.y[-1] == "Taiwan" and bar.y[0] == "China"
+    assert "Singapore (always shown)" in list(bar.y)
     assert "+$492bn (+15.3%)" in info["latest"] and "Taiwan +$182bn" in info["latest"]
     assert "China −$145bn" in info["latest"]
 
@@ -632,3 +636,33 @@ def test_parse_census_country_xlsx_drops_unpublished_months():
     assert mv.imports_change_by_country(df).empty          # too short for two 12-month windows
     cols, names = mv.census_split_columns(df)
     assert names["5800"] == "South Korea"
+
+
+# ------------------------------------------- 10 Dec 2026: Singapore in the APAC-related Macro Vitals charts
+def test_singapore_always_shown_on_imports_by_country_chart():
+    cc, ctx = _census_country_ctx()
+    ch = mv.imports_change_by_country(cc, 2)
+    sg = ch[ch["country"] == "Singapore"].iloc[0]
+    assert abs(sg["change"] - (-4.75)) < 0.01                  # committed Census: under the $5bn threshold
+    c = next(x for x in mv.CHARTS if x.key == "imports_by_country_2y")
+    fig, info = mvc.build(c, ctx)
+    y = list(fig.data[0].y)
+    assert "Singapore (always shown)" in y
+    assert y.index("Singapore (always shown)") == y.index("Brazil") + 1   # in change order (-4.8 before -5)
+    assert "Singapore −$4.8bn (always shown" in info["latest"]
+    shapes = list(fig.data[0].marker.pattern.shape)
+    assert shapes[y.index("Singapore (always shown)")] == "/" and shapes.count("/") == 1
+
+
+def test_g10_chart_includes_singapore_10y_from_mas():
+    c = next(x for x in mv.CHARTS if x.key == "g10")
+    assert ("SGS10Y", "Singapore") in c.args["series"] and "SGS10Y" not in c.ids   # not a FRED id
+    assert "SGS10Y" in mv.EXTRA_CSV_COLS
+    df = dh.read_csv(mv.FRED_CSV)
+    s = df["SGS10Y"].dropna()
+    assert s.index[-1] >= pd.Timestamp("2026-10-01") and 0 < s.iloc[-1] < 6
+    ids = tuple(mv.fred_ids())
+    frame, src, _ = dh.fred_frame(ids, mv.FRED_CSV, live=False, extra_csv_cols=mv.EXTRA_CSV_COLS)
+    assert "SGS10Y" in frame.columns and src["SGS10Y"] == "csv"
+    fig, info = mvc.build(c, mvc.Ctx(frame, src, [], "", None))
+    assert "Singapore" in [t.name for t in fig.data] and "MAS" in info["source"]
