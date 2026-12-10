@@ -74,6 +74,31 @@ CHARTS: tuple[Chart, ...] = (
       "Added 5 Dec 2026 after the October PCE release.",
       ("PCEPILFE",),
       dict(series="PCEPILFE", mode="pct_ann", ma=3, years=4, unit="%", scale=1.0)),
+    C("core_cpi_ann", "Inflation", "Core CPI momentum: monthly and 3-month annualised rates", "bars",
+      "Month-on-month change in the CPI excluding food and energy, annualised (bars), against the 3-month "
+      "annualised change (line). Shows the recent pace that the year-on-year rate lags. "
+      "Added 10 Dec 2026 after the November CPI release.",
+      ("CPILFESL",),
+      dict(series="CPILFESL", mode="pct_ann", ma=3, years=3, unit="%", scale=1.0)),
+    C("headline_cpi_ann", "Inflation", "Headline CPI momentum: monthly and 3-month annualised rates", "bars",
+      "Month-on-month change in the all-items CPI, annualised (bars), against the 3-month annualised change "
+      "(line). Energy swings (November's gasoline drop) show up here long before the year-on-year rate moves. "
+      "Added 10 Dec 2026 after the November CPI release.",
+      ("CPIAUCSL",),
+      dict(series="CPIAUCSL", mode="pct_ann", ma=3, years=3, unit="%", scale=1.0)),
+    C("shelter_cpi_ann", "Inflation", "Shelter CPI momentum: monthly and 3-month annualised rates", "bars",
+      "Month-on-month change in the CPI for shelter (rent plus owners' equivalent rent and lodging), annualised "
+      "(bars), against the 3-month annualised change (line). Shelter is the largest single CPI group. "
+      "Added 10 Dec 2026 after the November CPI release.",
+      ("CUSR0000SAH1",),
+      dict(series="CUSR0000SAH1", mode="pct_ann", ma=3, years=3, unit="%", scale=1.0)),
+    C("used_cars_cpi_ann", "Inflation", "Used cars and trucks CPI momentum: monthly and 3-month annualised rates",
+      "bars",
+      "Month-on-month change in the CPI for used cars and trucks, annualised (bars), against the 3-month "
+      "annualised change (line). A volatile core-goods component that moved the core reading in October and "
+      "November. Added 10 Dec 2026 after the November CPI release.",
+      ("CUSR0000SETA02",),
+      dict(series="CUSR0000SETA02", mode="pct_ann", ma=3, years=3, unit="%", scale=1.0)),
     C("cleveland", "Inflation", "Underlying inflation: Cleveland Fed trimmed-mean and median CPI", "cleveland",
       "Cleveland Fed trimmed-mean and median CPI, which strip out the most extreme price moves. "
       "Lines are 12-month averages of the monthly annualised rates; the faint lines are the monthly rates.",

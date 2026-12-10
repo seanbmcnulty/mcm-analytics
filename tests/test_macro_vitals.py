@@ -233,7 +233,7 @@ def _ctx(meetings=None, drop=()):
         elif sid in ("ICSA", "CCSA", "WALCL", "NFCI"):
             idx = idx_w
         elif sid in ("PAYEMS", "CPIAUCSL", "CPILFESL", "PCEPI", "PCEPILFE", "INDPRO", "RSAFS", "UNRATE", "JTSJOL",
-                     "JTSQUR", "JTSJOR", "BOPGSTB", "BOPTEXP", "BOPTIMP", "JTS1000HIR", "JTS1000TSR", "UNEMPLOY", "LNS12300060", "JTSHIR", "MICH", "EXPINF1YR", "TRMMEANCPIM158SFRBCLE", "MEDCPIM158SFRBCLE") or sid.startswith("IRLT"):
+                     "JTSQUR", "JTSJOR", "BOPGSTB", "BOPTEXP", "BOPTIMP", "JTS1000HIR", "JTS1000TSR", "UNEMPLOY", "LNS12300060", "JTSHIR", "MICH", "EXPINF1YR", "TRMMEANCPIM158SFRBCLE", "MEDCPIM158SFRBCLE", "CUSR0000SAH1", "CUSR0000SETA02") or sid.startswith("IRLT"):
             idx = idx_m
         else:
             idx = idx_d
@@ -666,3 +666,28 @@ def test_g10_chart_includes_singapore_10y_from_mas():
     assert "SGS10Y" in frame.columns and src["SGS10Y"] == "csv"
     fig, info = mvc.build(c, mvc.Ctx(frame, src, [], "", None))
     assert "Singapore" in [t.name for t in fig.data] and "MAS" in info["source"]
+
+
+def test_cpi_momentum_charts_build():
+    for key, sid in (("core_cpi_ann", "CPILFESL"), ("headline_cpi_ann", "CPIAUCSL"),
+                     ("shelter_cpi_ann", "CUSR0000SAH1"), ("used_cars_cpi_ann", "CUSR0000SETA02")):
+        c = next(c for c in mv.CHARTS if c.key == key)
+        assert c.section == "Inflation" and c.ids == (sid,)
+        fig, info = mvc.build(c, _ctx())
+        assert len(fig.data) >= 2 and "3-month average" in info["latest"]
+    # each series is read by exactly one chart except the existing y/y CPI chart (different measure)
+    for sid in ("CUSR0000SAH1", "CUSR0000SETA02"):
+        assert sum(sid in c.ids for c in mv.CHARTS) == 1
+
+
+def test_real_csv_nov_2026_cpi_latest():
+    """Committed real FRED values match the 10 Dec 2026 release: core +0.24% m/m (3.0% ann., 3m 3.6%), headline
+    -0.08% m/m (-1.0% ann., 3m 3.7%), shelter 5.0% ann., used cars -17.3% ann."""
+    df = dh.read_csv(mv.FRED_CSV)
+    def a(sid, m):
+        return mv.pct_annualised(df[sid].dropna(), m).iloc[-1]
+    assert df["CPILFESL"].dropna().index[-1] >= pd.Timestamp("2026-11-01")
+    assert 2.8 < a("CPILFESL", 1) < 3.2 and 3.4 < a("CPILFESL", 3) < 3.8
+    assert -1.2 < a("CPIAUCSL", 1) < -0.8 and 3.5 < a("CPIAUCSL", 3) < 3.9
+    assert 4.8 < a("CUSR0000SAH1", 1) < 5.2
+    assert -17.6 < a("CUSR0000SETA02", 1) < -17.0
