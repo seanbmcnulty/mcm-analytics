@@ -46,7 +46,7 @@ def test_free_data_substitute_fallbacks():
     # Pinned published observations (date, value): checked at their own date, so a later daily-data
     # commit that appends a newer month does not fail the test; the series must still reach that date.
     pinned = {
-        "EXHOSLUSM495S": ("2026-10-01", 3_750_000),
+        "EXHOSLUSM495S": ("2026-10-01", 3_720_000),  # NAR revised Oct from 3.75m to 3.72m (committed 10 Dec 2026)
         "PERMIT": ("2026-10-01", 1297),
         "MSACSR": ("2026-10-01", 8.0),
         "CSUSHPISA": ("2026-09-01", 334.820),
