@@ -862,7 +862,7 @@ def fred_series(sid: str) -> pd.Series:
 
 
 @st.cache_data(ttl=TTL, show_spinner=False)
-def fred_frame(ids, fallback_csv: str | None = None, live: bool = True):
+def fred_frame(ids, fallback_csv: str | None = None, live: bool = True, extra_csv_cols: tuple = ()):
     """(DataFrame, {id: source}, [errors]) for ``ids``: live FRED (batched, shared
     store) when ``live``, with ``fallback_csv`` (a wide CSV under ``data/`` of real
     earlier FRED values) filling whatever live does not return. No Streamlit calls."""
@@ -870,6 +870,10 @@ def fred_frame(ids, fallback_csv: str | None = None, live: bool = True):
     live_cols, errors = fred_many(ids) if live else ({}, [])
     csv = read_csv(fallback_csv) if fallback_csv else pd.DataFrame().rename_axis("date")
     df, source = merge_live_csv(live_cols, csv, ids)
+    for col in extra_csv_cols:          # non-FRED columns kept in the same committed CSV (e.g. MAS SGS 10-year)
+        if col in csv.columns and col not in df.columns:
+            df = df.join(csv[[col]], how="outer").sort_index()
+            source[col] = "csv"
     if not live_cols and errors:
         errors = ["FRED unreachable (charts use the committed CSV)"]
     elif errors:

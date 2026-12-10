@@ -259,13 +259,17 @@ CHARTS: tuple[Chart, ...] = (
       "adjusted): the 12 months through the latest month against the same 12 months two years earlier. Partners "
       "with a change of at least $5bn either way are shown; areas and special groups (EU, Asia, USMCA, ...) are "
       "left out. One year earlier is skipped because the 2025 tariff front-running distorted it. "
-      "Added 9 Dec 2026 after the 9 Dec EconVitals Morning Note on the import surge.",
-      (), dict(years_apart=2, min_abs_bn=5.0)),
-    C("g10", "Dollar & global", "Global yields: US, Germany, UK, Japan and Canada 10-year", "g10",
-      "Monthly average 10-year government bond yields (OECD via FRED) with the US 10-year as a monthly average.",
+      "Added 9 Dec 2026 after the 9 Dec EconVitals Morning Note on the import surge. Singapore is always shown, "
+      "with a hatched bar, even when its change is under $5bn (10 Dec 2026).",
+      (), dict(years_apart=2, min_abs_bn=5.0, always=("Singapore",))),
+    C("g10", "Dollar & global", "Global yields: US, Germany, UK, Japan, Canada and Singapore 10-year", "g10",
+      "Monthly average 10-year government bond yields (OECD via FRED) with the US 10-year as a monthly average, "
+      "plus the Singapore 10-year SGS benchmark yield (monthly average of primary-dealer bid rates, MAS). "
+      "Singapore added 10 Dec 2026.",
       ("IRLTLT01DEM156N", "IRLTLT01GBM156N", "IRLTLT01JPM156N", "IRLTLT01CAM156N", "DGS10"),
       dict(series=[("DGS10", "US"), ("IRLTLT01DEM156N", "Germany"), ("IRLTLT01GBM156N", "UK"),
-                   ("IRLTLT01JPM156N", "Japan"), ("IRLTLT01CAM156N", "Canada")], years=8)),
+                   ("IRLTLT01JPM156N", "Japan"), ("IRLTLT01CAM156N", "Canada"),
+                   ("SGS10Y", "Singapore")], years=8)),
     # ---------------------------------------------- Liquidity & financial conditions
     C("nfci", "Liquidity & financial conditions", "Financial conditions: Chicago Fed NFCI", "lines",
       "Chicago Fed National Financial Conditions Index. Above zero is tighter than average, below zero looser.",
@@ -549,3 +553,7 @@ def imports_change_by_country(df: pd.DataFrame, years_apart: int = 2) -> pd.Data
     out.attrs["world_then"] = float(then[world]) / 1000
     return out
 
+
+
+# Columns in data/macrovitals_fred.csv that are not FRED series (kept by tools/build_macro_vitals_cache.py).
+EXTRA_CSV_COLS = ("SGS10Y",)     # Singapore 10-year SGS benchmark yield, monthly average (MAS)

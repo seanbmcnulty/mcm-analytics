@@ -51,7 +51,7 @@ with st.expander("Refresh data", expanded=False):
 @st.cache_data(ttl=600, show_spinner=False)
 def _fred_csv(ids: tuple):
     """Committed data/macrovitals_fred.csv (real FRED values): drawn at once."""
-    return data_hub.fred_frame(ids, mv.FRED_CSV, live=False)
+    return data_hub.fred_frame(ids, mv.FRED_CSV, live=False, extra_csv_cols=mv.EXTRA_CSV_COLS)
 
 
 def _live(ids: tuple):
@@ -79,7 +79,7 @@ def _live(ids: tuple):
     tb.start()
     tc = threading.Thread(target=census, daemon=True)
     tc.start()
-    fred = data_hub.fred_frame(ids, mv.FRED_CSV)
+    fred = data_hub.fred_frame(ids, mv.FRED_CSV, extra_csv_cols=mv.EXTRA_CSV_COLS)
     t.join(30)
     tb.join(30)
     tc.join(30)
