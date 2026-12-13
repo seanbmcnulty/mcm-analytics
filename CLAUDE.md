@@ -1794,3 +1794,17 @@ redistributing raw data, returns only the last 4 years and allows 10 requests an
 - Chart: left axis linear % of realized cap (loss red area, profit green dashed, pink bars where loss > profit, dotted
   line at 0.3%); right axis log price, realized price, ATH dots, Halving 4 line. If BGeometrics is limited the chart
   still draws price, realized price and ATHs plus a note. Tests (`tests/test_btc_onchain.py`) stub every HTTP call.
+
+### 2026-12-13 — Ecoinometrics 11 Dec issue ("Bitcoin Buyers Are Showing Up in the $40Ks"): three charts (Ecoinometrics part)
+Added to `page_sections/ecoinometrics.py` (keys `etf_day_streaks`, `recovery_time`, `fomc_dots`; blast items added).
+- `etf_day_streaks` (Bitcoin ETF flows): signed days-in-a-row bars (red inflow, teal outflow), last 12 months, from Farside
+  flows (`lib/eco_recovery.day_streaks`; zero-flow placeholder days skipped). Not a duplicate of `etf_streaks` (cumulative flow per streak).
+- `recovery_time` (Bitcoin price): drawdowns of 5%+ since 2014 (ATH-to-recovery episodes from `eco.drawdown_episodes`), x = days from
+  the low to recovery (log), y = max drawdown, log-linear fit and the recovery time it implies for the open drawdown.
+  Different measure from `drawdowns` (peak-to-recovery duration, 20%+). Our rules differ from theirs, so dots/fit differ.
+- `fomc_dots` (Bitcoin and macro): the Fed's dot plot from federalreserve.gov `fomcprojtabl<YYYYMMDD>.htm` Figure 2 (counts per
+  rate and horizon), live with a committed fallback `data/fomc_dots.csv` (Dec 2026 meeting). Medians computed from the dots;
+  current target midpoint from FRED DFEDTARU (upper bound less 0.125). When a new SEP meeting happens the live fetch picks it
+  up; refresh the CSV with `fomc_dots.write_csv(*fomc_dots.fetch_latest())`.
+- `data/etf_flows.csv` topped up with real Farside rows to 11 Dec; `data/fred_DFEDTARU.csv` to 12 Dec (Fed hiked on 9 Dec).
+- Their email's third chart cites "March 2026 meeting" but shows the Dec 2026 hike; we use the Dec 2026 table.

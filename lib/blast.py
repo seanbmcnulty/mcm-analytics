@@ -311,11 +311,13 @@ GROUPS = [
     ("eco", "📰 Ecoinometrics (MCM Macro Charts)", [
         ("Flows & BTC", _items("eco", False, [
             ("etf_streaks", "ETF flow streaks"),
+            ("etf_day_streaks", "ETF inflow and outflow days in a row"),
             ("etf_regime", "ETF flow regime"),
             ("etf_30d", "30-day ETF flow"),
             ("btc_200dma", "BTC vs 200DMA (with Nasdaq panel)"),
             ("ratio_200dma", "BTC / 200DMA ratio"),
             ("drawdowns", "Drawdowns"),
+            ("recovery_time", "Bitcoin recovery time vs drawdown"),
             ("hacks", "Exchange hacks"),
             ("strategy", "Strategy funding"),
             ("etf_dots", "Daily ETF flows"),
@@ -332,6 +334,7 @@ GROUPS = [
             ("ytd_returns", "YTD returns: BTC, gold, Nasdaq-100"),
             ("ndx_12m", "Nasdaq-100 vs its 10-year average"),
             ("hike_cycles", "Bitcoin through Fed hiking cycles"),
+            ("fomc_dots", "FOMC rate projections (dot plot)"),
         ])),
     ]),
     ("vixdvol", "📉 TradFi vol vs DVOL", [
