@@ -17,14 +17,14 @@ def test_old_pages_are_gone_and_sections_exist():
         assert not (ROOT / "pages" / old).exists(), old
     src = PAGE.read_text(encoding="utf-8")
     ast.parse(src)
-    for script in ("macro_vitals.py", "daily_shot.py", "ecoinometrics.py", "tenx.py"):
+    for script in ("macro_vitals.py", "daily_shot.py", "ecoinometrics.py", "btc_onchain.py", "tenx.py"):
         assert (ROOT / "page_sections" / script).is_file()
         assert f'"{script}"' in src
         sec = (ROOT / "page_sections" / script).read_text(encoding="utf-8")
         assert "st.set_page_config(" not in sec, script      # only the combined page sets it
     # Macro Vitals first: it draws from the committed CSV at once (fast first chart).
     assert (src.index('"macro_vitals.py"') < src.index('"daily_shot.py"') < src.index('"ecoinometrics.py"')
-            < src.index('"tenx.py"'))
+            < src.index('"btc_onchain.py"') < src.index('"tenx.py"'))
     assert not list((ROOT / "pages").glob("*Daily_Shot*"))   # one macro page only
     assert src.count("st.set_page_config(") == 1
 
@@ -47,7 +47,7 @@ def test_blast_eco_step_targets_combined_page():
 
 def test_widget_keys_do_not_collide_across_sections():
     keys = []
-    for script in ("macro_vitals.py", "daily_shot.py", "ecoinometrics.py", "tenx.py"):
+    for script in ("macro_vitals.py", "daily_shot.py", "ecoinometrics.py", "btc_onchain.py", "tenx.py"):
         keys += re.findall(r'key="([^"]+)"', (ROOT / "page_sections" / script).read_text(encoding="utf-8"))
     assert len(keys) == len(set(keys))
 

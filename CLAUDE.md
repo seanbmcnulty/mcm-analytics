@@ -1778,3 +1778,19 @@ in `lib/blast.py`); maths in `lib/eco_macro_btc.py`, figures in `lib/eco_macro_b
   and the cycle that began with the Sep 2026 hike, by days since each first hike.
 `data/etf_flows.csv` was topped up with real Farside rows to 3 Dec.
 Ruled out: nothing else in the issue is a chart (the email has three images, all rebuilt).
+
+## Bitcoin On-Chain section: realized profit and loss (13 Dec 2026)
+
+`page_sections/btc_onchain.py` (part "⛓️ Bitcoin On-Chain" of MCM Macro Charts, between Ecoinometrics and 10x),
+maths in `lib/btc_onchain.py`, figure in `lib/btc_onchain_charts.py`. Sean liked a "Realized Profit/Loss" chart and chose the
+free 4-year live version (Dec 2022 onward). **No BGeometrics data is committed**: its free tier forbids
+redistributing raw data, returns only the last 4 years and allows 10 requests an hour and 15 a day per IP.
+- BGeometrics (`bitcoin-data.com/v1/realized-profit`, `/realized-loss`, `?startday=&endday=`): two calls, USD per day,
+  `realized-loss` comes **negative** (we plot `abs`). Kept in the in-memory `_BG` store for 6 h (module globals, so the
+  app-wide Refresh button and module reloads do not reset it); a 429 backs off for an hour and serves the stale store.
+  Zero profit AND zero loss on a day is a feed gap (16-17 Feb 2026): left blank.
+- CoinMetrics Community (full history, free): `PriceUSD`, `CapMVRVCur`, `CapMrktCurUSD`; realized cap = market cap / MVRV,
+  realized price = price / MVRV. All-time highs come from the full history before the window is cut.
+- Chart: left axis linear % of realized cap (loss red area, profit green dashed, pink bars where loss > profit, dotted
+  line at 0.3%); right axis log price, realized price, ATH dots, Halving 4 line. If BGeometrics is limited the chart
+  still draws price, realized price and ATHs plus a note. Tests (`tests/test_btc_onchain.py`) stub every HTTP call.

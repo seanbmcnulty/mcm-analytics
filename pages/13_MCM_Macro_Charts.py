@@ -10,7 +10,7 @@ have one big page of all the mcm macro charts". Each part is its own script in
 page_sections/ (run in a fresh namespace every rerun, exactly as a page would
 be), drawn in order: Macro Vitals first (it draws at once from the committed
 FRED CSV, so the first chart appears fast), then Daily Shot (global markets),
-then Ecoinometrics (Bitcoin), then 10x. Every part reads the committed CSVs
+then Ecoinometrics (Bitcoin), then Bitcoin On-Chain (13 Dec 2026), then 10x. Every part reads the committed CSVs
 first and tops up live data in the background through lib/data_hub.topup, so
 the live fetches run in parallel threads while the page is drawing. One part
 failing does not stop the others.
@@ -50,6 +50,9 @@ PARTS = (
     ("eco", "📰 Ecoinometrics", "part-ecoinometrics", "ecoinometrics.py",
      "Bitcoin ETF flows, BTC price structure and BTC against macro, inspired by the Ecoinometrics newsletter "
      "(Farside, Deribit, FRED, Treasury, SPDR, SEC EDGAR, federalreserve.gov)."),
+    ("onchain", "⛓️ Bitcoin On-Chain", "part-bitcoin-on-chain", "btc_onchain.py",
+     "Bitcoin realized profit and loss as a share of realized cap over the last 4 years, with price, realized price, "
+     "all-time highs and the halving (BGeometrics, CoinMetrics)."),
     ("tenx", "🔟 10x Research", "part-10x-research", "tenx.py",
      "Our own rebuilds of the charts in 10x Research's emails, newest post first (Yahoo Finance, Deribit)."),
 )
@@ -75,7 +78,7 @@ if blast.active_step("eco") is not None:
 
 st.title("📈 MCM Macro Charts")
 st.caption("All the MCM macro charts on one scrolling page: Macro Vitals, our Daily Shot-style global markets "
-           "book, our Ecoinometrics-style Bitcoin charts and our 10x Research rebuilds, with no chart repeated. "
+           "book, our Ecoinometrics-style Bitcoin charts, Bitcoin on-chain and our 10x Research rebuilds, with no chart repeated. "
            "Each part draws from committed data at once and swaps in live data in the background; every chart "
            "names its source. Use the links below (or the sidebar) to jump to a part.")
 st.markdown("  \n".join(f"**[{h}](#{a})**: {d}" for _k, h, a, _s, d in PARTS))
