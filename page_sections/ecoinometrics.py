@@ -25,6 +25,10 @@ for BTC / gold (GLD) / Nasdaq-100, cumulative BTC ETF vs GLD flows, and ARIMA
 flow scenarios. Data and maths in lib/eco_more.py, figures in
 lib/eco_more_charts.py. SPDR Gold Shares (GLD archive) and home.treasury.gov
 are new approved external sources.
+
+Added 2026-12-13 from the 11 Dec 2026 issue: ETF inflow / outflow days in a row, Bitcoin
+recovery time against drawdown depth (lib/eco_recovery.py, lib/eco_recovery_charts.py) and the
+FOMC dot plot (lib/fomc_dots.py, federalreserve.gov projection materials, data/fomc_dots.csv).
 """
 import sys
 from pathlib import Path
@@ -46,6 +50,9 @@ from lib import eco_more
 from lib import eco_more_charts
 from lib import eco_macro_btc
 from lib import eco_macro_btc_charts
+from lib import eco_recovery
+from lib import eco_recovery_charts
+from lib import fomc_dots
 from lib import fx_style
 from lib import strategy_8k
 from lib import blast, freshness
@@ -86,6 +93,9 @@ def _fresh_lib_modules():
         eco_macro_btc: ("fetch_ndx_long_result", "etf_flow_price_model", "rolling_12m_returns",
                         "hike_decisions", "btc_since_first_hike"),
         eco_macro_btc_charts: ("figure_etf_flow_price_range", "figure_ndx_12m", "figure_hike_cycles"),
+        fomc_dots: ("load_dots", "median_rate", "participants"),
+        eco_recovery: ("day_streaks", "recovery_episodes", "recovery_fit", "expected_recovery_days", "target_midpoints"),
+        eco_recovery_charts: ("figure_day_streaks", "figure_recovery_time", "figure_fomc_dots"),
     }
     reloaded = []
     stale = False
@@ -163,7 +173,8 @@ st.sidebar.caption(
 ECO_TAB_KEYS = ("etf_streaks", "hacks", "fed_tone", "btc_200dma", "nasdaq_corr",
                 "ratio_200dma", "etf_regime", "etf_30d", "nasdaq_down", "drawdowns", "strategy",
                 "yield_curve", "etf_dots", "ytd_returns", "btc_gold_flows", "etf_scenarios",
-                "etf_backtest", "etf_fair_price", "ndx_12m", "hike_cycles")
+                "etf_backtest", "etf_fair_price", "ndx_12m", "hike_cycles",
+                "etf_day_streaks", "recovery_time", "fomc_dots")
 _blast_step = blast.active_step("eco")   # clears the flag if Telegram isn't configured
 _cur_tab = None
 _SHOWN: list = []
@@ -665,11 +676,11 @@ with st.expander("Refresh data", expanded=False):
 
 
 ECO_SECTIONS = [
-    ("Bitcoin ETF flows", ("etf_streaks", "etf_regime", "etf_30d", "etf_dots", "btc_gold_flows", "etf_scenarios", "etf_backtest",
+    ("Bitcoin ETF flows", ("etf_streaks", "etf_day_streaks", "etf_regime", "etf_30d", "etf_dots", "btc_gold_flows", "etf_scenarios", "etf_backtest",
                            "etf_fair_price")),
-    ("Bitcoin price", ("btc_200dma", "ratio_200dma", "drawdowns", "hacks", "strategy")),
+    ("Bitcoin price", ("btc_200dma", "ratio_200dma", "drawdowns", "recovery_time", "hacks", "strategy")),
     ("Bitcoin and macro", ("fed_tone", "nasdaq_corr", "nasdaq_down", "yield_curve", "ytd_returns", "ndx_12m",
-                           "hike_cycles")),
+                           "hike_cycles", "fomc_dots")),
 ]
 
 
@@ -1405,6 +1416,91 @@ def _chart_hike_cycles():
             st.error(f"The hiking-cycles chart could not be drawn: {type(ex).__name__}: {ex}")
 
 
+def _chart_etf_day_streaks():
+    _tab("etf_day_streaks")
+    try:
+        st.caption(
+            "How many trading days in a row the US spot Bitcoin ETFs took in net money (up) or lost it (down), one bar "
+            "per day over the last 12 months. Inspired by the 11 Dec 2026 Ecoinometrics chart. Built from Farside's "
+            "daily flow table; a day with exactly zero flow is Farside's placeholder before the prints are in and is skipped. "
+            "The run counter uses the full history, so a run that began before the window starts at its true length."
+        )
+        flows = _safe(_load_etf)
+        if flows is None:
+            st.error("Needs the Farside flow table.")
+        else:
+            streaks = eco_recovery.day_streaks(flows)
+            if len(streaks):
+                last = streaks.iloc[-1]
+                st.metric(f"Current run ({last['date']:%d %b %Y})",
+                          f"{int(abs(last['run']))} day{'s' if abs(last['run']) != 1 else ''} of "
+                          f"{'inflows' if last['run'] > 0 else 'outflows'}")
+            show(eco_recovery_charts.figure_day_streaks(streaks))
+    except Exception as ex:
+        st.error(f"The ETF days-in-a-row chart could not be drawn: {type(ex).__name__}: {ex}")
+
+
+def _chart_recovery_time():
+    _tab("recovery_time")
+    try:
+        st.caption(
+            "Time from the low of each Bitcoin drawdown to its recovery of the previous peak, against how deep the "
+            "drawdown went (5% or more, since 2014). Inspired by the 11 Dec 2026 Ecoinometrics chart. Rules: daily closes "
+            "(Bitstamp to Jul 2018, Deribit BTC-PERP after); a drawdown starts at an all-time-high close and ends on the "
+            "first close back at or above it, as on the Drawdowns chart above, which plots peak-to-recovery duration "
+            "instead. Ecoinometrics does not publish its rules, so our dots and fit will not match theirs; the open "
+            "drawdown's implied recovery time is a rough guide from a straight line through a small sample."
+        )
+        if px is None:
+            st.error("No Deribit BTC-PERP daily history.")
+        else:
+            dd = eco_recovery.recovery_episodes(_btc_closes_since_2013())
+            fit = eco_recovery.recovery_fit(dd)
+            show(eco_recovery_charts.figure_recovery_time(dd, fit))
+            if len(dd):
+                t = dd.copy()
+                for col in ("peak_date", "trough_date", "recovered"):
+                    t[col] = pd.to_datetime(t[col]).dt.strftime("%d %b %Y").fillna("open")
+                t["depth"] = (t["depth"] * 100).round(1)
+                t["recovery_days"] = t["recovery_days"].round(0)
+                st.dataframe(
+                    t[["peak_date", "trough_date", "recovered", "depth", "recovery_days"]].rename(columns={
+                        "peak_date": "Peak", "trough_date": "Low", "recovered": "Recovered",
+                        "depth": "Max drawdown %", "recovery_days": "Days from low to recovery"}),
+                    width="stretch", hide_index=True)
+    except Exception as ex:
+        st.error(f"The recovery-time chart could not be drawn: {type(ex).__name__}: {ex}")
+
+
+@st.cache_data(ttl=3600, show_spinner=False)
+def _fomc_dots_cached():
+    """Live from federalreserve.gov, else the committed data/fomc_dots.csv: (dots, meeting, source, error)."""
+    return fomc_dots.load_dots()
+
+
+def _chart_fomc_dots():
+    _tab("fomc_dots")
+    try:
+        dots, meeting, source, err = _fomc_dots_cached()
+        st.caption(
+            "Where each FOMC participant sees the federal funds rate at the end of each year, from the Fed's Summary of "
+            f"Economic Projections of the {pd.Timestamp(meeting):%d %b %Y} meeting (federalreserve.gov, Figure 2). "
+            "Inspired by the 11 Dec 2026 Ecoinometrics chart. Medians are computed from the participants' dots "
+            "(the mean of the two middle ones when the count is even). The current target comes from FRED DFEDTARU. "
+            + ("Live from the Fed." if source == "live" else
+               f"The live fetch failed ({err}), so this is the committed copy of that meeting's table."))
+        upper = _safe(_load_fred, "DFEDTARU")
+        cur, pre = eco_recovery.target_midpoints(upper) if upper is not None else (None, None)
+        show(eco_recovery_charts.figure_fomc_dots(dots, meeting, cur, pre))
+        t = dots.pivot(index="rate", columns="horizon", values="count").sort_index(ascending=False)
+        t = t[[h for h in dict.fromkeys(dots["horizon"]) if h in t.columns]].fillna(0).astype(int)
+        t.index = [f"{r:.3f}" for r in t.index]
+        t = t.astype(str).replace("0", "")          # blank cells, as on the Fed's table
+        st.dataframe(t.rename_axis("Midpoint (%)").reset_index(), width="stretch", hide_index=True)
+    except Exception as ex:
+        st.error(f"The FOMC dot plot could not be drawn: {type(ex).__name__}: {ex}")
+
+
 _CHARTS = {
     "etf_streaks": (_chart_etf_streaks, "ETF flow streaks"),
     "hacks": (_chart_hacks, "Exchange hacks"),
@@ -1426,6 +1522,9 @@ _CHARTS = {
     "etf_fair_price": (_chart_etf_fair_price, "ETF-flow price range"),
     "ndx_12m": (_chart_ndx_12m, "Nasdaq-100 vs its 10-year average"),
     "hike_cycles": (_chart_hike_cycles, "Bitcoin through Fed hiking cycles"),
+    "etf_day_streaks": (_chart_etf_day_streaks, "ETF inflow and outflow days in a row"),
+    "recovery_time": (_chart_recovery_time, "Bitcoin recovery time vs drawdown"),
+    "fomc_dots": (_chart_fomc_dots, "FOMC rate projections (dot plot)"),
 }
 
 
