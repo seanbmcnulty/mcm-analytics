@@ -246,6 +246,17 @@ REGISTRY: tuple[TenXChart, ...] = (
 
 SKIPPED: tuple[TenXSkip, ...] = (
     TenXSkip(
+        post_title="10x Weekly Crypto Kickoff \u2013 Bitcoin's Capitulation Is Over. Has the Recovery Begun?",
+        post_date="2026-12-14",
+        post_url=("https://update.10xresearch.com/p/"
+                  "10x-weekly-crypto-kickoff-bitcoin-s-capitulation-is-over-has-the-recovery-begun"),
+        outcome="already_had",
+        exhibit="Crypto trading volumes and crypto market cap (ETF selling could slow into the holidays)",
+        reason=("The only free chart is total crypto market cap against daily trading volume, the same series "
+                "and layout as our 7 Dec 'Crypto market cap and volume' chart, which already runs to the latest "
+                "daily snapshot; the rest of the post is for paying subscribers."),
+    ),
+    TenXSkip(
         post_title="Bitcoin's Long-Term Holders Are Selling, but Not the Ones You Think",
         post_date="2026-12-08",
         post_url="https://update.10xresearch.com/p/bitcoin-s-long-term-holders-are-selling-but-not-the-ones-you-think",
