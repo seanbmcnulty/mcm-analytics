@@ -562,7 +562,40 @@ def k_country_change(c, ctx):
     return fig, _info(end, src, latest)
 
 
-KINDS = {"lines": k_lines, "yoy": k_yoy, "cleveland": k_cleveland, "bars": k_bars, "jolts": k_jolts,
+def k_corp_flows(c, ctx):
+    """All-US-corporation cash flow and capital spending: nonfinancial + financial Z.1 series added together."""
+    a = c.args
+    cf = sum(_s(ctx, i) for i in a["cf"]).dropna()
+    cx = sum(_s(ctx, i) for i in a["capex"]).dropna()
+    cf, cx = cf.align(cx, join="inner")
+    if cf.empty:
+        raise NoData("corporate cash flow / capex: no overlapping data")
+    cf, cx = cf / 1000.0, cx / 1000.0          # $mn -> $bn
+    fig = go.Figure()
+    if a["mode"] == "levels":
+        w_cf, w_cx = mv.window(cf, a["years"]), mv.window(cx, a["years"])
+        fig.add_scatter(x=w_cf.index, y=w_cf, name="Cash flow", line=dict(color=PALETTE[0], width=2))
+        fig.add_scatter(x=w_cx.index, y=w_cx, name="Capital spending", line=dict(color=PALETTE[1], width=2))
+        _tag_all(fig, [(w_cf, PALETTE[0], f"{w_cf.iloc[-1]:,.0f}"), (w_cx, PALETTE[1], f"{w_cx.iloc[-1]:,.0f}")])
+        style(fig, c.title)
+        fig.update_yaxes(tickprefix="$", ticksuffix="bn")
+        latest = (f"Cash flow ${cf.iloc[-1]:,.0f}bn, capital spending ${cx.iloc[-1]:,.0f}bn "
+                  f"({_dstr(cf.index[-1])}, SAAR)")
+    else:
+        sur = ((cf.rolling(4).sum() - cx.rolling(4).sum()) / cx.rolling(4).sum() * 100).dropna()
+        w = mv.window(sur, a["years"])
+        fig.add_scatter(x=w.index, y=w, name="Financing surplus", line=dict(color=PALETTE[0], width=2))
+        fig.add_hline(y=0, line=dict(color=MUTED, width=1))
+        _tag_all(fig, [(w, PALETTE[0], f"{w.iloc[-1]:.1f}%")])
+        style(fig, c.title)
+        fig.update_yaxes(ticksuffix="%")
+        latest = f"{sur.iloc[-1]:.1f}% of capital spending, four-quarter basis ({_dstr(sur.index[-1])})"
+    _pad_right(fig)
+    return fig, _info(cf.index[-1], _fred_src(ctx, c.ids), latest)
+
+
+KINDS = {
+         "corp_flows": k_corp_flows,"lines": k_lines, "yoy": k_yoy, "cleveland": k_cleveland, "bars": k_bars, "jolts": k_jolts,
          "gdpnow": k_gdpnow, "fedrange": k_fedrange, "g10": k_g10, "kalshi_path": k_kalshi_path,
          "kalshi_next": k_kalshi_next,
          "ratio": k_ratio, "beveridge": k_beveridge, "tightness": k_tightness,

@@ -691,3 +691,17 @@ def test_real_csv_nov_2026_cpi_latest():
     assert -1.2 < a("CPIAUCSL", 1) < -0.8 and 3.5 < a("CPIAUCSL", 3) < 3.9
     assert 4.8 < a("CUSR0000SAH1", 1) < 5.2
     assert -17.6 < a("CUSR0000SETA02", 1) < -17.0
+
+
+def test_corporate_cashflow_and_financing_surplus_charts_build_and_match_z1():
+    """Synthetic data: both charts build. Committed real Z.1 values: Q3 2026 cash flow ~$4,738bn, capex ~$4,168bn."""
+    real = mvc.Ctx(fred=dh.read_csv(mv.FRED_CSV), source={})
+    for key, text in (("corp_cashflow_capex", "Cash flow $4,738bn, capital spending $4,168bn"),
+                      ("corp_financing_surplus", "12.5% of capital spending")):
+        c = next(c for c in mv.CHARTS if c.key == key)
+        assert c.section == "Growth" and all(i in real.fred.columns for i in c.ids)
+        fig, info = mvc.build(c, _ctx())
+        assert len(fig.data) >= 2 and info["latest"]
+        fig, info = mvc.build(c, real)
+        assert text in info["latest"], info["latest"]
+        assert str(info["as_of"].date()) == "2026-07-01"
