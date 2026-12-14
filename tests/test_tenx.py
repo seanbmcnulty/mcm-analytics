@@ -426,3 +426,13 @@ def test_btc_gold_chart_is_new_and_matches_latest_closes():
     # not a duplicate of the gold-channel chart: different series layout and title
     other, _ = tenx_charts.BUILDERS["gold_channel"](pr)
     assert fig.layout.title.text != other.layout.title.text
+
+
+# ---------------------------------------------------------- 14 Dec 2026 post
+def test_dec14_kickoff_recorded_as_already_had():
+    title = "10x Weekly Crypto Kickoff \u2013 Bitcoin's Capitulation Is Over. Has the Recovery Begun?"
+    assert tenx.has_post("2026-12-14", title)
+    skips = tenx.skipped_by_post()[tenx.post_id("2026-12-14", title)]
+    assert len(skips) == 1 and skips[0].outcome == "already_had"
+    assert tenx.SKIPPED[0].post_date == "2026-12-14"
+    assert any(c.key == "crypto_cap_volume" for c in tenx.REGISTRY)   # the chart it duplicates is on the page
