@@ -304,9 +304,32 @@ def k_corr(c, ctx):
     return fig, _info(s.index[-1], _yahoo(ctx, [a["a"], a["b"]]))
 
 
+def k_monthly(c, ctx):
+    """Calendar-month price returns as bars (last bar = month to date)."""
+    a = c.args
+    full = ctx.prices.df[a["sym"]].dropna() if a["sym"] in ctx.prices.df else pd.Series(dtype=float)
+    r = ds.monthly_returns(full).tail(a.get("months", 36))
+    if r.empty:
+        raise NoData(f"{a['sym']}: no data")
+    yr = full.index[-1].year
+    this = r[r.index.year == yr]
+    down = int((this < 0).sum())
+    fig = go.Figure(go.Bar(x=r.index, y=r, marker_color=[POS if v >= 0 else NEG for v in r],
+                           hovertemplate="%{x|%b %Y}: %{y:+.1f}%<extra></extra>"))
+    style(fig, c.title)
+    fig.update_layout(hovermode="closest", showlegend=False)
+    fig.update_xaxes(dtick="M3", tickformat="%b %Y")
+    fig.update_yaxes(ticksuffix="%", zeroline=True, zerolinecolor=MUTED)
+    fig.add_annotation(text=f"{yr}: {down} down month{'s' if down != 1 else ''} of {len(this)}",
+                       xref="paper", yref="paper", x=0.01, y=0.98, xanchor="left", yanchor="top",
+                       showarrow=False, font=dict(size=12, color=MUTED))
+    return fig, _info(full.index[-1], _yahoo(ctx, [a["sym"]]))
+
+
 KINDS = {"lines": k_lines, "dual": k_dual, "ratio": k_ratio, "returns": k_returns, "fred": k_fred,
          "curve": k_curve, "yields": k_yields, "yspread": k_yspread, "spread": k_spread,
-         "drawdown": k_drawdown, "rvol_dvol": k_rvol_dvol, "corr": k_corr}
+         "drawdown": k_drawdown, "rvol_dvol": k_rvol_dvol, "corr": k_corr,
+         "monthly": k_monthly}
 
 
 def build(chart, ctx):

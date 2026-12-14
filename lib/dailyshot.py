@@ -121,6 +121,12 @@ CHARTS: tuple[Chart, ...] = (
       "(a separate, payroll-processor count from the BLS private payrolls in Macro Vitals).",
       {"series": [("ADPMNUSNERSA", "ADP private payrolls")], "transform": "diff", "scale": 1e-3, "years": 3,
        "bar": True}),
+    C("us_core_goods_services", "United States", "US core goods vs core services CPI (% y/y)", "fred",
+      "BLS CPI for goods excluding food and energy and for services excluding energy services, seasonally "
+      "adjusted, change from a year earlier: goods prices are set by trade and supply chains, services by wages "
+      "and rents. Added 14 Dec 2026 weekly check.",
+      {"series": [("CUSR0000SACL1E", "Core goods"), ("CUSR0000SASLE", "Core services")], "transform": "yoy",
+       "years": 8, "suffix": "%"}),
     # ----------------------------------------------------------------------- Canada
     C("ca_tsx_cad", "Canada", "TSX and the Canadian dollar", "dual",
       "S&P/TSX Composite (left) and USD/CAD on an inverted right axis (up = stronger loonie).",
@@ -209,6 +215,10 @@ CHARTS: tuple[Chart, ...] = (
       {"num": "SPHB", "den": "SPLV", "years": 3, "ma": 200}),
     C("eq_ndx_dd", "Equities", "Nasdaq 100 drawdown from its high (%)", "drawdown",
       "Distance of the Nasdaq 100 from its running peak.", {"sym": "^NDX", "years": 5}),
+    C("eq_spx_monthly", "Equities", "S&P 500 monthly returns (%)", "monthly",
+      "Price return in each calendar month from the previous month's last close; the latest month is month to "
+      "date. The panel counts down months in the current calendar year. Added 14 Dec 2026 weekly check.",
+      {"sym": "^GSPC", "months": 36}),
     # ------------------------------------------------------------------------ Rates
     C("rt_fed_2y", "Rates", "Fed funds target and the 2-year Treasury yield (%)", "fred",
       "Upper bound of the Fed funds target range against the 2-year yield (2-year below = cuts priced in).",
@@ -586,6 +596,17 @@ def yoy(s: pd.Series) -> pd.Series:
     s = s.dropna()
     prev = s.reindex(s.index - pd.DateOffset(years=1))
     return pd.Series((s.values / prev.values - 1) * 100, index=s.index).dropna()
+
+
+def monthly_returns(s: pd.Series) -> pd.Series:
+    """% change of each calendar month's last close over the previous month's (index = month start)."""
+    s = s.dropna()
+    if s.empty:
+        return pd.Series(dtype=float)
+    last = s.groupby(s.index.to_period("M")).last()
+    r = (last / last.shift(1) - 1).dropna() * 100
+    r.index = r.index.to_timestamp()
+    return r
 
 
 def drawdown(s: pd.Series) -> pd.Series:

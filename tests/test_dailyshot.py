@@ -1,6 +1,7 @@
 """Offline tests for lib/dailyshot.py and lib/dailyshot_charts.py (no network)."""
 import numpy as np
 import pandas as pd
+import pytest
 
 from lib import dailyshot as ds
 from lib import dailyshot_charts as dsc
@@ -36,7 +37,9 @@ def test_symbols_and_ids():
                 "XTEXVA01CNM667S", "XTIMVA01CNM667S", "IMPCH", "EXPCH",
                 # 7 Dec 2026 weekly check: capex vs consumption, regional Fed surveys, ADP, Korea exports
                 "A008RL1Q225SBEA", "DPCERL1Q225SBEA", "GACDISA066MSFRBNY", "GACDFSA066MSFRBPHI",
-                "BACTSAMFRBDAL", "ADPMNUSNERSA", "XTEXVA01KRM667S"):
+                "BACTSAMFRBDAL", "ADPMNUSNERSA", "XTEXVA01KRM667S",
+                # 14 Dec 2026 weekly check: core goods vs core services CPI
+                "CUSR0000SACL1E", "CUSR0000SASLE"):
         assert sid in ids, sid
 
 
@@ -184,3 +187,13 @@ def test_committed_singapore_trade_and_prices_are_real_and_consistent():
     assert 100_000 < sgd_m < 120_000                             # SingStat Oct 2026 exports S$109.2bn
     p = ds.load_prices(live=False).df
     assert p["^STI"].dropna().iloc[-1] > 1000 and 1.0 < p["SGD=X"].dropna().iloc[-1] < 1.6
+
+
+def test_monthly_returns():
+    """14 Dec 2026: calendar-month returns from month-end closes; the last month is month to date."""
+    idx = pd.to_datetime(["2026-01-15", "2026-01-30", "2026-02-10", "2026-02-27", "2026-03-05"])
+    r = ds.monthly_returns(pd.Series([90.0, 100.0, 120.0, 110.0, 99.0], index=idx))
+    assert list(r.index) == [pd.Timestamp("2026-02-01"), pd.Timestamp("2026-03-01")]
+    assert r.iloc[0] == pytest.approx(10.0) and r.iloc[1] == pytest.approx(-10.0)
+    assert ds.monthly_returns(pd.Series(dtype=float)).empty
+    assert any(c.key == "eq_spx_monthly" and c.kind == "monthly" for c in ds.CHARTS)
