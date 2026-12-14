@@ -238,6 +238,23 @@ CHARTS: tuple[Chart, ...] = (
       "cycle is not finished. The dotted line is the average since 1947. Added 6 Dec 2026 to put the AI "
       "productivity debate in historical context.",
       ("OPHNFB",), dict(series="OPHNFB", peaks=NBER_PEAKS)),
+    C("corp_cashflow_capex", "Growth", "Corporate cash flow vs capital spending, all US corporations ($bn, SAAR)",
+      "corp_flows",
+      "Fed Z.1 flow of funds, nonfinancial plus domestic financial corporations added together: cash flow (gross "
+      "saving incl. foreign earnings retained abroad, after capital-consumption adjustment) against total capital "
+      "spending (nonfinancial capital expenditures plus financial-sector gross fixed investment). Added 14 Dec 2026 "
+      "after the Q3 Z.1 release. Single-company hyperscaler figures are from filings, not free series, so are not shown.",
+      ("BOGZ1FA106000125Q", "BOGZ1FA796000105Q", "BOGZ1FA105050005Q", "FBGFEEQ027S"),
+      dict(cf=("BOGZ1FA106000125Q", "BOGZ1FA796000105Q"), capex=("BOGZ1FA105050005Q", "FBGFEEQ027S"), years=15,
+           mode="levels")),
+    C("corp_financing_surplus", "Growth", "Do corporations fund their own investment? Financing surplus as % of capital spending",
+      "corp_flows",
+      "Cash flow minus capital spending, as a share of capital spending, using four-quarter sums, for all US "
+      "corporations (Fed Z.1). Above zero means corporations generate more cash than they invest; below zero they must "
+      "borrow or issue shares. Added 14 Dec 2026; the five-hyperscaler comparison needs company filings and is not shown.",
+      ("BOGZ1FA106000125Q", "BOGZ1FA796000105Q", "BOGZ1FA105050005Q", "FBGFEEQ027S"),
+      dict(cf=("BOGZ1FA106000125Q", "BOGZ1FA796000105Q"), capex=("BOGZ1FA105050005Q", "FBGFEEQ027S"), years=25,
+           mode="surplus")),
     # --------------------------------------------------------------- Rates & Fed
     C("fedfunds", "Rates & Fed", "Policy rate: fed funds target range and effective rate", "fedrange",
       "The FOMC's target range for the federal funds rate (band) and the effective rate banks actually trade at.",
