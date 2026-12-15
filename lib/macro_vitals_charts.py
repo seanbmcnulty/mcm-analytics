@@ -115,7 +115,28 @@ def k_lines(c, ctx):
         fig.update_yaxes(ticksuffix=unit)
     _pad_right(fig)
     monthly = all(_is_monthly(ctx.fred[sid].dropna()) for sid, _ in a["series"])
-    return fig, _info(max(ends), _fred_src(ctx, c.ids), f"{'; '.join(parts)} ({_dstr(max(ends), monthly)})")
+    src = _fred_src(ctx, c.ids) if c.ids else ""
+    if a.get("source_note"):
+        src = f"{src}; {a['source_note']}" if src else a["source_note"]
+    return fig, _info(max(ends), src, f"{'; '.join(parts)} ({_dstr(max(ends), monthly)})")
+
+
+def k_spread_bp(c, ctx):
+    """Difference of two daily rate series (percent) shown in basis points."""
+    a = c.args
+    sa, sb = _s(ctx, a["a"]), _s(ctx, a["b"])
+    d = ((sa - sb.reindex(sa.index).ffill()) * 100).dropna()
+    d = mv.window(d, a["years"])
+    if d.empty:
+        raise NoData(f"{a['a']}-{a['b']}: no overlapping data")
+    fig = go.Figure()
+    fig.add_scatter(x=d.index, y=d, name=a["label"], line=dict(color=PALETTE[0], width=1.6))
+    fig.add_hline(y=0, line=dict(color=MUTED, width=1))
+    _tag_all(fig, [(d, PALETTE[0], f"{d.iloc[-1]:+.0f} bp")])
+    style(fig, c.title)
+    fig.update_yaxes(ticksuffix=" bp")
+    _pad_right(fig)
+    return fig, _info(d.index[-1], _fred_src(ctx, c.ids), f"{a['label']} {d.iloc[-1]:+.0f} bp ({_dstr(d.index[-1])})")
 
 
 def k_yoy(c, ctx):
@@ -628,7 +649,7 @@ def k_corp_flows(c, ctx):
 
 
 KINDS = {
-         "corp_flows": k_corp_flows, "gdp_share": k_gdp_share,"lines": k_lines, "yoy": k_yoy, "cleveland": k_cleveland, "bars": k_bars, "jolts": k_jolts,
+         "corp_flows": k_corp_flows, "gdp_share": k_gdp_share,"lines": k_lines, "spread_bp": k_spread_bp, "yoy": k_yoy, "cleveland": k_cleveland, "bars": k_bars, "jolts": k_jolts,
          "gdpnow": k_gdpnow, "fedrange": k_fedrange, "g10": k_g10, "kalshi_path": k_kalshi_path,
          "kalshi_next": k_kalshi_next,
          "ratio": k_ratio, "beveridge": k_beveridge, "tightness": k_tightness,

@@ -13,6 +13,17 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from lib import data_hub, macro_vitals as mv
 
 
+def fetch_ebp():
+    """Federal Reserve Board excess bond premium (percentage points, monthly) from the FEDS Note CSV."""
+    import io
+    import pandas as pd
+    import requests
+    r = requests.get("https://www.federalreserve.gov/econres/notes/feds-notes/ebp_csv.csv", timeout=40)
+    r.raise_for_status()
+    df = pd.read_csv(io.StringIO(r.text), parse_dates=["date"])
+    return df.set_index("date")["ebp"].dropna().loc["2000-01-01":]
+
+
 def main() -> int:
     ids = mv.fred_ids()
     got, errors = data_hub.fetch_fred_many(ids, timeout=40)
@@ -37,6 +48,11 @@ def main() -> int:
                 new = singapore_data.fetch_mas_sgs_10y()
             except Exception as ex:
                 print(f"MAS {col} did not answer ({type(ex).__name__}); keeping the committed column")
+        elif col == "EBP":
+            try:
+                new = fetch_ebp()
+            except Exception as ex:
+                print(f"Fed {col} did not answer ({type(ex).__name__}); keeping the committed column")
         if new is None or not len(new):
             new = old[col].dropna() if col in old else None
         if new is not None and len(new):
