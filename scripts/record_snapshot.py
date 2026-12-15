@@ -209,6 +209,17 @@ def main() -> int:
         for asset, st in record_relay(args.assets, budget_s=args.relay_budget).items():
             print(f"[relay {asset}] {st}")
 
+    # Option-trade tapes for the Block Trades - Deribit page (lib/block_tape.py), which
+    # cannot reach Deribit from Streamlit Cloud. Named relay_*.json.gz so the workflow's
+    # existing ``relay_*.json`` copy step publishes them. Best-effort: never fails the run.
+    if not args.no_relay:
+        try:
+            from lib import block_tape
+            for cur, st in block_tape.record(relay_dirs()).items():
+                print(f"[trade tape {cur}] {st}")
+        except Exception as exc:  # noqa: BLE001
+            print(f"[trade tape] error: {type(exc).__name__}: {str(exc)[:160]}")
+
     print("Done." + (" New rows written." if wrote_any else " No new rows."))
     if failed:
         # Exit 2 = partial failure. The workflow still publishes the assets

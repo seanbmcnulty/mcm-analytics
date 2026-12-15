@@ -15,6 +15,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
 import time
+import threading
 import concurrent.futures
 from datetime import datetime, timedelta, timezone
 
@@ -28,6 +29,9 @@ import streamlit as st
 from lib import blast, freshness
 from lib import cache as cache_lib
 from lib import deribit
+from lib import block_tape
+from lib import snapfallback
+from lib import spot_fallback
 from lib import fx_style
 from lib import telegram
 from lib.constants import TTL_SHORT, TTL_MEDIUM
@@ -222,9 +226,33 @@ def get_current_spot(asset: str) -> float:
     index_name = index_map.get(asset, f"{asset.lower()}_usd")
     try:
         price = deribit.get_index_price(index_name)
-        return float(price) if price is not None else 0.0
+        if price is not None:
+            return float(price)
     except (TypeError, ValueError):
-        return 0.0
+        pass
+    # Deribit unreachable (Cloudflare 403s Streamlit Cloud): the recorder's market.csv on the
+    # snapshots branch has the index for BTC/ETH/SOL/HYPE; otherwise use the newest recorded
+    # trade's index price for this asset.
+    try:
+        rec, _ts = snapfallback.latest_market(asset.replace('_USDC', ''))
+        if rec.get('index'):
+            return float(rec['index'])
+    except Exception:
+        pass
+    try:
+        trades, _rec = block_tape.tape_trades(CURRENCY_MAP.get(asset, asset), datetime.now(timezone.utc) - timedelta(hours=2))
+        if trades:
+            mine = [t for t in trades if not asset.endswith('_USDC') or str(t.get('instrument_name', '')).startswith(asset + '-')]
+            px = [t.get('index_price') for t in mine if t.get('index_price')]
+            if px:
+                return float(px[-1])
+    except Exception:
+        pass
+    return 0.0
+
+_tape_lock = threading.Lock()
+_tape_used: dict = {}     # currency -> recorded_at of the tape the page is showing
+
 
 @st.cache_data(ttl=TTL_MEDIUM, show_spinner=False)
 def fetch_trades_by_currency(currency: str, start_dt_utc: datetime) -> pd.DataFrame:
@@ -247,6 +275,8 @@ def fetch_trades_by_currency(currency: str, start_dt_utc: datetime) -> pd.DataFr
     """
     start_ms = int(start_dt_utc.timestamp() * 1000)
     end_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
+    with _tape_lock:
+        _tape_used.pop(currency, None)
 
     all_trades = []
     cursor_ms = start_ms
@@ -274,7 +304,17 @@ def fetch_trades_by_currency(currency: str, start_dt_utc: datetime) -> pd.DataFr
         cursor_ms = next_cursor
 
     if not all_trades:
-        return pd.DataFrame()
+        # Live Deribit gave nothing. Serve the recorder's tape (GitHub Action, every 15 min)
+        # of real Deribit trades, if it is recent enough.
+        try:
+            taped, recorded = block_tape.tape_trades(currency, start_dt_utc)
+        except Exception:
+            taped, recorded = None, None
+        if not taped:
+            return pd.DataFrame()
+        all_trades = taped
+        with _tape_lock:
+            _tape_used[currency] = recorded
 
     df = pd.DataFrame(all_trades)
 
@@ -326,7 +366,7 @@ def fetch_historical_spot(asset: str, start_dt_utc: datetime) -> pd.DataFrame:
     start_ms = int(start_dt_utc.timestamp() * 1000)
     end_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
 
-    ohlc = deribit.get_tradingview_ohlc(instrument, "5", start_ms, end_ms)
+    ohlc = deribit.get_tradingview_ohlc(instrument, "5", start_ms, end_ms, fallback=True)   # BTC/ETH: spot candles if Deribit refuses
     if ohlc is None or ohlc.empty or "close" not in ohlc.columns:
         print(f"Tradingview API did not return OK for {instrument}")
         return pd.DataFrame()
@@ -345,11 +385,27 @@ def fetch_dvol(asset: str, start_dt_utc: datetime) -> pd.Series:
 
     df = deribit.get_dvol(asset, resolution="60", start_ms=start_ms, end_ms=end_ms)
     if df is None or df.empty or "close" not in df.columns:
-        return pd.Series(dtype=float)
+        return _recorded_dvol(asset, start_ms)
     out = df.copy()
     out["timestamp"] = pd.to_datetime(out["timestamp"], utc=True).dt.tz_convert(SGT)
     out = out.set_index("timestamp")
     return out["close"].sort_index()
+
+def _recorded_dvol(asset: str, start_ms: int) -> pd.Series:
+    """DVOL from the recorder's 15-minute market.csv rows (snapshots branch), SGT index."""
+    try:
+        m = snapfallback.market_frame()
+        col = f"{asset}_dvol"
+        if m is None or col not in m.columns:
+            return pd.Series(dtype=float)
+        m = m[["timestamp", col]].dropna()
+        m = m[m["timestamp"] >= pd.Timestamp(start_ms, unit="ms", tz="UTC")]
+        if m.empty:
+            return pd.Series(dtype=float)
+        out = pd.Series(m[col].astype(float).values, index=pd.DatetimeIndex(m["timestamp"]).tz_convert(SGT))
+        return out.sort_index()
+    except Exception:
+        return pd.Series(dtype=float)
 
 # ---------------------------------------------------------------------------
 # Greeks Math
@@ -1380,6 +1436,17 @@ for idx, asset in enumerate(ASSETS):
     cnt = len(asset_data_dict[asset])
     vol = asset_data_dict[asset]['abs_amount'].sum() if cnt > 0 else 0
     m_cols[idx].metric(f"{clean} Blocks", f"{cnt}", f"{vol:,.0f} ctrs")
+
+with _tape_lock:
+    _taped = dict(_tape_used)
+if _taped:
+    _rec_at = min(_taped.values()).tz_convert(SGT)
+    _lag = max(0, int((datetime.now(SGT) - _rec_at.to_pydatetime()).total_seconds() // 60))
+    st.warning(
+        f"Live Deribit data is not reachable from this app's server, so the trades below come from the "
+        f"GitHub recorder's copy of real Deribit trades, recorded {_rec_at:%d %b %H:%M} SGT "
+        f"(about {_lag} min ago; it updates every 15 minutes). Spot, perp and DVOL lines use the "
+        f"recorder's snapshots or free spot candles where Deribit is blocked.")
 
 # Remaining listed underlyings (BTC/ETH-USDC, TRX-USDC): headline only, same size-threshold rule.
 _usdc_raw = currency_trades.get('USDC', pd.DataFrame())
