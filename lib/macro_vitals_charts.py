@@ -207,6 +207,39 @@ def k_bars(c, ctx):
     return fig, _info(s.index[-1], _fred_src(ctx, c.ids), f"{_fmt(s.iloc[-1], unit)}{ma_txt}{line_txt} ({when})")
 
 
+def k_gdp_share(c, ctx):
+    """Quarterly flows as % of nominal GDP. Monthly series are summed over each full quarter and annualised."""
+    a = c.args
+    gdp = _s(ctx, "GDP")
+    fig = go.Figure()
+    ends, parts, tags = [], [], []
+    for i, (lab, comps, freq, scale) in enumerate(a["parts"]):
+        tot = None
+        for sid, w in comps:
+            s = _s(ctx, sid) * w
+            if freq == "m":
+                q = s.resample("QS").sum(min_count=3) * 4
+            else:
+                q = s
+            tot = q if tot is None else tot.add(q, fill_value=float("nan"))
+        num = (tot * scale).dropna()
+        share = (num / gdp.reindex(num.index) * 100).dropna()
+        w_ = mv.window(share, a["years"])
+        if w_.empty:
+            raise NoData(f"{lab}: no overlap with GDP")
+        fig.add_scatter(x=w_.index, y=w_, name=lab, line=dict(color=PALETTE[i % 6], width=2))
+        tags.append((w_, PALETTE[i % 6], f"{w_.iloc[-1]:.1f}%"))
+        ends.append(w_.index[-1])
+        parts.append(f"{lab} {w_.iloc[-1]:.1f}% of GDP")
+    end = max(ends)
+    _tag_all(fig, tags)
+    style(fig, c.title)
+    fig.update_yaxes(ticksuffix="%")
+    _pad_right(fig)
+    return fig, _info(end, _fred_src(ctx, c.ids),
+                      f"{'; '.join(parts)} (Q{(end.month - 1) // 3 + 1} {end.year}, annualised)")
+
+
 def k_jolts(c, ctx):
     a = c.args
     op = mv.window(_s(ctx, a["openings"]) / 1000, a["years"])
@@ -595,7 +628,7 @@ def k_corp_flows(c, ctx):
 
 
 KINDS = {
-         "corp_flows": k_corp_flows,"lines": k_lines, "yoy": k_yoy, "cleveland": k_cleveland, "bars": k_bars, "jolts": k_jolts,
+         "corp_flows": k_corp_flows, "gdp_share": k_gdp_share,"lines": k_lines, "yoy": k_yoy, "cleveland": k_cleveland, "bars": k_bars, "jolts": k_jolts,
          "gdpnow": k_gdpnow, "fedrange": k_fedrange, "g10": k_g10, "kalshi_path": k_kalshi_path,
          "kalshi_next": k_kalshi_next,
          "ratio": k_ratio, "beveridge": k_beveridge, "tightness": k_tightness,

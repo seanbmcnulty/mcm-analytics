@@ -147,7 +147,7 @@ def test_run_parallel_returns_results_and_exceptions():
 # ------------------------------------------------------------ macro_vitals
 def test_chart_list_shape():
     keys = [c.key for c in mv.CHARTS]
-    assert len(keys) == len(set(keys)) and 20 <= len(keys) <= 50
+    assert len(keys) == len(set(keys)) and 20 <= len(keys) <= 60
     for c in mv.CHARTS:
         assert c.section in mv.SECTIONS and c.kind in mvc.KINDS and c.title and c.caption, c.key
         if not c.kind.startswith("kalshi") and c.kind != "country_change":   # Census file, not FRED
@@ -228,7 +228,7 @@ def _ctx(meetings=None, drop=()):
     rng = np.random.default_rng(0)
     cols = {}
     for sid in mv.fred_ids():
-        if sid in ("A191RL1Q225SBEA", "GDPNOW", "OPHNFB") or sid.startswith("PRS850"):
+        if sid in ("A191RL1Q225SBEA", "GDPNOW", "OPHNFB", "GDP", "GSAVE", "GPDI", "A782RC1Q027SBEA") or sid.startswith("PRS850"):
             idx = idx_q
         elif sid in ("ICSA", "CCSA", "WALCL", "NFCI"):
             idx = idx_w
@@ -509,9 +509,10 @@ def test_productivity_and_trade_charts_registered_once_and_build():
     assert [by[k].section for k in keys] == ["Growth"] * 4 + ["Dollar & global"] * 2
     assert len({c.key for c in mv.CHARTS}) == len(mv.CHARTS) and len({c.title for c in mv.CHARTS}) == len(mv.CHARTS)
     # no other chart reads these series (page-wide de-duplication)
+    # (BOPGSTB is also read by trade_deficit_gdp, a different measure: the deficit as a share of GDP)
     for k in keys:
         for sid in by[k].ids:
-            assert [c.key for c in mv.CHARTS if sid in c.ids] == [k]
+            assert [c.key for c in mv.CHARTS if sid in c.ids] == ([k, "trade_deficit_gdp"] if sid == "BOPGSTB" else [k])
     for k in keys:
         fig, info = mvc.build(by[k], _ctx())
         assert len(fig.data) >= 2 and info["latest"], k
@@ -704,4 +705,21 @@ def test_corporate_cashflow_and_financing_surplus_charts_build_and_match_z1():
         assert len(fig.data) >= 2 and info["latest"]
         fig, info = mvc.build(c, real)
         assert text in info["latest"], info["latest"]
+        assert str(info["as_of"].date()) == "2026-07-01"
+
+
+def test_trade_deficit_and_saving_investment_share_of_gdp_charts_build():
+    """Synthetic data: both build. Committed real FRED values: Q3 2026 trade deficit ~3.6% of GDP, saving ~18.3%,
+    investment ~22.2%."""
+    real = mvc.Ctx(fred=dh.read_csv(mv.FRED_CSV), source={})
+    for key, section, texts in (
+            ("trade_deficit_gdp", "Dollar & global", ("Trade deficit 3.6% of GDP",)),
+            ("saving_investment_gdp", "Growth", ("Gross saving 18.3% of GDP", "Gross domestic investment 22.2% of GDP"))):
+        c = next(c for c in mv.CHARTS if c.key == key)
+        assert c.section == section and all(i in real.fred.columns for i in c.ids)
+        fig, info = mvc.build(c, _ctx())
+        assert len(fig.data) >= 1 and info["latest"]
+        fig, info = mvc.build(c, real)
+        for text in texts:
+            assert text in info["latest"], info["latest"]
         assert str(info["as_of"].date()) == "2026-07-01"

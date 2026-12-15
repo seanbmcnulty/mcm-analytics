@@ -255,6 +255,14 @@ CHARTS: tuple[Chart, ...] = (
       ("BOGZ1FA106000125Q", "BOGZ1FA796000105Q", "BOGZ1FA105050005Q", "FBGFEEQ027S"),
       dict(cf=("BOGZ1FA106000125Q", "BOGZ1FA796000105Q"), capex=("BOGZ1FA105050005Q", "FBGFEEQ027S"), years=25,
            mode="surplus")),
+    C("saving_investment_gdp", "Growth", "US saving and investment as a share of GDP", "gdp_share",
+      "Gross saving (national saving before depreciation) against gross domestic investment (private plus "
+      "government), both as % of nominal GDP (BEA NIPA, quarterly). Investment above saving is the gap financed by "
+      "borrowing from abroad, which is the other side of the current-account deficit. Added 15 Dec 2026 after an "
+      "EconVitals post on the AI boom and the trade deficit.",
+      ("GSAVE", "GPDI", "A782RC1Q027SBEA", "GDP"),
+      dict(parts=[("Gross saving", (("GSAVE", 1.0),), "q", 1.0),
+                  ("Gross domestic investment", (("GPDI", 1.0), ("A782RC1Q027SBEA", 1.0)), "q", 1.0)], years=26)),
     # --------------------------------------------------------------- Rates & Fed
     C("fedfunds", "Rates & Fed", "Policy rate: fed funds target range and effective rate", "fedrange",
       "The FOMC's target range for the federal funds rate (band) and the effective rate banks actually trade at.",
@@ -290,6 +298,14 @@ CHARTS: tuple[Chart, ...] = (
       "Bars are the month, the line is the 3-month average. Added 9 Dec 2026 after the October trade report.",
       ("BOPGSTB",),
       dict(series="BOPGSTB", mode="level", ma=3, years=3, unit="$bn", scale=1e-3)),
+    C("trade_deficit_gdp", "Dollar & global", "US trade deficit as a share of GDP (goods and services, quarterly)",
+      "gdp_share",
+      "Balance-of-payments deficit on goods and services (Census / BEA), each quarter's three months added and "
+      "annualised, as a % of nominal GDP. Shows the deficit relative to the size of the economy rather than in "
+      "dollars. Added 15 Dec 2026 after an EconVitals post on the trade deficit and the AI-related import boom; "
+      "the data-center-goods split needs detailed Census product data and is not shown.",
+      ("BOPGSTB", "GDP"),
+      dict(parts=[("Trade deficit", (("BOPGSTB", 1.0),), "m", -1e-3)], years=26)),
     C("trade_flows", "Dollar & global", "Trade flows: US exports and imports, % change from a year earlier", "yoy",
       "Year-on-year change in nominal US exports and imports of goods and services (BEA, seasonally adjusted). "
       "Added 9 Dec 2026 after the October trade report.",
