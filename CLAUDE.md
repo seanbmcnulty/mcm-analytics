@@ -1808,3 +1808,12 @@ Added to `page_sections/ecoinometrics.py` (keys `etf_day_streaks`, `recovery_tim
   up; refresh the CSV with `fomc_dots.write_csv(*fomc_dots.fetch_latest())`.
 - `data/etf_flows.csv` topped up with real Farside rows to 11 Dec; `data/fred_DFEDTARU.csv` to 12 Dec (Fed hiked on 9 Dec).
 - Their email's third chart cites "March 2026 meeting" but shows the Dec 2026 hike; we use the Dec 2026 table.
+
+## Deribit relay on Render (15 Dec 2026)
+Cloudflare 403s Deribit for Streamlit Cloud. `lib.deribit.deribit_get` (the one GET point for all Deribit calls) tries Deribit direct,
+then our relay (`relay/app.py`, Render free web service `mcm-deribit-relay`, https://mcm-deribit-relay.onrender.com, root dir `relay`,
+env var `RELAY_TOKEN`), via `lib/deribit_relay.py`. App secrets (st.secrets or env): `DERIBIT_RELAY_URL`, `DERIBIT_RELAY_TOKEN`; with
+neither set it is a no-op. After a 403 the relay is tried first for 5 minutes. Free tier sleeps after ~15 min idle (~50 s wake;
+`_warm` handles it). Relay allowlist is in `relay/app.py` `ALLOWED`: add a method there if the app starts using a new public one.
+`deribit_relay.source_label()` feeds the Block Trades caption and `deribit.diagnostics()`. The recorded copy (lib/block_tape.py,
+snapfallback) remains the last fallback. Render MCP has no delete-service tool; only suspend.

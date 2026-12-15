@@ -22,6 +22,7 @@ from typing import Any
 import requests
 import pandas as pd
 
+from lib import deribit_relay
 from lib.constants import (
     TTL_FAST, TTL_QUICK, TTL_MEDIUM, TTL_LONG, TTL_SLOW,
 )
@@ -321,15 +322,8 @@ def _authenticate(force: bool = False) -> str | None:
         return None
 
 
-def deribit_get(url, params=None, timeout=None, headers=None, **kwargs):
-    """GET a Deribit ``/api/v2`` URL, adding a Bearer token when configured.
-
-    Drop-in for ``requests.get`` so pages that still pass a ``get=`` hook
-    (Daily Shot, VIX vs DVOL) pick this up as the default. Auth failure, or
-    no secrets, means the request is sent unauthenticated — the same as
-    before. A 401 or token error triggers one re-auth and one retry. The
-    token is never attached to the ``/public/auth`` call itself.
-    """
+def _direct_get(url, params, timeout, headers, kwargs):
+    """The original Deribit request: Bearer token when configured, one re-auth retry."""
     hdrs = dict(headers or {})
     token = _authenticate()
     if token and "Authorization" not in hdrs:
@@ -342,6 +336,48 @@ def deribit_get(url, params=None, timeout=None, headers=None, **kwargs):
             hdrs["Authorization"] = f"Bearer {token}"
             resp = _session().get(url, params=params, timeout=timeout or DEFAULT_TIMEOUT,
                                   headers=hdrs, **kwargs)
+    return resp
+
+
+def deribit_get(url, params=None, timeout=None, headers=None, **kwargs):
+    """GET a Deribit ``/api/v2`` URL, adding a Bearer token when configured.
+
+    Drop-in for ``requests.get`` so pages that still pass a ``get=`` hook
+    (Daily Shot, VIX vs DVOL) pick this up as the default. Auth failure, or
+    no secrets, means the request is sent unauthenticated -- the same as
+    before. A 401 or token error triggers one re-auth and one retry. The
+    token is never attached to the ``/public/auth`` call itself.
+
+    Route: Deribit direct; if that is refused (403/451/503, as Cloudflare does to
+    Streamlit Cloud) or unreachable, the same public request via our Render relay
+    (lib/deribit_relay.py) when DERIBIT_RELAY_URL / DERIBIT_RELAY_TOKEN are set. After a
+    refusal the relay is tried first for a few minutes, so calls don't each pay for a
+    failed direct attempt. With no relay configured this is exactly the direct call.
+    """
+    path = deribit_relay.route(url)
+    relay_on = bool(path) and deribit_relay.configured()
+    if relay_on and deribit_relay.prefer_relay():
+        resp = deribit_relay.fetch(path, params, None)
+        if resp is not None:
+            return resp
+    try:
+        resp = _direct_get(url, params, timeout, headers, kwargs)
+    except requests.RequestException:
+        if not relay_on:
+            raise
+        deribit_relay.note_direct_blocked()
+        resp = deribit_relay.fetch(path, params, None)
+        if resp is not None:
+            return resp
+        raise
+    if path:
+        if resp.status_code in deribit_relay.BLOCK_STATUSES and relay_on:
+            deribit_relay.note_direct_blocked()
+            alt = deribit_relay.fetch(path, params, None)
+            if alt is not None:
+                return alt
+        elif resp.status_code == 200:
+            deribit_relay.note_direct_ok()
     return resp
 
 
@@ -435,6 +471,8 @@ def diagnostics() -> str:
             f"API key set but no token (last auth: {_auth_last})")
     last = st.get("reason") or "no request yet"
     extra = " · breaker open" if st.get("breaker_open") else ""
+    src = deribit_relay.source_label()
+    extra += f" · {src}" if src else ""
     return f"{auth}; last call: {last}{extra}"
 
 

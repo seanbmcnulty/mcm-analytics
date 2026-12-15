@@ -572,8 +572,8 @@ def iv_sample(trades: list, tenor: float = IV_TENOR_DAYS, moneyness: float = IV_
 
 def fetch_iv1w_day(day, get=None, timeout: float = 20) -> dict:
     """{"iv": mean of the day's samples, "iv_max": highest sample, "samples": n} for one UTC day."""
-    import requests
-    get = get or requests.get
+    from lib.deribit import deribit_get   # direct, else the Render relay (Cloudflare 403s Streamlit Cloud)
+    get = get or deribit_get
     d0 = pd.Timestamp(day).normalize()
     if d0.tzinfo is None:
         d0 = d0.tz_localize("UTC")

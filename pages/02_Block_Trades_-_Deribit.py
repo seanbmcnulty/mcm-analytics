@@ -29,6 +29,7 @@ import streamlit as st
 from lib import blast, freshness
 from lib import cache as cache_lib
 from lib import deribit
+from lib import deribit_relay
 from lib import block_tape
 from lib import snapfallback
 from lib import spot_fallback
@@ -1447,6 +1448,11 @@ if _taped:
         f"GitHub recorder's copy of real Deribit trades, recorded {_rec_at:%d %b %H:%M} SGT "
         f"(about {_lag} min ago; it updates every 15 minutes). Spot, perp and DVOL lines use the "
         f"recorder's snapshots or free spot candles where Deribit is blocked.")
+
+if not _taped:
+    _src = deribit_relay.source_label()
+    if _src:
+        st.caption(f"Data source: {_src}.")
 
 # Remaining listed underlyings (BTC/ETH-USDC, TRX-USDC): headline only, same size-threshold rule.
 _usdc_raw = currency_trades.get('USDC', pd.DataFrame())
