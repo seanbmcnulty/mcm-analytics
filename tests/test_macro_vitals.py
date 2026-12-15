@@ -233,7 +233,7 @@ def _ctx(meetings=None, drop=()):
         elif sid in ("ICSA", "CCSA", "WALCL", "NFCI"):
             idx = idx_w
         elif sid in ("PAYEMS", "CPIAUCSL", "CPILFESL", "PCEPI", "PCEPILFE", "INDPRO", "RSAFS", "UNRATE", "JTSJOL",
-                     "JTSQUR", "JTSJOR", "BOPGSTB", "BOPTEXP", "BOPTIMP", "JTS1000HIR", "JTS1000TSR", "UNEMPLOY", "LNS12300060", "JTSHIR", "MICH", "EXPINF1YR", "TRMMEANCPIM158SFRBCLE", "MEDCPIM158SFRBCLE", "CUSR0000SAH1", "CUSR0000SETA02") or sid.startswith("IRLT"):
+                     "JTSQUR", "JTSJOR", "BOPGSTB", "BOPTEXP", "BOPTIMP", "JTS1000HIR", "JTS1000TSR", "UNEMPLOY", "LNS12300060", "JTSHIR", "MICH", "EXPINF1YR", "TRMMEANCPIM158SFRBCLE", "MEDCPIM158SFRBCLE", "CUSR0000SAH1", "CUSR0000SETA02", "PPIFIS", "PPIFES", "WPSFD49116", "PPIFDG", "PPIFDS") or sid.startswith("IRLT"):
             idx = idx_m
         else:
             idx = idx_d
@@ -754,3 +754,22 @@ def test_risk_monitor_committed_values_match_briefing():
     c = next(x for x in mv.CHARTS if x.key == "repo_iorb")
     fig, info = mvc.build(c, mvc.Ctx(frame, src, [], "", None))
     assert "-2 bp" in info["latest"]
+
+
+# ------------------------------------------- 15 Dec 2026: EconVitals PPI release charts
+def test_ppi_charts_build():
+    for key, kind, ids in (("ppi_fd_ann", "bars", ("PPIFIS",)), ("ppi_core_ann", "bars", ("PPIFES",)),
+                           ("ppi_trade_ann", "bars", ("WPSFD49116",)),
+                           ("ppi_gs_ann", "bars_pair", ("PPIFDG", "PPIFDS"))):
+        c = next(x for x in mv.CHARTS if x.key == key)
+        assert c.section == "Inflation" and c.kind == kind and c.ids == ids
+        fig, info = mvc.build(c, _ctx())
+        assert len(fig.data) >= 2 and info["latest"] and info["source"]
+    for sid in ("PPIFIS", "PPIFES", "WPSFD49116", "PPIFDG", "PPIFDS"):
+        assert sum(sid in c.ids for c in mv.CHARTS) == 1
+
+
+def test_ppi_committed_csv_has_series():
+    df = dh.read_csv(mv.FRED_CSV)
+    for sid in ("PPIFIS", "PPIFES", "WPSFD49116", "PPIFDG", "PPIFDS"):
+        assert sid in df.columns and df[sid].dropna().index[-1] >= pd.Timestamp("2026-10-01")
