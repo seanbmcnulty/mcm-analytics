@@ -336,6 +336,22 @@ CHARTS: tuple[Chart, ...] = (
       "ICE BofA US High Yield option-adjusted spread over Treasuries, in percentage points "
       "(FRED carries only the last three years of this series).",
       ("BAMLH0A0HYM2",), dict(series=[("BAMLH0A0HYM2", "HY OAS")], years=3, unit=" pp")),
+    C("ebp", "Liquidity & financial conditions", "Credit risk appetite: the excess bond premium", "lines",
+      "Federal Reserve Board's excess bond premium: the part of US corporate bond spreads that default risk does not "
+      "explain, in percentage points. Above zero means investors demand extra pay for credit risk, below zero "
+      "less than usual. Monthly. Added 15 Dec 2026 after the EconVitals Monthly Risk Monitor.",
+      (), dict(series=[("EBP", "Excess bond premium")], years=15, unit=" pp", zero=True,
+               source_note="Federal Reserve Board FEDS Note, excess bond premium (committed CSV)")),
+    C("repo_iorb", "Liquidity & financial conditions", "Funding pressure: overnight repo rate minus the rate on reserves", "spread_bp",
+      "Secured Overnight Financing Rate (SOFR) less the interest rate on reserve balances (IORB), in basis points. "
+      "Above zero, repo borrowers pay more than the Fed pays banks to hold reserves, a sign reserves are getting "
+      "scarce. Daily from IORB's start in July 2021. Added 15 Dec 2026 after the EconVitals Monthly Risk Monitor.",
+      ("SOFR", "IORB"), dict(a="SOFR", b="IORB", years=3, label="SOFR minus IORB")),
+    C("termprem", "Liquidity & financial conditions", "Compensation for holding long bonds: 10-year term premium", "lines",
+      "Kim-Wright estimate of the 10-year Treasury term premium (Federal Reserve Board model), in percentage "
+      "points: the extra yield investors demand for locking money up for ten years. Added 15 Dec 2026 after the "
+      "EconVitals Monthly Risk Monitor, which tracks the New York Fed's similar ACM measure.",
+      ("THREEFYTP10",), dict(series=[("THREEFYTP10", "Term premium")], years=10, unit=" pp", zero=True)),
 )
 
 
@@ -614,4 +630,4 @@ def imports_change_by_country(df: pd.DataFrame, years_apart: int = 2) -> pd.Data
 
 
 # Columns in data/macrovitals_fred.csv that are not FRED series (kept by tools/build_macro_vitals_cache.py).
-EXTRA_CSV_COLS = ("SGS10Y",)     # Singapore 10-year SGS benchmark yield, monthly average (MAS)
+EXTRA_CSV_COLS = ("SGS10Y", "EBP")     # SGS10Y: Singapore 10-year SGS yield, monthly average (MAS); EBP: Fed excess bond premium

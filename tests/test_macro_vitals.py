@@ -150,7 +150,7 @@ def test_chart_list_shape():
     assert len(keys) == len(set(keys)) and 20 <= len(keys) <= 60
     for c in mv.CHARTS:
         assert c.section in mv.SECTIONS and c.kind in mvc.KINDS and c.title and c.caption, c.key
-        if not c.kind.startswith("kalshi") and c.kind != "country_change":   # Census file, not FRED
+        if not c.kind.startswith("kalshi") and c.kind != "country_change" and c.key != "ebp":   # Census file / Fed CSV, not FRED
             assert c.ids, c.key
     assert sum(len(v) for _, v in mv.sections()) == len(mv.CHARTS)
     assert len(mv.fred_ids()) == len(set(mv.fred_ids()))
@@ -242,6 +242,9 @@ def _ctx(meetings=None, drop=()):
     if "SGS10Y" not in drop:      # MAS Singapore 10-year, extra committed column (not a FRED id)
         sg = pd.Series(2 + np.cumsum(rng.normal(0, 0.05, len(idx_m))), index=idx_m)
         df = df.join(sg.rename("SGS10Y"), how="outer")
+    if "EBP" not in drop:         # Fed excess bond premium, extra committed column (not a FRED id)
+        eb = pd.Series(np.cumsum(rng.normal(0, 0.1, len(idx_m))) * 0.2, index=idx_m)
+        df = df.join(eb.rename("EBP"), how="outer")
     for sid in drop:
         df[sid] = np.nan
     ev = [{"event_ticker": f"KXFED-{t}", "markets": [_market(s, p, p) for s, p in
@@ -723,3 +726,31 @@ def test_trade_deficit_and_saving_investment_share_of_gdp_charts_build():
         for text in texts:
             assert text in info["latest"], info["latest"]
         assert str(info["as_of"].date()) == "2026-07-01"
+
+
+# ------------------------------------------- 15 Dec 2026: EconVitals Monthly Risk Monitor charts
+def test_risk_monitor_charts_build():
+    for key, kind in (("ebp", "lines"), ("repo_iorb", "spread_bp"), ("termprem", "lines")):
+        c = next(x for x in mv.CHARTS if x.key == key)
+        assert c.section == "Liquidity & financial conditions" and c.kind == kind
+        fig, info = mvc.build(c, _ctx())
+        assert len(fig.data) >= 1 and info["latest"] and info["source"]
+    assert "EBP" in mv.EXTRA_CSV_COLS and "EBP" not in mv.fred_ids()
+    assert {"SOFR", "IORB", "THREEFYTP10"} <= set(mv.fred_ids())
+
+
+def test_risk_monitor_committed_values_match_briefing():
+    df = dh.read_csv(mv.FRED_CSV)
+    ebp = df["EBP"].dropna()
+    assert abs(ebp.loc["2026-10-01"] - (-0.26)) < 0.006 and abs(ebp.loc["2026-11-01"] - (-0.07)) < 0.006
+    d = ((df["SOFR"] - df["IORB"]) * 100).dropna()
+    assert d.loc["2026-11-10"] == -1 or abs(d.loc["2026-11-10"] + 1) < 0.51
+    assert abs(d.loc["2026-12-11"] + 2) < 0.51
+    ids = tuple(mv.fred_ids())
+    frame, src, _ = dh.fred_frame(ids, mv.FRED_CSV, live=False, extra_csv_cols=mv.EXTRA_CSV_COLS)
+    c = next(x for x in mv.CHARTS if x.key == "ebp")
+    fig, info = mvc.build(c, mvc.Ctx(frame, src, [], "", None))
+    assert "Federal Reserve Board" in info["source"] and "-0.07" in info["latest"]
+    c = next(x for x in mv.CHARTS if x.key == "repo_iorb")
+    fig, info = mvc.build(c, mvc.Ctx(frame, src, [], "", None))
+    assert "-2 bp" in info["latest"]
