@@ -99,6 +99,26 @@ CHARTS: tuple[Chart, ...] = (
       "November. Added 10 Dec 2026 after the November CPI release.",
       ("CUSR0000SETA02",),
       dict(series="CUSR0000SETA02", mode="pct_ann", ma=3, years=3, unit="%", scale=1.0)),
+    C("ppi_fd_ann", "Inflation", "Producer prices: final demand momentum, monthly and 3-month annualised", "bars",
+      "PPI for final demand, the broadest measure of prices received by US producers. Month-on-month change annualised (bars), against the 3-month annualised change (line). "
+      "Added 15 Dec 2026 after the November PPI release.",
+      ("PPIFIS",),
+      dict(series="PPIFIS", mode="pct_ann", ma=3, years=3, unit="%", scale=1.0)),
+    C("ppi_core_ann", "Inflation", "Producer prices excluding food and energy: monthly and 3-month annualised", "bars",
+      "PPI for final demand less foods and energy (core PPI). Month-on-month change annualised (bars), against the 3-month annualised change (line). "
+      "Added 15 Dec 2026 after the November PPI release.",
+      ("PPIFES",),
+      dict(series="PPIFES", mode="pct_ann", ma=3, years=3, unit="%", scale=1.0)),
+    C("ppi_trade_ann", "Inflation", "Producer prices excluding food, energy and trade margins: monthly and 3-month annualised", "bars",
+      "PPI for final demand less foods, energy and trade services, which strips out wholesaler and retailer margins. Month-on-month change annualised (bars), against the 3-month annualised change (line). "
+      "Added 15 Dec 2026 after the November PPI release.",
+      ("WPSFD49116",),
+      dict(series="WPSFD49116", mode="pct_ann", ma=3, years=3, unit="%", scale=1.0)),
+    C("ppi_gs_ann", "Inflation", "Producer prices: goods versus services, monthly annualised", "bars_pair",
+      "PPI final demand for goods and for services, month-on-month change annualised. Goods swing with energy; "
+      "services are steadier. Added 15 Dec 2026 after the November PPI release.",
+      ("PPIFDG", "PPIFDS"),
+      dict(series=[("PPIFDG", "Goods"), ("PPIFDS", "Services")], years=3, unit="%")),
     C("cleveland", "Inflation", "Underlying inflation: Cleveland Fed trimmed-mean and median CPI", "cleveland",
       "Cleveland Fed trimmed-mean and median CPI, which strip out the most extreme price moves. "
       "Lines are 12-month averages of the monthly annualised rates; the faint lines are the monthly rates.",

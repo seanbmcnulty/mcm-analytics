@@ -228,6 +228,25 @@ def k_bars(c, ctx):
     return fig, _info(s.index[-1], _fred_src(ctx, c.ids), f"{_fmt(s.iloc[-1], unit)}{ma_txt}{line_txt} ({when})")
 
 
+def k_bars_pair(c, ctx):
+    """Two price indexes as grouped bars of month-on-month change, annualised."""
+    a = c.args
+    fig = go.Figure()
+    parts, ends = [], []
+    for i, (sid, lab) in enumerate(a["series"]):
+        s = mv.window(mv.pct_annualised(_s(ctx, sid), 1), a["years"])
+        if s.empty:
+            raise NoData(f"{sid}: no data")
+        fig.add_bar(x=s.index, y=s, name=lab, marker_color=PALETTE[i])
+        parts.append(f"{lab} {s.iloc[-1]:.2f}%")
+        ends.append(s.index[-1])
+    fig.update_layout(barmode="group")
+    fig.add_hline(y=0, line=dict(color=MUTED, width=1))
+    style(fig, c.title)
+    fig.update_yaxes(ticksuffix="%")
+    return fig, _info(max(ends), _fred_src(ctx, c.ids), f"{'; '.join(parts)} ({_dstr(max(ends), True)})")
+
+
 def k_gdp_share(c, ctx):
     """Quarterly flows as % of nominal GDP. Monthly series are summed over each full quarter and annualised."""
     a = c.args
@@ -649,7 +668,7 @@ def k_corp_flows(c, ctx):
 
 
 KINDS = {
-         "corp_flows": k_corp_flows, "gdp_share": k_gdp_share,"lines": k_lines, "spread_bp": k_spread_bp, "yoy": k_yoy, "cleveland": k_cleveland, "bars": k_bars, "jolts": k_jolts,
+         "corp_flows": k_corp_flows, "gdp_share": k_gdp_share,"lines": k_lines, "spread_bp": k_spread_bp, "yoy": k_yoy, "cleveland": k_cleveland, "bars": k_bars, "bars_pair": k_bars_pair, "jolts": k_jolts,
          "gdpnow": k_gdpnow, "fedrange": k_fedrange, "g10": k_g10, "kalshi_path": k_kalshi_path,
          "kalshi_next": k_kalshi_next,
          "ratio": k_ratio, "beveridge": k_beveridge, "tightness": k_tightness,
