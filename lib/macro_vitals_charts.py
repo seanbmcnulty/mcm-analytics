@@ -31,6 +31,7 @@ class Ctx:
     revisions_source: str = "none"         # "live" | "csv" | "live+csv" | "none"
     census_country: pd.DataFrame | None = None   # Census goods imports by partner (data_hub.census_country_imports_frame)
     census_country_source: str = "none"          # "live" | "csv" | "none"
+    epop_compare: pd.DataFrame | None = None     # OECD EPOP comparison (data/oecd_epop_compare.csv); None = read it
 
 
 class NoData(ValueError):
@@ -667,12 +668,67 @@ def k_corp_flows(c, ctx):
     return fig, _info(cf.index[-1], _fred_src(ctx, c.ids), latest)
 
 
+EPOP_SRC = ("OECD Labour Force Statistics (employment and population by age and sex, annual); other advanced "
+            "economies = 24 OECD economies re-weighted to the US age mix and averaged by population, committed CSV")
+
+
+def _epop_compare_frame() -> pd.DataFrame:
+    from lib import data_hub
+    p = data_hub.DATA_DIR / mv.EPOP_COMPARE_CSV
+    if not p.exists():
+        return pd.DataFrame()
+    df = pd.read_csv(p)
+    if df.empty or "year" not in df.columns:
+        return pd.DataFrame()
+    df = df.copy()
+    df["year"] = pd.to_numeric(df["year"], errors="coerce")
+    return df.dropna(subset=["year"]).set_index("year").sort_index()
+
+
+def k_epop_compare(c, ctx):
+    """Annual employment-population ratio: US vs other advanced economies (lines) and their gap (bars)."""
+    a = c.args
+    g = a["group"]
+    df = ctx.epop_compare if ctx.epop_compare is not None else _epop_compare_frame()
+    us_col, oa_col = f"us_{g}", f"oae_{g}"
+    if df is None or df.empty or us_col not in df.columns:
+        raise NoData("OECD employment-population comparison: no data")
+    d = df[[us_col, oa_col]].apply(pd.to_numeric, errors="coerce").dropna()
+    d = d[d.index >= a.get("start", d.index.min())]
+    if d.empty:
+        raise NoData("OECD employment-population comparison: no data in range")
+    gap = d[us_col] - d[oa_col]
+    years = [int(y) for y in d.index]
+    fig = make_subplots(specs=[[{"secondary_y": True}]])
+    fig.add_bar(x=years, y=gap, name="US minus others (pp, right)", marker_color="rgba(150,150,150,0.45)",
+                hovertemplate="%{x}: %{y:+.1f} pp<extra></extra>", secondary_y=True)
+    fig.add_hline(y=0, line=dict(color=MUTED, width=1), secondary_y=True)
+    fig.add_scatter(x=years, y=d[us_col], name="United States", mode="lines",
+                    line=dict(color=NEG, width=2.4), hovertemplate="%{x}: %{y:.1f}%<extra>US</extra>")
+    fig.add_scatter(x=years, y=d[oa_col], name="Other advanced economies", mode="lines",
+                    line=dict(color=PALETTE[0], width=2.4),
+                    hovertemplate="%{x}: %{y:.1f}%<extra>Other advanced economies</extra>")
+    style(fig, c.title)
+    fig.update_yaxes(ticksuffix="%", secondary_y=False,
+                     title_text="Percent of women aged 25-54" if g == "w2554" else "Percent of population aged 15+")
+    fig.update_yaxes(ticksuffix=" pp", showgrid=False, secondary_y=True, title_text="US minus others")
+    fig.update_layout(hovermode="x unified", legend=dict(orientation="h", y=-0.18))
+    last = int(d.index[-1])
+    prev = d.index[-2] if len(d) > 1 else None
+    def chg(col):
+        return f" ({d[col].loc[prev]:.1f}% in {int(prev)})" if prev is not None else ""
+    latest = (f"{last}: US {d[us_col].iloc[-1]:.1f}%{chg(us_col)}; other advanced economies "
+              f"{d[oa_col].iloc[-1]:.1f}%{chg(oa_col)}; gap {gap.iloc[-1]:+.1f} pp")
+    return fig, _info(pd.Timestamp(last, 12, 31), EPOP_SRC, latest)
+
+
 KINDS = {
          "corp_flows": k_corp_flows, "gdp_share": k_gdp_share,"lines": k_lines, "spread_bp": k_spread_bp, "yoy": k_yoy, "cleveland": k_cleveland, "bars": k_bars, "bars_pair": k_bars_pair, "jolts": k_jolts,
          "gdpnow": k_gdpnow, "fedrange": k_fedrange, "g10": k_g10, "kalshi_path": k_kalshi_path,
          "kalshi_next": k_kalshi_next,
          "ratio": k_ratio, "beveridge": k_beveridge, "tightness": k_tightness,
          "cycles": k_cycles, "revisions": k_revisions,
+         "epop_compare": k_epop_compare,
          "country_change": k_country_change}
 
 

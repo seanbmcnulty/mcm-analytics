@@ -34,6 +34,7 @@ FRED_CSV = "macrovitals_fred.csv"
 CSV_START = "2000-01-01"
 # Series kept in the committed CSV from their first observation (charts that need the long history).
 FULL_HISTORY = ("OPHNFB", "PAYEMS")
+EPOP_COMPARE_CSV = "oecd_epop_compare.csv"   # OECD LFS rebuild, tools/build_oecd_epop_compare.py
 # NBER business-cycle peak quarters since 1948 (https://www.nber.org/research/data/us-business-cycle-expansions-and-contractions).
 # Productivity growth is measured peak to peak so each cycle has a whole expansion and recession.
 NBER_PEAKS = ("1948Q4", "1953Q2", "1957Q3", "1960Q2", "1969Q4", "1973Q4", "1980Q1", "1990Q3",
@@ -207,6 +208,25 @@ CHARTS: tuple[Chart, ...] = (
       "People still drawing unemployment insurance after their first week (seasonally adjusted, weekly). "
       "Rising levels with low layoffs mean job losers are taking longer to find work.",
       ("CCSA",), dict(series=[("CCSA", "Continuing claims")], years=3, unit="k", scale=1e-3, ma=4)),
+    C("epop_15plus_intl", "Labor",
+      "Share of adults in work: United States vs other advanced economies, ages 15 and over", "epop_compare",
+      "Employment-population ratio, annual: people aged 15 and over with a job as a % of the population aged 15 "
+      "and over. The comparison line covers the 24 other advanced OECD economies; each is re-weighted to the US "
+      "age and sex mix so that different age structures do not drive the gap, then averaged by population. "
+      "Before 1994 not every country reports, so earlier years are chain-linked on the countries that do. "
+      "Bars (right axis) show the US minus the other advanced economies, in percentage points. Annual, OECD "
+      "labour force statistics. Added 16 Dec 2026 after an EconVitals Morning Note on US and international "
+      "employment rates.",
+      (), dict(group="15plus", start=1975)),
+    C("epop_women_2554_intl", "Labor",
+      "Prime-age women in work: United States vs other advanced economies, ages 25-54", "epop_compare",
+      "Employment-population ratio, annual: women aged 25-54 with a job as a % of women aged 25-54. The "
+      "comparison line covers the 24 other advanced OECD economies, each re-weighted to the US age mix within "
+      "the group and averaged by population. Shown from 1994, when all 24 economies report; earlier years would "
+      "rest on chain-linking a changing set of countries. Bars (right axis) show the US minus the other advanced "
+      "economies, in percentage points. Annual, OECD labour force statistics. Added 16 Dec 2026 after an "
+      "EconVitals Morning Note on US and international employment rates.",
+      (), dict(group="w2554", start=1994)),
     # --------------------------------------------------------------------- Growth
     C("gdp", "Growth", "Economic growth: real GDP, quarter on quarter annualised", "bars",
       "Real GDP growth, annualised quarterly rate (BEA), with the average of the last four quarters as a line "
