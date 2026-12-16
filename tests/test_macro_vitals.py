@@ -751,12 +751,20 @@ def test_risk_monitor_committed_values_match_briefing():
     assert abs(d.loc["2026-12-11"] + 2) < 0.51
     ids = tuple(mv.fred_ids())
     frame, src, _ = dh.fred_frame(ids, mv.FRED_CSV, live=False, extra_csv_cols=mv.EXTRA_CSV_COLS)
+    # The "latest" captions follow the newest committed observation, which moves with every daily-data
+    # commit (e.g. SOFR minus IORB went from -2 bp on 11 Dec 2026 to -1 bp on 14 Dec 2026). So check each
+    # caption against the committed CSV's own latest value and date, plus a plausible range.
     c = next(x for x in mv.CHARTS if x.key == "ebp")
     fig, info = mvc.build(c, mvc.Ctx(frame, src, [], "", None))
-    assert "Federal Reserve Board" in info["source"] and "-0.07" in info["latest"]
+    assert "Federal Reserve Board" in info["source"]
+    assert ebp.index[-1] >= pd.Timestamp("2026-11-01") and -3 < ebp.iloc[-1] < 3
+    assert info["latest"] == f"Excess bond premium {ebp.iloc[-1]:.2f} pp ({ebp.index[-1]:%b %Y})", info["latest"]
+    assert pd.Timestamp(info["as_of"]) == ebp.index[-1]
     c = next(x for x in mv.CHARTS if x.key == "repo_iorb")
     fig, info = mvc.build(c, mvc.Ctx(frame, src, [], "", None))
-    assert "-2 bp" in info["latest"]
+    assert d.index[-1] >= pd.Timestamp("2026-12-11") and -50 < d.iloc[-1] < 100   # bp
+    assert info["latest"] == f"SOFR minus IORB {d.iloc[-1]:+.0f} bp ({d.index[-1]:%d %b %Y})", info["latest"]
+    assert pd.Timestamp(info["as_of"]) == d.index[-1]
 
 
 # ------------------------------------------- 15 Dec 2026: EconVitals PPI release charts

@@ -62,7 +62,11 @@ def test_free_data_substitute_fallbacks():
         s = fr.df[sid].dropna()
         assert s.index[-1] >= pd.Timestamp(day), (sid, s.index[-1])
         assert pd.Timestamp(day) in s.index, sid
-        assert abs(s.loc[pd.Timestamp(day)] - val) <= 0.001, (sid, s.loc[pd.Timestamp(day)], val)
+        got = s.loc[pd.Timestamp(day)]
+        # Statistical agencies revise past months (e.g. the OECD/FRED China imports value for Sep 2026
+        # moved from 291,540.4m to 291,542.4m on 16 Dec 2026), so allow a small relative drift (0.5%);
+        # a wrong series, unit or scale is still caught.
+        assert abs(got - val) <= max(0.001, 0.005 * abs(val)), (sid, got, val)
     # NAR existing-home sales is a short FRED window
     n = fr.df["EXHOSLUSM495S"].dropna().shape[0]
     assert 12 <= n <= 14
