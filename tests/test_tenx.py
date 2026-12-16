@@ -434,5 +434,15 @@ def test_dec14_kickoff_recorded_as_already_had():
     assert tenx.has_post("2026-12-14", title)
     skips = tenx.skipped_by_post()[tenx.post_id("2026-12-14", title)]
     assert len(skips) == 1 and skips[0].outcome == "already_had"
-    assert tenx.SKIPPED[0].post_date == "2026-12-14"
+    assert any(x.post_date == "2026-12-14" for x in tenx.SKIPPED)
     assert any(c.key == "crypto_cap_volume" for c in tenx.REGISTRY)   # the chart it duplicates is on the page
+
+
+# ---------------------------------------------------------- 15 Dec 2026 post
+def test_dec15_post_recorded_as_no_free_chart():
+    title = "The Force Behind Bitcoin's Collapse, and Why Its Turn Could Spark the Next Rally"
+    assert tenx.has_post("2026-12-15", title)
+    skips = tenx.skipped_by_post()[tenx.post_id("2026-12-15", title)]
+    assert len(skips) == 1 and skips[0].outcome == "no_free_chart"
+    assert tenx.SKIPPED[0].post_date == "2026-12-15"
+    assert not any(c.post_date == "2026-12-15" for c in tenx.REGISTRY)

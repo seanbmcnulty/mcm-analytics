@@ -246,6 +246,15 @@ REGISTRY: tuple[TenXChart, ...] = (
 
 SKIPPED: tuple[TenXSkip, ...] = (
     TenXSkip(
+        post_title="The Force Behind Bitcoin's Collapse, and Why Its Turn Could Spark the Next Rally",
+        post_date="2026-12-15",
+        post_url=("https://update.10xresearch.com/p/"
+                  "the-force-behind-bitcoin-s-collapse-and-why-its-turn-could-spark-the-next-rally"),
+        outcome="no_free_chart",
+        reason=("The free part is a few introductory paragraphs with no chart; the rest of the post, "
+                "including its charts, is for paying subscribers."),
+    ),
+    TenXSkip(
         post_title="10x Weekly Crypto Kickoff \u2013 Bitcoin's Capitulation Is Over. Has the Recovery Begun?",
         post_date="2026-12-14",
         post_url=("https://update.10xresearch.com/p/"
