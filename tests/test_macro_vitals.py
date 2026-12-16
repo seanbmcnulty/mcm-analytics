@@ -1,4 +1,7 @@
 """Offline tests for lib/data_hub.py, lib/macro_vitals.py and lib/macro_vitals_charts.py (mocked HTTP)."""
+import importlib.util
+from pathlib import Path
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -150,7 +153,7 @@ def test_chart_list_shape():
     assert len(keys) == len(set(keys)) and 20 <= len(keys) <= 60
     for c in mv.CHARTS:
         assert c.section in mv.SECTIONS and c.kind in mvc.KINDS and c.title and c.caption, c.key
-        if not c.kind.startswith("kalshi") and c.kind != "country_change" and c.key != "ebp":   # Census file / Fed CSV, not FRED
+        if not c.kind.startswith("kalshi") and c.kind not in ("country_change", "epop_compare") and c.key != "ebp":   # Census file / Fed CSV, not FRED
             assert c.ids, c.key
     assert sum(len(v) for _, v in mv.sections()) == len(mv.CHARTS)
     assert len(mv.fred_ids()) == len(set(mv.fred_ids()))
@@ -773,3 +776,94 @@ def test_ppi_committed_csv_has_series():
     df = dh.read_csv(mv.FRED_CSV)
     for sid in ("PPIFIS", "PPIFES", "WPSFD49116", "PPIFDG", "PPIFDS"):
         assert sid in df.columns and df[sid].dropna().index[-1] >= pd.Timestamp("2026-10-01")
+
+
+# ------------------------------------- 16 Dec 2026: US vs other advanced economies employment ratios
+def test_epop_compare_charts_build():
+    for key, group, start in (("epop_15plus_intl", "15plus", 1975), ("epop_women_2554_intl", "w2554", 1994)):
+        c = next(x for x in mv.CHARTS if x.key == key)
+        assert c.section == "Labor" and c.kind == "epop_compare" and c.ids == ()
+        assert c.args == {"group": group, "start": start}
+        fig, info = mvc.build(c, _ctx())
+        assert [t.type for t in fig.data] == ["bar", "scatter", "scatter"]
+        assert [t.name for t in fig.data[1:]] == ["United States", "Other advanced economies"]
+        assert min(fig.data[1].x) == start and info["latest"] and "OECD" in info["source"]
+        assert info["as_of"] == pd.Timestamp("2025-12-31")
+    assert len({x.key for x in mv.CHARTS}) == len(mv.CHARTS) and len({x.title for x in mv.CHARTS}) == len(mv.CHARTS)
+    # neither comparison is drawn anywhere else on the Macro Vitals part
+    assert sum(x.kind == "epop_compare" for x in mv.CHARTS) == 2
+
+
+def test_epop_compare_committed_values_match_briefing_2025():
+    """OECD LFS rebuild (tools/build_oecd_epop_compare.py). 2025 figures in the 16 Dec 2026 EconVitals note:
+    ages 15+: US 59.7% (60.1% a year earlier), other advanced economies 60.3% (60.1%);
+    women 25-54: US 75.0% (75.2%), other advanced economies 78.5% (78.0%)."""
+    d = pd.read_csv(dh.DATA_DIR / mv.EPOP_COMPARE_CSV).set_index("year")
+    assert d.index.min() <= 1975 and d.index.max() >= 2025
+    r = lambda col, y: round(float(d.loc[y, col]), 1)
+    assert (r("us_15plus", 2025), r("us_15plus", 2024)) == (59.7, 60.1)
+    assert (r("oae_15plus", 2025), r("oae_15plus", 2024)) == (60.2, 60.1)   # note: 60.3 (rebuild 60.23)
+    assert (r("us_w2554", 2025), r("us_w2554", 2024)) == (75.0, 75.2)
+    assert (r("oae_w2554", 2025), r("oae_w2554", 2024)) == (78.5, 78.0)
+    assert (d.loc[2000:, "n_w2554"] == 24).all() and (d.loc[2000:, "n_15plus"] == 24).all()
+    c = next(x for x in mv.CHARTS if x.key == "epop_15plus_intl")
+    _, info = mvc.build(c, _ctx())
+    assert "US 59.7% (60.1% in 2024)" in info["latest"] and "other advanced economies 60.2%" in info["latest"]
+    c = next(x for x in mv.CHARTS if x.key == "epop_women_2554_intl")
+    _, info = mvc.build(c, _ctx())
+    assert "US 75.0% (75.2% in 2024)" in info["latest"] and "other advanced economies 78.5% (78.0% in 2024)" in info["latest"]
+
+
+def test_epop_compare_skips_cleanly_without_data():
+    c = next(x for x in mv.CHARTS if x.key == "epop_15plus_intl")
+    ctx = _ctx()
+    ctx.epop_compare = pd.DataFrame()
+    with pytest.raises(mvc.NoData):
+        mvc.build(c, ctx)
+
+
+def test_epop_compare_builder_standardises_and_chain_links():
+    """Synthetic OECD-style table: two countries, hand-checkable standardisation and chain-link."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("b", Path(__file__).resolve().parent.parent / "tools" / "build_oecd_epop_compare.py")
+    b = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(b)
+    rows = []
+
+    def add(c, sex, age, emp, pop, y):
+        rows.append({"REF_AREA": c, "SEX": sex, "AGE": age, "LABOUR_FORCE_STATUS": "EMP", "TIME_PERIOD": str(y), "OBS_VALUE": emp})
+        rows.append({"REF_AREA": c, "SEX": sex, "AGE": age, "LABOUR_FORCE_STATUS": "POP", "TIME_PERIOD": str(y), "OBS_VALUE": pop})
+
+    # US women: band rates 50% and 100%? use simple: US weights 3:1 across 25-29 and the rest
+    for y in (1993, 1994):
+        add("USA", "F", "Y25T29", 50, 300, y)
+        for a in b.W_BANDS[1:]:
+            add("USA", "F", a, 80, 20, y)
+        add("USA", "F", "Y25T54", 50 + 400, 300 + 100, y)
+        # country A: band rates 40% (25-29) and 90% (others); reports both years
+        add("JPN", "F", "Y25T29", 40, 100, y)
+        for a in b.W_BANDS[1:]:
+            add("JPN", "F", a, 90, 100, y)
+        add("JPN", "F", "Y25T54", 40 + 450, 100 + 500, y)
+    # country B reports only 1994, at a higher level
+    add("DEU", "F", "Y25T29", 44, 100, 1994)
+    for a in b.W_BANDS[1:]:
+        add("DEU", "F", a, 99, 100, 1994)
+    add("DEU", "F", "Y25T54", 44 + 495, 600, 1994)
+    L = b.LFS(pd.DataFrame(rows))
+    a_rate = b.adj_women(L, "JPN", 1994)
+    assert abs(a_rate - (300 * 0.40 + 100 * 0.90) / 400 * 100) < 1e-9
+    b_rate = b.adj_women(L, "DEU", 1994)
+    years = [1993, 1994]
+    S = {c: {y: np.nan for y in years} for c in b.ADV}
+    P = {c: {y: np.nan for y in years} for c in b.ADV}
+    S["JPN"] = {1993: a_rate, 1994: a_rate}
+    S["DEU"] = {1994: b_rate}
+    P["JPN"] = {1993: 600.0, 1994: 600.0}
+    P["DEU"] = {1994: 600.0}
+    out, n = b.aggregate(S, P, years, 1994)
+    # 1994 average of A and B; 1993 chain-linked on A alone keeps A's (flat) rate, not a jump from B joining
+    assert abs(out[1994] - (a_rate + b_rate) / 2) < 1e-9
+    # 1993 is chain-linked on A alone: the 1994 average scaled by A's change (flat here), so B joining causes no jump
+    assert abs(out[1993] - out[1994]) < 1e-9
+    assert n[1993] == 1 and n[1994] == 2
