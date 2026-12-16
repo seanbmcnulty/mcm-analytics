@@ -150,7 +150,7 @@ def test_run_parallel_returns_results_and_exceptions():
 # ------------------------------------------------------------ macro_vitals
 def test_chart_list_shape():
     keys = [c.key for c in mv.CHARTS]
-    assert len(keys) == len(set(keys)) and 20 <= len(keys) <= 60
+    assert len(keys) == len(set(keys)) and 20 <= len(keys) <= 70
     for c in mv.CHARTS:
         assert c.section in mv.SECTIONS and c.kind in mvc.KINDS and c.title and c.caption, c.key
         if not c.kind.startswith("kalshi") and c.kind not in ("country_change", "epop_compare") and c.key != "ebp":   # Census file / Fed CSV, not FRED
@@ -236,7 +236,7 @@ def _ctx(meetings=None, drop=()):
         elif sid in ("ICSA", "CCSA", "WALCL", "NFCI"):
             idx = idx_w
         elif sid in ("PAYEMS", "CPIAUCSL", "CPILFESL", "PCEPI", "PCEPILFE", "INDPRO", "RSAFS", "UNRATE", "JTSJOL",
-                     "JTSQUR", "JTSJOR", "BOPGSTB", "BOPTEXP", "BOPTIMP", "JTS1000HIR", "JTS1000TSR", "UNEMPLOY", "LNS12300060", "JTSHIR", "MICH", "EXPINF1YR", "TRMMEANCPIM158SFRBCLE", "MEDCPIM158SFRBCLE", "CUSR0000SAH1", "CUSR0000SETA02", "PPIFIS", "PPIFES", "WPSFD49116", "PPIFDG", "PPIFDS") or sid.startswith("IRLT"):
+                     "JTSQUR", "JTSJOR", "BOPGSTB", "BOPTEXP", "BOPTIMP", "JTS1000HIR", "JTS1000TSR", "UNEMPLOY", "LNS12300060", "JTSHIR", "MICH", "EXPINF1YR", "TRMMEANCPIM158SFRBCLE", "MEDCPIM158SFRBCLE", "CUSR0000SAH1", "CUSR0000SETA02", "PPIFIS", "PPIFES", "WPSFD49116", "PPIFDG", "PPIFDS", "RSXFS", "RSNSR", "RSFSDP", "RSMVPD", "RSGASS") or sid.startswith("IRLT"):
             idx = idx_m
         else:
             idx = idx_d
@@ -867,3 +867,55 @@ def test_epop_compare_builder_standardises_and_chain_links():
     # 1993 is chain-linked on A alone: the 1994 average scaled by A's change (flat here), so B joining causes no jump
     assert abs(out[1993] - out[1994]) < 1e-9
     assert n[1993] == 1 and n[1994] == 2
+
+
+# ------------------------------------- 16 Dec 2026: EconVitals retail sales release charts
+RETAIL_NEW = (("retail_momentum", "bars", ("RSAFS",)), ("retail_ex_food_momentum", "bars", ("RSXFS",)),
+              ("retail_categories_yoy", "yoy", ("RSNSR", "RSFSDP", "RSMVPD", "RSGASS")))
+
+
+def test_retail_sales_charts_registered_once_and_build():
+    by = {c.key: c for c in mv.CHARTS}
+    for key, kind, ids in RETAIL_NEW:
+        c = by[key]
+        assert c.section == "Growth" and c.kind == kind and c.ids == ids
+        fig, info = mvc.build(c, _ctx())
+        assert len(fig.data) >= 2 and info["latest"] and info["source"], key
+    assert [t.type for t in mvc.build(by["retail_momentum"], _ctx())[0].data] == ["bar", "scatter"]
+    assert [t.type for t in mvc.build(by["retail_ex_food_momentum"], _ctx())[0].data] == ["bar", "scatter"]
+    assert sum(t.name in {lab for _, lab in by["retail_categories_yoy"].args["series"]}
+               for t in mvc.build(by["retail_categories_yoy"], _ctx())[0].data) == 4
+    assert len({c.key for c in mv.CHARTS}) == len(mv.CHARTS) and len({c.title for c in mv.CHARTS}) == len(mv.CHARTS)
+    # page-wide de-duplication: the category series are drawn only here; RSAFS is shared only with the
+    # existing 12-month-change chart (a different measure: y/y, not annualised monthly momentum)
+    for sid in ("RSXFS", "RSNSR", "RSFSDP", "RSMVPD", "RSGASS"):
+        assert sum(sid in c.ids for c in mv.CHARTS) == 1, sid
+    assert sorted(c.key for c in mv.CHARTS if "RSAFS" in c.ids) == ["retail", "retail_momentum"]
+
+
+def test_retail_sales_committed_values_match_november_release():
+    """Committed real FRED values, November 2026: RSAFS 1-month annualised +0.07% (plain m/m +0.01%), 3-month
+    annualised 4.5% (10.7% in October, 2.5% a year earlier), 6.2% y/y; RSXFS 1-month annualised -1.3%, 3-month
+    3.8% (2.6% a year earlier); y/y nonstore 11.7%, food services 7.8%, motor vehicles 0.9%, gasoline 19.5%."""
+    df = dh.read_csv(mv.FRED_CSV)
+    nov = pd.Timestamp("2026-11-01")
+    for sid in ("RSAFS", "RSXFS", "RSNSR", "RSFSDP", "RSMVPD", "RSGASS"):
+        assert df[sid].dropna().index[-1] == nov, sid
+    r = lambda x: round(float(x), 1)  # noqa: E731
+    a1 = lambda sid: mv.pct_annualised(df[sid], 1)  # noqa: E731
+    a3 = lambda sid: mv.pct_annualised(df[sid], 3)  # noqa: E731
+    assert r(a1("RSAFS").loc[nov]) == 0.1 and r((df["RSAFS"].dropna().pct_change() * 100).loc[nov]) == 0.0
+    assert (r(a3("RSAFS").loc[nov]), r(a3("RSAFS").loc["2026-10-01"]), r(a3("RSAFS").loc["2025-11-01"])) == (4.5, 10.7, 2.5)
+    assert r(mv.yoy(df["RSAFS"]).loc[nov]) == 6.2
+    assert (r(a1("RSXFS").loc[nov]), r(a3("RSXFS").loc[nov]), r(a3("RSXFS").loc["2025-11-01"])) == (-1.3, 3.8, 2.6)
+    assert tuple(r(mv.yoy(df[s]).loc[nov]) for s in ("RSNSR", "RSFSDP", "RSMVPD", "RSGASS")) == (11.7, 7.8, 0.9, 19.5)
+    by = {c.key: c for c in mv.CHARTS}
+    real = mvc.Ctx(df, {i: "csv" for i in df.columns})
+    _, info = mvc.build(by["retail_momentum"], real)
+    assert "0.07%" in info["latest"] and "4.52%" in info["latest"] and "Nov 2026" in info["latest"], info["latest"]
+    _, info = mvc.build(by["retail_ex_food_momentum"], real)
+    assert "-1.30%" in info["latest"] and "3.77%" in info["latest"], info["latest"]
+    _, info = mvc.build(by["retail_categories_yoy"], real)
+    for txt in ("Nonstore (online) 11.7%", "Food services and drinking places 7.8%", "Motor vehicles and parts 0.9%",
+                "Gasoline stations 19.5%"):
+        assert txt in info["latest"], info["latest"]

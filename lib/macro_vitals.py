@@ -243,6 +243,26 @@ CHARTS: tuple[Chart, ...] = (
     C("retail", "Growth", "Consumer demand: retail and food services sales (% y/y)", "yoy",
       "Year-on-year change in nominal retail and food services sales (Census).",
       ("RSAFS",), dict(series=[("RSAFS", "Retail sales")], years=8, target=None)),
+    C("retail_momentum", "Growth", "Retail sales momentum: monthly and 3-month annualised rates", "bars",
+      "Census retail and food services sales (nominal, seasonally adjusted). Month-on-month change at an annual "
+      "rate (bars), against the 3-month annualised change (line), so a single noisy month can be read against the "
+      "recent trend. The 1-month bars are annualised, not the plain monthly percent change in the Census release. "
+      "Added 16 Dec 2026 after the November retail sales release.",
+      ("RSAFS",),
+      dict(series="RSAFS", mode="pct_ann", ma=3, years=3, unit="%", scale=1.0)),
+    C("retail_ex_food_momentum", "Growth", "Store sales excluding restaurants: monthly and 3-month annualised rates", "bars",
+      "Census retail trade sales excluding food services and drinking places (nominal, seasonally adjusted), i.e. "
+      "goods bought in stores and online without restaurants and bars. Month-on-month change at an annual rate "
+      "(bars), against the 3-month annualised change (line). Added 16 Dec 2026 after the November retail sales release.",
+      ("RSXFS",),
+      dict(series="RSXFS", mode="pct_ann", ma=3, years=3, unit="%", scale=1.0)),
+    C("retail_categories_yoy", "Growth", "Where spending grows: online, restaurants, autos and gasoline sales (% y/y)", "yoy",
+      "Year-on-year change in nominal sales (Census, seasonally adjusted) for nonstore retailers (mostly online), "
+      "food services and drinking places, motor vehicle and parts dealers, and gasoline stations. Gasoline sales "
+      "move with pump prices as well as volumes. Added 16 Dec 2026 after the November retail sales release.",
+      ("RSNSR", "RSFSDP", "RSMVPD", "RSGASS"),
+      dict(series=[("RSNSR", "Nonstore (online)"), ("RSFSDP", "Food services and drinking places"),
+                   ("RSMVPD", "Motor vehicles and parts"), ("RSGASS", "Gasoline stations")], years=8, target=None)),
     C("productivity_q", "Growth", "Output per hour: US productivity growth, quarterly (annualised) and over four quarters",
       "bars",
       "Nonfarm business output per hour (BLS): growth in each quarter at an annual rate (bars) and the change from "
