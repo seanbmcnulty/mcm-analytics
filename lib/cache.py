@@ -32,7 +32,10 @@ from datetime import datetime, timezone
 
 import streamlit as st
 
-from lib import deribit, history, ibit, surface
+# history / surface / ibit (and the scipy they pull in) are imported only when a refresh is
+# clicked, so pages that merely show the refresh button (MCM Macro Charts, Home, ...) do not
+# pay for them on a cold start.
+from lib import deribit
 
 # Whole Home→MCM Bot→Block Trades→TBRV Telegram pipeline should finish well
 # under this; if a step dies mid-switch_page the flag would otherwise stick
@@ -47,6 +50,8 @@ def clear_all_caches() -> None:
         st.cache_data.clear()
     except Exception:
         pass
+    from lib import history, ibit, surface
+
     deribit.clear_cache()
     surface.clear_cache()
     history.clear_cache()

@@ -220,12 +220,35 @@ def merge_live_csv(live: dict, csv: pd.DataFrame, names) -> tuple[pd.DataFrame, 
     return df, source
 
 
+# Parsed committed CSVs, keyed by (path, mtime_ns, size). A cold MCM Macro Charts load reads
+# macrovitals_fred.csv, dailyshot_prices.csv, dailyshot_fred.csv and others twice (once for the
+# first draw, once in the background live top-up), so the second read is served from here.
+# A changed file (new commit, daily-data Action) has a new mtime/size and is parsed again.
+_CSV_CACHE: dict = globals().setdefault("_CSV_CACHE", {})
+_CSV_CACHE_LOCK: threading.Lock = globals().setdefault("_CSV_CACHE_LOCK", threading.Lock())
+_CSV_CACHE_MAX = 32
+
+
 def read_csv(name: str, data_dir: Path | None = None) -> pd.DataFrame:
     p = (data_dir or DATA_DIR) / name
-    if not p.exists():
+    try:
+        stt = p.stat()
+    except OSError:
         return pd.DataFrame().rename_axis("date")
+    key = (str(p), stt.st_mtime_ns, stt.st_size)
+    with _CSV_CACHE_LOCK:
+        hit = _CSV_CACHE.get(key)
+    if hit is not None:
+        return hit.copy()
     df = pd.read_csv(p, parse_dates=["date"]).set_index("date").sort_index()
-    return df.apply(pd.to_numeric, errors="coerce")
+    df = df.apply(pd.to_numeric, errors="coerce")
+    with _CSV_CACHE_LOCK:
+        for k in [k for k in _CSV_CACHE if k[0] == str(p)]:
+            del _CSV_CACHE[k]          # older versions of the same file
+        if len(_CSV_CACHE) >= _CSV_CACHE_MAX:
+            _CSV_CACHE.pop(next(iter(_CSV_CACHE)))
+        _CSV_CACHE[key] = df
+    return df.copy()
 
 
 # ----------------------------------------------------------- plain fetchers
