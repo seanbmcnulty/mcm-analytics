@@ -7,7 +7,7 @@ separate sidebar pages, one per section, to cut the memory each page load uses:
 13 Macro Vitals, 16 Daily Shot, 17 Ecoinometrics, 18 Bitcoin On-Chain and
 19 10x Research. The other pages keep their file names and URLs.
 
-Bitcoin realized profit and loss as a share of realized cap over the last 4 years, with price, realized price, all-time highs and the halving (BGeometrics, CoinMetrics).
+Bitcoin realized profit and loss as a share of realized cap (last 4 years), MVRV and MVRV Z-score with NUPL, Puell Multiple, exchange supply and 30-day net flow, hashrate with Hash Ribbons and difficulty, and holder-cohort charts (BGeometrics, CoinMetrics, mempool.space).
 
 This page sets the page config and the heading, then runs
 page_sections/btc_onchain.py in a fresh namespace every rerun, exactly as the

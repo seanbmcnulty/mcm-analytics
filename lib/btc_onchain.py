@@ -216,3 +216,340 @@ def frame_stats(df: pd.DataFrame) -> dict:
                   above_ref_days=int((pl["loss_pct"] > REF_LEVEL).sum()),
                   gap_days=list(df.index[df["loss_pct"].isna()]))
     return st
+
+
+# =========================================================== extended on-chain set (17 Dec 2026)
+# Sean approved the Bitcoin On-Chain shortlist on 17 Dec 2026: MVRV & MVRV Z-score (with NUPL),
+# Puell Multiple, exchange supply & 30-day net flow, hashrate / Hash Ribbons / difficulty, plus the
+# optional BGeometrics holder-cohort charts. CoinMetrics Community data is committed as
+# data/btc_onchain_coinmetrics.csv (free Community data, fine to keep in the repo) so a cold load draws
+# every CoinMetrics chart at once; the live fetch tops it up in the background. BGeometrics stays
+# live-only and in memory: nothing from it is ever written to disk or committed.
+from pathlib import Path
+
+DATA_DIR = Path(__file__).resolve().parent.parent / "data"
+CM_CSV = "btc_onchain_coinmetrics.csv"
+CM_WIDE_METRICS = ("PriceUSD", "CapMVRVCur", "CapMrktCurUSD", "SplyCur", "HashRate", "IssTotUSD",
+                   "SplyExNtv", "FlowInExNtv", "FlowOutExNtv")
+CM_WIDE_START = "2009-01-03"
+CM_CORE = ("PriceUSD", "CapMVRVCur", "CapMrktCurUSD", "SplyCur")   # published a day later than the rest
+MEMPOOL_ADJ_URL = "https://mempool.space/api/v1/mining/difficulty-adjustments/all"
+MEMPOOL_NEXT_URL = "https://mempool.space/api/v1/difficulty-adjustment"
+
+
+def parse_coinmetrics_wide(rows: list) -> pd.DataFrame:
+    """CoinMetrics data rows -> DataFrame indexed by date with the CM_WIDE_METRICS columns (floats, NaN if absent)."""
+    cols = list(CM_WIDE_METRICS)
+    if not rows:
+        return pd.DataFrame(columns=cols, index=pd.DatetimeIndex([], name="date"), dtype=float)
+    df = pd.DataFrame(rows)
+    idx = pd.to_datetime(df["time"], utc=True).dt.tz_localize(None).dt.normalize()
+    out = pd.DataFrame({c: pd.to_numeric(df[c], errors="coerce") if c in df else np.nan for c in cols})
+    out.index = pd.DatetimeIndex(idx, name="date")
+    out = out[~out.index.duplicated(keep="last")].sort_index()
+    return out.astype(float)
+
+
+def drop_partial_days(df: pd.DataFrame, today=None) -> pd.DataFrame:
+    """Drop trailing rows that are not a finished CoinMetrics day.
+
+    CoinMetrics publishes PriceUSD, HashRate, issuance and the exchange series for the latest
+    finished day about a day before MVRV, market cap and supply, so the newest row can carry a
+    price but NaN CapMVRVCur / CapMrktCurUSD / SplyCur. Any row dated today (UTC, still running)
+    or later is dropped too. Only trailing rows go: an old gap inside the history is kept.
+    """
+    if df is None or df.empty:
+        return df
+    out = df.sort_index()
+    today = pd.Timestamp(today).normalize() if today is not None else pd.Timestamp.now(tz="UTC").tz_localize(None).normalize()
+    while len(out) and out.index[-1] >= today:
+        out = out.iloc[:-1]
+    core = [c for c in CM_CORE if c in out.columns]
+    while len(out) and out[core].iloc[-1].isna().any():
+        out = out.iloc[:-1]
+    return out
+
+
+def fetch_coinmetrics_wide(get=None, timeout: float = 30, start: str = CM_WIDE_START, today=None) -> pd.DataFrame:
+    """All free CoinMetrics series the page uses, finished days only."""
+    get = get or requests.get
+    params = {"assets": "btc", "metrics": ",".join(CM_WIDE_METRICS), "frequency": "1d",
+              "start_time": start, "page_size": 10000}
+    rows, url, n = [], CM_URL, 0
+    while url and n < 10:
+        r = get(url, params=params if n == 0 else None, timeout=timeout, headers=UA)
+        r.raise_for_status()
+        body = r.json()
+        rows += body.get("data") or []
+        url, n = body.get("next_page_url"), n + 1
+    df = drop_partial_days(parse_coinmetrics_wide(rows), today=today)
+    if df is None or df.empty or df["PriceUSD"].dropna().empty:
+        raise RuntimeError("CoinMetrics returned no finished Bitcoin rows")
+    return df
+
+
+def read_coinmetrics_csv(data_dir: Path | None = None, today=None) -> pd.DataFrame | None:
+    """The committed CoinMetrics CSV (partial days dropped again, in case), or None if missing/unreadable."""
+    path = Path(data_dir or DATA_DIR) / CM_CSV
+    try:
+        df = pd.read_csv(path, parse_dates=["date"]).set_index("date")
+    except Exception:
+        return None
+    for c in CM_WIDE_METRICS:
+        if c not in df.columns:
+            df[c] = np.nan
+    df = df[list(CM_WIDE_METRICS)].apply(pd.to_numeric, errors="coerce").astype(float)
+    df.index = pd.DatetimeIndex(df.index, name="date")
+    df = drop_partial_days(df[~df.index.duplicated(keep="last")].sort_index(), today=today)
+    return df if len(df) else None
+
+
+def merge_coinmetrics(csv: pd.DataFrame | None, live: pd.DataFrame | None, today=None) -> pd.DataFrame | None:
+    """Committed values topped up with live ones (live wins on a shared date and cell)."""
+    parts = [p for p in (csv, live) if p is not None and len(p)]
+    if not parts:
+        return None
+    if len(parts) == 1:
+        return drop_partial_days(parts[0].copy(), today=today)
+    out = live.combine_first(csv).sort_index()
+    return drop_partial_days(out, today=today)
+
+
+def write_coinmetrics_csv(data_dir: Path | None = None, get=None, today=None) -> dict:
+    """Refresh data/btc_onchain_coinmetrics.csv from live CoinMetrics (finished days only). CoinMetrics data only."""
+    df = fetch_coinmetrics_wide(get=get, today=today)
+    path = Path(data_dir or DATA_DIR) / CM_CSV
+    out = df.copy()
+    out.index = out.index.strftime("%Y-%m-%d")
+    out.index.name = "date"
+    out.to_csv(path, float_format="%.8g")
+    return {"file": str(path), "rows": len(df), "first": df.index[0], "last": df.index[-1]}
+
+
+def coinmetrics_for_realized_pl(wide: pd.DataFrame) -> pd.DataFrame:
+    """Wide CoinMetrics frame -> the price / mvrv / mcap / realized_cap / realized_price frame the
+    realized profit and loss chart uses (same shape as parse_coinmetrics)."""
+    out = pd.DataFrame({"price": wide["PriceUSD"], "mvrv": wide["CapMVRVCur"], "mcap": wide["CapMrktCurUSD"]})
+    out = out.dropna(subset=["price"])
+    out.loc[out["mvrv"] <= 0, "mvrv"] = np.nan
+    out["realized_cap"] = out["mcap"] / out["mvrv"]
+    out["realized_price"] = out["price"] / out["mvrv"]
+    out.index.name = "date"
+    return out
+
+
+# ------------------------------------------------------------------ derived metrics
+def mvrv_frame(cm: pd.DataFrame) -> pd.DataFrame:
+    """price, mvrv, realized_cap, realized_price, mvrv_z, nupl from 2010-07-18.
+
+    realized cap = market cap / MVRV; MVRV Z-score = (market cap - realized cap) / expanding std of
+    market cap (population std, as the original definition); NUPL = 1 - 1 / MVRV.
+    """
+    df = pd.DataFrame({"price": cm["PriceUSD"], "mvrv": cm["CapMVRVCur"], "mcap": cm["CapMrktCurUSD"]})
+    df = df.dropna(subset=["price", "mvrv", "mcap"])
+    df = df[df["mvrv"] > 0]
+    df["realized_cap"] = df["mcap"] / df["mvrv"]
+    df["realized_price"] = df["price"] / df["mvrv"]
+    sd = df["mcap"].expanding(min_periods=30).std(ddof=0)
+    df["mvrv_z"] = (df["mcap"] - df["realized_cap"]) / sd.where(sd > 0)
+    df["nupl"] = 1.0 - 1.0 / df["mvrv"]
+    return df
+
+
+def puell_frame(cm: pd.DataFrame, window: int = 365) -> pd.DataFrame:
+    """price, issuance_usd, puell = daily issuance in USD / its trailing window-day mean."""
+    df = pd.DataFrame({"price": cm["PriceUSD"], "issuance_usd": cm["IssTotUSD"]}).dropna(subset=["issuance_usd"])
+    ma = df["issuance_usd"].rolling(window, min_periods=window).mean()
+    df["puell"] = df["issuance_usd"] / ma.where(ma > 0)
+    return df.dropna(subset=["puell"])
+
+
+def exchange_frame(cm: pd.DataFrame, window: int = 30) -> pd.DataFrame:
+    """exchange_btc (SplyExNtv), exchange_share of circulating supply, net_flow (in - out), net_flow_30d (rolling sum)."""
+    df = pd.DataFrame({"exchange_btc": cm["SplyExNtv"], "supply": cm["SplyCur"],
+                       "flow_in": cm["FlowInExNtv"], "flow_out": cm["FlowOutExNtv"], "price": cm["PriceUSD"]})
+    df = df.dropna(subset=["exchange_btc"])
+    df["exchange_share"] = df["exchange_btc"] / df["supply"].where(df["supply"] > 0)
+    net = df["flow_in"] - df["flow_out"]
+    df["net_flow"] = net
+    df["net_flow_30d"] = net.rolling(window, min_periods=window).sum()
+    return df
+
+
+def hashrate_frame(cm: pd.DataFrame) -> pd.DataFrame:
+    """hashrate (EH/s; CoinMetrics reports TH/s), 30d and 60d means, ribbon = capitulation while 30d < 60d."""
+    h = cm["HashRate"].dropna() / 1e6
+    df = pd.DataFrame({"hashrate": h})
+    df["ma30"] = h.rolling(30, min_periods=30).mean()
+    df["ma60"] = h.rolling(60, min_periods=60).mean()
+    df["capitulation"] = (df["ma30"] < df["ma60"]) & df["ma60"].notna()
+    prev = df["capitulation"].shift(1, fill_value=False)
+    df["recovery"] = prev & ~df["capitulation"] & df["ma60"].notna()   # 30d crosses back above 60d
+    return df
+
+
+# ------------------------------------------------------------------ mempool.space difficulty
+def parse_difficulty_adjustments(rows) -> pd.DataFrame:
+    """mempool.space /mining/difficulty-adjustments/all rows [time, height, difficulty, change]
+    (newest first) -> DataFrame by date: height, difficulty, change (fraction, e.g. -0.0718)."""
+    if not isinstance(rows, list) or not rows:
+        raise ValueError("mempool.space: no difficulty adjustments")
+    recs = []
+    for r in rows:
+        if not isinstance(r, (list, tuple)) or len(r) < 4:
+            continue
+        try:
+            recs.append((pd.Timestamp(int(r[0]), unit="s").normalize(), int(r[1]), float(r[2]), float(r[3]) - 1.0))
+        except (TypeError, ValueError):
+            continue
+    if not recs:
+        raise ValueError("mempool.space: no usable difficulty rows")
+    df = pd.DataFrame(recs, columns=["date", "height", "difficulty", "change"]).set_index("date").sort_index()
+    return df[~df.index.duplicated(keep="last")]
+
+
+def parse_next_adjustment(body) -> dict:
+    """mempool.space /difficulty-adjustment -> estimated change (fraction), progress, ETA, blocks left."""
+    if not isinstance(body, dict) or body.get("difficultyChange") is None:
+        raise ValueError("mempool.space: no difficulty adjustment estimate")
+    eta = body.get("estimatedRetargetDate")
+    return {"change": float(body["difficultyChange"]) / 100.0,
+            "progress": float(body.get("progressPercent") or 0.0) / 100.0,
+            "eta": pd.Timestamp(int(eta), unit="ms") if eta else None,
+            "remaining_blocks": int(body.get("remainingBlocks") or 0),
+            "previous_change": (float(body["previousRetarget"]) / 100.0
+                                if body.get("previousRetarget") is not None else None)}
+
+
+def fetch_mempool_difficulty(get=None, timeout: float = 30) -> dict:
+    """{"adjustments": DataFrame, "next": dict or None}. Raises only if the history itself fails."""
+    get = get or requests.get
+    r = get(MEMPOOL_ADJ_URL, timeout=timeout, headers=UA)
+    r.raise_for_status()
+    adj = parse_difficulty_adjustments(r.json())
+    nxt = None
+    try:
+        r2 = get(MEMPOOL_NEXT_URL, timeout=timeout, headers=UA)
+        r2.raise_for_status()
+        nxt = parse_next_adjustment(r2.json())
+    except Exception:
+        nxt = None
+    return {"adjustments": adj, "next": nxt}
+
+
+# ------------------------------------------------------------------ BGeometrics: one shared daily job
+# Free tier: 10 requests an hour, 15 a day per IP. The realized profit and loss chart needs 2
+# (realized-profit, realized-loss); the holder-cohort charts add 7 (sth/lth realized price, SOPR,
+# STH-SOPR, LTH-SOPR, supply in profit, supply in loss) = 9 per run, once every 24 hours.
+BG_ALL_TTL = 24 * 3600.0
+BG_SERIES = {
+    "profit": ("realized-profit", "realizedProfit"),
+    "loss": ("realized-loss", "realizedLoss"),
+    "sth_rp": ("sth-realized-price", "sthRealizedPrice"),
+    "lth_rp": ("lth-realized-price", "lthRealizedPrice"),
+    "sopr": ("sopr", "sopr"),
+    "sth_sopr": ("sth-sopr", "sthSopr"),
+    "lth_sopr": ("lth-sopr", "lthSopr"),
+    "supply_profit": ("supply-profit", "supplyProfitBtc"),
+    "supply_loss": ("supply-loss", "supplyLossBtc"),
+}
+BG_COHORT_KEYS = ("sth_rp", "lth_rp", "sopr", "sth_sopr", "lth_sopr", "supply_profit", "supply_loss")
+
+
+def _fetch_bg_series(key: str, get, timeout: float, today: date) -> pd.Series:
+    slug, field = BG_SERIES[key]
+    params = {"startday": (today - timedelta(days=BG_WINDOW_DAYS)).isoformat(), "endday": today.isoformat()}
+    r = get(BG_URL.format(metric=slug), params=params, timeout=timeout, headers=UA)
+    if r.status_code == 429:
+        raise RateLimited(f"BGeometrics {slug}: 429, free-tier limit (10 per hour, 15 per day) reached")
+    r.raise_for_status()
+    return parse_bgeometrics(r.json(), field)
+
+
+def load_bgeometrics_all(get=None, now: float | None = None, ttl: float = BG_ALL_TTL,
+                         today: date | None = None, timeout: float = 30) -> dict:
+    """Every BGeometrics series the page uses, from one shared in-memory store refreshed at most daily.
+
+    Returns {"series": {key: Series}, "errors": {key: msg}, "fetched": epoch, "limited": bool}.
+    Shares _BG (and its back-off) with load_bgeometrics: a fresh profit/loss pair fetched
+    earlier is reused instead of requested again, and profit/loss fetched here are handed to
+    load_bgeometrics. On a 429 the remaining calls are skipped and the back-off starts; any
+    series that failed keeps its previous in-memory value if there is one. Raises only when no
+    series at all is available. Never writes to disk.
+    """
+    get = get or requests.get
+    now = time.time() if now is None else now
+    today = today or date.today()
+    with _BG_LOCK:
+        store = dict(_BG.get("all") or {"series": {}, "errors": {}, "fetched": 0.0})
+        legacy = _BG.get("data")
+        wait = _BG.get("blocked_until", 0) - now
+    series = dict(store.get("series") or {})
+    if legacy:   # reuse a profit/loss pair the older loader fetched, if it is newer
+        for k in ("profit", "loss"):
+            if k not in series or legacy["fetched"] > store.get("fetched", 0):
+                series[k] = legacy[k]
+    fresh = store.get("fetched") and now - store["fetched"] < ttl and all(k in series for k in BG_SERIES)
+    if fresh:
+        return {"series": series, "errors": dict(store.get("errors") or {}), "fetched": store["fetched"],
+                "limited": False}
+    errors: dict = {}
+    limited = False
+    if wait > 0:
+        limited = True
+        errors["*"] = f"BGeometrics limit reached; not retrying for another {int(wait // 60) + 1} min"
+    else:
+        for key in BG_SERIES:
+            if key in ("profit", "loss") and legacy and now - legacy["fetched"] < BG_TTL and key not in (store.get("series") or {}):
+                continue   # fetched by the older loader within its 6 hours: do not spend the quota again
+            try:
+                series[key] = _fetch_bg_series(key, get, timeout, today)
+            except RateLimited as ex:
+                limited = True
+                errors[key] = str(ex)
+                with _BG_LOCK:
+                    _BG["blocked_until"] = now + BG_BACKOFF
+                break
+            except Exception as ex:   # one bad endpoint must not stop the others
+                errors[key] = f"{type(ex).__name__}: {ex}"
+    if not series:
+        raise RuntimeError(errors.get("*") or "; ".join(errors.values()) or "BGeometrics returned nothing")
+    complete = all(k in series for k in BG_SERIES) and not errors
+    fetched = now if complete else float(store.get("fetched") or 0.0)
+    if not complete and not fetched:
+        fetched = now - ttl + BG_BACKOFF   # partial: try again after the back-off, not in 24 h
+    with _BG_LOCK:
+        _BG["all"] = {"series": series, "errors": errors, "fetched": fetched}
+        if "profit" in series and "loss" in series and "profit" not in errors and "loss" not in errors \
+                and (not legacy or legacy["fetched"] <= now):
+            _BG["data"] = {"profit": series["profit"], "loss": series["loss"], "fetched": now}
+        if complete:
+            _BG.pop("blocked_until", None)
+    return {"series": series, "errors": errors, "fetched": fetched, "limited": limited}
+
+
+def cohort_frames(series: dict, cm: pd.DataFrame) -> dict:
+    """Holder-cohort frames from the shared BGeometrics store (whatever is available)."""
+    out: dict = {}
+    price = cm["PriceUSD"].dropna()
+    rp = {k: series.get(k) for k in ("sth_rp", "lth_rp")}
+    if any(v is not None for v in rp.values()):
+        df = pd.DataFrame({k: v for k, v in rp.items() if v is not None}).sort_index()
+        df["price"] = price.reindex(df.index)
+        out["realized_price"] = df
+    sp = {k: series.get(k) for k in ("sopr", "sth_sopr", "lth_sopr")}
+    if any(v is not None for v in sp.values()):
+        out["sopr"] = pd.DataFrame({k: v for k, v in sp.items() if v is not None}).sort_index()
+    if series.get("supply_profit") is not None:
+        p = series["supply_profit"].astype(float)
+        if series.get("supply_loss") is not None:
+            l = series["supply_loss"].astype(float)
+            both = pd.concat({"profit": p, "loss": l}, axis=1).dropna()
+            tot = (both["profit"] + both["loss"]).where(lambda s: s > 0)
+            out["supply_pl"] = pd.DataFrame({"profit_share": both["profit"] / tot, "loss_share": both["loss"] / tot})
+        else:
+            sup = cm["SplyCur"].reindex(p.index)
+            out["supply_pl"] = pd.DataFrame({"profit_share": p / sup.where(sup > 0)}).dropna()
+            out["supply_pl"]["loss_share"] = 1.0 - out["supply_pl"]["profit_share"]
+        out["supply_pl"]["price"] = price.reindex(out["supply_pl"].index)
+    return out

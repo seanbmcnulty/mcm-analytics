@@ -28,7 +28,7 @@ The app will open at `http://localhost:8020`.
 | 13 | **Macro Vitals** | US inflation, labour, growth, rates and the Fed, Fed path odds, the dollar, financial conditions (FRED + Kalshi). Formerly the first part of MCM Macro Charts |
 | 16 | **Daily Shot** | Our Daily Shot-style global markets book: regions, equities, credit, commodities, energy, crypto (Yahoo + FRED + Deribit); duplicates of the other macro pages removed |
 | 17 | **Ecoinometrics** | Our Ecoinometrics-style BTC/ETF/macro charts. Target of the Home blast "eco" step |
-| 18 | **Bitcoin On-Chain** | Bitcoin realized profit and loss as a share of realized cap, last 4 years (BGeometrics, CoinMetrics); nothing committed |
+| 18 | **Bitcoin On-Chain** | Realized profit and loss (last 4 years), MVRV & MVRV Z-score with NUPL, Puell Multiple, exchange supply & 30-day net flow, hashrate / Hash Ribbons / difficulty, holder cohorts (BGeometrics live-only, CoinMetrics saved in `data/btc_onchain_coinmetrics.csv`, mempool.space) |
 | 19 | **10x Research** | Our 10x Research chart rebuilds, newest post first |
 
 ## Asset Universe
