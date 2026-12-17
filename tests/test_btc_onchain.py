@@ -686,11 +686,13 @@ def test_page_section_draws_new_charts_from_csv_first():
     assert "load_bgeometrics," not in sec                     # the old two-call job is no longer started
 
 
-def test_no_duplicate_chart_titles_across_the_five_macro_pages():
+def test_no_duplicate_chart_titles_across_the_six_chart_pages():
+    """Five macro pages plus Plan B (17 Dec 2026): no chart title and no identical figure data on two pages."""
     from streamlit.testing.v1 import AppTest
     seen = {}
+    seen_data = {}
     for page in ("13_Macro_Vitals.py", "16_Daily_Shot.py", "17_Ecoinometrics.py",
-                 "18_Bitcoin_On_Chain.py", "19_10x_Research.py"):
+                 "18_Bitcoin_On_Chain.py", "19_10x_Research.py", "20_Plan_B.py"):
         at = AppTest.from_file(str(ROOT / "pages" / page), default_timeout=300).run()
         assert not at.exception, (page, [e.value for e in at.exception])
         titles = []
@@ -698,10 +700,14 @@ def test_no_duplicate_chart_titles_across_the_five_macro_pages():
             spec = json.loads(el.proto.spec)
             t = ((spec.get("layout") or {}).get("title") or {}).get("text") or ""
             titles.append(t.replace("<b>", "").replace("</b>", "").strip().lower())
+            data_key = json.dumps(spec.get("data"), sort_keys=True)
+            assert data_key not in seen_data or seen_data[data_key] == page, (t, page, seen_data.get(data_key))
+            seen_data[data_key] = page
         titles = [t for t in titles if t]
         assert len(titles) == len(set(titles)), (page, sorted(t for t in titles if titles.count(t) > 1))
         for t in titles:
             assert t not in seen, (t, page, seen.get(t))
             seen[t] = page
+    assert sum(p == "20_Plan_B.py" for p in seen.values()) == 8
     onchain = [t for t, p in seen.items() if p == "18_Bitcoin_On_Chain.py"]
     assert any("mvrv" in t for t in onchain) and any("puell" in t for t in onchain)

@@ -366,6 +366,8 @@ page_info = [
     ("18 Bitcoin On-Chain", "Bitcoin realized profit and loss, MVRV and MVRV Z-score, Puell Multiple, exchange supply and flows, "
                             "hashrate and Hash Ribbons, and holder-cohort charts"),
     ("19 10x Research", "Our own rebuilds of the charts in 10x Research's emails, newest post first"),
+    ("20 Plan B", "PlanB-style Bitcoin charts: stock-to-flow model, 200-week MA heatmap, monthly RSI by halving cycle, "
+                  "realized-price market cycle, halving paths, return and risk vs gold, stocks, bonds and real estate"),
     ("15 Base Effect", "How much of a DVOL move is the spot denominator: dollar vol, fitted beta, out-of-sample test, vol by spot level (BTC/ETH)"),
 ]
 
