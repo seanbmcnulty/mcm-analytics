@@ -185,6 +185,7 @@ st.session_state.setdefault("auto_pipeline", None)
 st.session_state.setdefault("auto_pipeline_started_at", None)
 
 if cache_lib.expire_stale_auto_pipeline():
+    blast.release_image_engine()   # a timed-out blast may have left Kaleido's Chromium running
     st.caption("Auto pipeline timed out after 15 minutes and was cleared — "
                "you can start it again.")
 

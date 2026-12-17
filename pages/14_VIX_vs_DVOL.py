@@ -111,7 +111,7 @@ def _mtime(key):
     return p.stat().st_mtime if p.exists() else 0.0
 
 
-@st.cache_data(show_spinner=False)
+@st.cache_data(show_spinner=False, max_entries=8)
 def _load(key: str, mtime: float):
     return vld.load_csv(key)
 
@@ -217,7 +217,7 @@ min_train = int(max(40, len(df) // 2))
 avail = [k for k in vl.PREDICTORS if k not in missing]
 
 
-@st.cache_data(show_spinner="Running the lead-lag and forecast tests…")
+@st.cache_data(show_spinner="Running the lead-lag and forecast tests…", max_entries=8)
 def _analysis(asset: str, n_win: int, fv_win: int, pred_key: str, _df: pd.DataFrame, _full: pd.DataFrame,
               stamp: tuple, avail: tuple, min_train: int):
     x = vl.change(_df, pred_key)
@@ -255,7 +255,7 @@ def _analysis(asset: str, n_win: int, fv_win: int, pred_key: str, _df: pd.DataFr
     return out
 
 
-@st.cache_data(show_spinner="Running the intraday tests…")
+@st.cache_data(show_spinner="Running the intraday tests…", max_entries=8)
 def _intraday_analysis(asset: str, win_days: int, stamp5, stamp1, _m5: pd.DataFrame, _h1: pd.DataFrame):
     col = f"DVOL_{asset}"
     out = {}
