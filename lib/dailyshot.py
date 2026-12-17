@@ -21,9 +21,10 @@ Data (all real, nothing filled or invented; a missing day stays missing)
 Refresh the committed fallbacks:
 ``python3 -c "from lib import dailyshot as d; d.write_fallbacks()"``
 
-Where it shows: the "Daily Shot" part of the MCM Macro Charts page
-(``pages/13_MCM_Macro_Charts.py`` runs ``page_sections/daily_shot.py``). There is
-no separate Daily Shot page any more (30 Nov 2026).
+Where it shows: the Daily Shot page (``pages/16_Daily_Shot.py`` runs
+``page_sections/daily_shot.py``). From 30 Nov to 16 Dec 2026 it was the "Daily
+Shot" part of the combined MCM Macro Charts page; Sean split that into five
+pages on 16 Dec 2026.
 
 Adding a chart: first check it is not already on the MCM Macro Charts page
 (``lib.macro_vitals.CHARTS``, the Ecoinometrics part, ``DUPLICATES`` below), then

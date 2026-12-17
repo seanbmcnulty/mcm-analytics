@@ -25,7 +25,11 @@ The app will open at `http://localhost:8020`.
 | 8 | **Spot-Vol Correlation** | DVOL vs spot price analysis (BTC/ETH) |
 | 10 | **Macro Event Impact** | CPI/FOMC/NFP surprise z-scores + price reactions |
 | 12 | **IBIT** | IBIT (iShares Bitcoin ETF) options vs Deribit BTC options: vol surface, skew, term structure, OI, gamma/max pain, implied distribution. Free Cboe delayed chain snapshot (no trade tape) |
-| 13 | **MCM Macro Charts** | Every macro chart on one scrolling page in four parts, with duplicates removed: Macro Vitals (US inflation, labour, growth, rates, Fed path odds, dollar, financial conditions; FRED + Kalshi), our Daily Shot-style global markets book (regions, equities, credit, commodities, energy, crypto; Yahoo + FRED + Deribit), our Ecoinometrics-style BTC/ETF/macro charts, and our 10x Research chart rebuilds. Part scripts live in `page_sections/` |
+| 13 | **Macro Vitals** | US inflation, labour, growth, rates and the Fed, Fed path odds, the dollar, financial conditions (FRED + Kalshi). Formerly the first part of MCM Macro Charts |
+| 16 | **Daily Shot** | Our Daily Shot-style global markets book: regions, equities, credit, commodities, energy, crypto (Yahoo + FRED + Deribit); duplicates of the other macro pages removed |
+| 17 | **Ecoinometrics** | Our Ecoinometrics-style BTC/ETF/macro charts. Target of the Home blast "eco" step |
+| 18 | **Bitcoin On-Chain** | Bitcoin realized profit and loss as a share of realized cap, last 4 years (BGeometrics, CoinMetrics); nothing committed |
+| 19 | **10x Research** | Our 10x Research chart rebuilds, newest post first |
 
 ## Asset Universe
 
@@ -133,8 +137,12 @@ mcm-analytics/
 │   ├── 07_Regime_Identifier.py
 │   ├── 08_Spot_Vol_Correlation.py
 │   ├── 10_Macro_Event_Impact.py
-│   └── 13_MCM_Macro_Charts.py     # runs page_sections/{macro_vitals,daily_shot,ecoinometrics,tenx}.py
-├── page_sections/                 # parts of the MCM Macro Charts page (not pages themselves)
+│   ├── 13_Macro_Vitals.py         # each runs its own page_sections/ script
+│   ├── 16_Daily_Shot.py
+│   ├── 17_Ecoinometrics.py
+│   ├── 18_Bitcoin_On_Chain.py
+│   └── 19_10x_Research.py
+├── page_sections/                 # section scripts run by the five macro pages 13 and 16-19
 └── data/
     └── macro_events_calendar.csv  # Bundled macro event calendar
 ```

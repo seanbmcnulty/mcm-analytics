@@ -94,7 +94,7 @@ _PAGE_LIST = [
     Page("macro", "Macro Event Impact", "pages/10_Macro_Event_Impact.py", ("BTC", "ETH")),
     Page("fng", "Fear & Greed Signal", "pages/11_Fear_Greed_Signal.py", ALL_ASSETS, per_asset=True),
     Page("ibit", "IBIT", "pages/12_IBIT.py", None, views=True),
-    Page("eco", "MCM Macro Charts (Ecoinometrics)", "pages/13_MCM_Macro_Charts.py", None),
+    Page("eco", "Ecoinometrics", "pages/17_Ecoinometrics.py", None),
     Page("vixdvol", "TradFi vol vs DVOL", "pages/14_VIX_vs_DVOL.py", ("BTC", "ETH"), per_asset=True),
 ]
 PAGES = {p.id: p for p in _PAGE_LIST}
@@ -308,7 +308,7 @@ GROUPS = [
             ("flow", "Flow summary"),
         ], sub="5")),
     ]),
-    ("eco", "📰 Ecoinometrics (MCM Macro Charts)", [
+    ("eco", "📰 Ecoinometrics", [
         ("Flows & BTC", _items("eco", False, [
             ("etf_streaks", "ETF flow streaks"),
             ("etf_day_streaks", "ETF inflow and outflow days in a row"),

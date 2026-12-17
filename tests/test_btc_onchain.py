@@ -334,8 +334,11 @@ def test_no_bgeometrics_data_in_the_repo():
 
 
 def test_section_is_wired_into_the_page_and_uses_the_background_job_pattern():
-    page = (ROOT / "pages" / "13_MCM_Macro_Charts.py").read_text(encoding="utf-8")
+    page = (ROOT / "pages" / "18_Bitcoin_On_Chain.py").read_text(encoding="utf-8")
     assert '"btc_onchain.py"' in page and "Bitcoin On-Chain" in page
+    assert "st.set_page_config(" in page
+    others = [p for p in (ROOT / "pages").glob("*.py") if p.name != "18_Bitcoin_On_Chain.py"]
+    assert not [p for p in others if "btc_onchain.py" in p.read_text(encoding="utf-8")]   # drawn on one page only
     sec = (ROOT / "page_sections" / "btc_onchain.py").read_text(encoding="utf-8")
     assert "st.set_page_config(" not in sec
     assert "data_hub.topup" in sec and "oc.BG_TTL" in sec and "load_bgeometrics" in sec

@@ -224,9 +224,11 @@ pages/08_Spot_Vol_Correlation.py  spot vs. CVOL/skew/RR/BF + vol-prediction ense
                                  only (DVOL-dependent); full port from exodus-analytics (2026-09-04)
 pages/10_*.py                   secondary analytics page (macro)
 pages/11_Fear_Greed_Signal.py   contrarian delta-lean backtest vs alternative.me F&G Index
-pages/13_MCM_Macro_Charts.py   every macro chart on one page: runs page_sections/macro_vitals.py,
-                               daily_shot.py, ecoinometrics.py, tenx.py in that order (no separate
-                               Daily Shot / Ecoinometrics / 10x / Macro Vitals pages any more)
+pages/13_Macro_Vitals.py       five macro pages (split from the combined macro page on
+pages/16_Daily_Shot.py         17 Dec 2026); each is a thin wrapper that sets the page config
+pages/17_Ecoinometrics.py      and heading, then runs its page_sections/ script (macro_vitals,
+pages/18_Bitcoin_On_Chain.py   daily_shot, ecoinometrics, btc_onchain, tenx). The Home blast
+pages/19_10x_Research.py       "eco" step targets pages/17_Ecoinometrics.py
 pages/15_Base_Effect.py        base effect in DVOL (lib/base_effect.py): dollar vol = DVOL x spot, fitted beta,
                                walk-forward OOS test, settle-vol grid by spot level (BTC/ETH)
 pages/12_IBIT.py               IBIT vs Deribit BTC options lab (Cboe delayed chain), plus the
@@ -1817,3 +1819,19 @@ neither set it is a no-op. After a 403 the relay is tried first for 5 minutes. F
 `_warm` handles it). Relay allowlist is in `relay/app.py` `ALLOWED`: add a method there if the app starts using a new public one.
 `deribit_relay.source_label()` feeds the Block Trades caption and `deribit.diagnostics()`. The recorded copy (lib/block_tape.py,
 snapfallback) remains the last fallback. Render MCP has no delete-service tool; only suspend.
+
+## MCM Macro Charts split into five pages (17 Dec 2026)
+
+After the 17 Dec 2026 memory crash (all 152 charts of the combined page drawn on one rerun), Sean chose
+"Separate sidebar page for each of the 5 sections". `pages/13_MCM_Macro_Charts.py` is removed and replaced by
+`pages/13_Macro_Vitals.py` (/Macro_Vitals), `pages/16_Daily_Shot.py` (/Daily_Shot), `pages/17_Ecoinometrics.py`
+(/Ecoinometrics), `pages/18_Bitcoin_On_Chain.py` (/Bitcoin_On_Chain) and `pages/19_10x_Research.py` (/10x_Research).
+Numbers 16-19 follow the highest existing page (15 Base Effect), so no other page file or URL changed; in the sidebar
+Macro Vitals sits between IBIT and VIX vs DVOL, and the other four follow Base Effect. Each page sets the same page
+config (wide layout, expanded sidebar) and the section heading the combined page drew, then runs its
+`page_sections/` script with `runpy.run_path` under the same run name as before, so charts, refresh controls and
+background top-ups are unchanged. The duplicates removed on 30 Nov 2026 stay removed (each chart lives on one page).
+The Home blast "eco" step (`lib/blast.py`) now targets `pages/17_Ecoinometrics.py`; the blast hook itself is in
+`page_sections/ecoinometrics.py` as before. The old /MCM_Macro_Charts URL no longer exists.
+Tests: `tests/test_macro_charts_page.py` checks the five pages, runs each with AppTest, and checks the chart total and
+that no chart figure repeats across pages.

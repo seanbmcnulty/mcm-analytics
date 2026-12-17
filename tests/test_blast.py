@@ -87,8 +87,9 @@ def test_every_page_has_a_hook():
             assert re.search(r"freshness\.reload_if_changed\((\w+, )*blast, block_flow\)", src), pid
             continue
         src = _src(meta.path)
-        if pid == "eco":   # MCM Macro Charts: the hook lives in the Ecoinometrics part it runs
-            assert 'blast.active_step("eco")' in src and '"ecoinometrics.py"' in src
+        if pid == "eco":   # Ecoinometrics page (split from MCM Macro Charts, 17 Dec 2026): hook in its section
+            assert meta.path == "pages/17_Ecoinometrics.py"
+            assert '"ecoinometrics.py"' in src
             src = _src("page_sections/ecoinometrics.py")
         assert f'blast.active_step("{pid}")' in src, pid
         assert "blast.finish(" in src, pid
