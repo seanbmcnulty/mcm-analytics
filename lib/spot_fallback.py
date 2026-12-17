@@ -16,9 +16,13 @@ key), folded into the same bars Deribit would have returned.
 * The newest bar is still open, as it is on Deribit.
 * Spot is not the perpetual: expect a basis of a few tenths of a percent. The
   returned frame says so in ``df.attrs["source"]``.
-* Windows longer than ``MAX_DAYS`` days, or needing more than ``MAX_BASE_BARS``
-  native candles, return ``None``; those pages keep their committed CSV for the
-  older part and only need the recent days from here.
+* A window needing more than ``MAX_BASE_BARS`` native candles returns ``None``.
+* Intraday windows longer than ``MAX_DAYS`` days are pulled as consecutive chunks
+  of at most ``MAX_DAYS`` days each and merged (deduplicated, sorted), so e.g. the
+  Spot Vol RV-IV basis request of 125 hourly days (90 display + 30 RV warm-up +
+  5 padding) succeeds when Deribit is down. Intraday windows over
+  ``MAX_DAYS_INTRADAY_CHUNKED`` days, and daily windows over ``MAX_DAYS_DAILY``
+  days, still return ``None``.
 """
 from __future__ import annotations
 
@@ -30,10 +34,12 @@ import requests
 
 UA = {"User-Agent": "Mozilla/5.0 (compatible; mcm-analytics/1.0; +https://mcm-analytics.streamlit.app)"}
 TIMEOUT = 15
-FALLBACK_VERSION = "2"
+FALLBACK_VERSION = "3"
 MAX_DAYS = 120
 # Daily bars are cheap (one candle a day): RV plot asks for 140 days.
 MAX_DAYS_DAILY = 400
+# Longest intraday window served by chunking (each chunk <= MAX_DAYS).
+MAX_DAYS_INTRADAY_CHUNKED = 400
 MAX_BASE_BARS = 50_000            # native candles per call of ``ohlc`` (1m x 30d = 43,200)
 RESOLUTIONS = ("1", "3", "5", "10", "15", "30", "60", "120", "180", "360", "720", "1D")
 CACHE_TTL = 120.0
@@ -357,14 +363,60 @@ def ohlc(instrument: str, resolution, start_ms: int, end_ms: int, get=None) -> p
     """Deribit-shaped candles for a BTC / ETH perpetual from free spot data, or ``None``.
 
     Columns match ``lib.deribit.get_tradingview_ohlc`` (timestamp naive UTC, open, high,
-    low, close, volume). ``df.attrs["source"]`` names the exchange."""
+    low, close, volume). ``df.attrs["source"]`` names the exchange.
+
+    Intraday windows longer than ``MAX_DAYS`` are split into consecutive chunks of at
+    most ``MAX_DAYS`` days (newest first), each fetched through ``_ohlc_window``; the
+    chunks are merged, deduplicated on timestamp and sorted. If any chunk fails the
+    whole call returns ``None`` rather than a silently shortened history (a short
+    history would leave the RV warm-up incomplete)."""
     asset = asset_for(instrument)
     res_s = res_seconds(resolution)
     if asset is None or res_s is None:
         return None
     res = str(resolution).upper()
-    if end_ms - start_ms > (MAX_DAYS_DAILY if res == "1D" else MAX_DAYS) * 86_400_000:
+    span = end_ms - start_ms
+    if res == "1D":
+        if span > MAX_DAYS_DAILY * 86_400_000:
+            return None
+    elif span > MAX_DAYS * 86_400_000:
+        if span > MAX_DAYS_INTRADAY_CHUNKED * 86_400_000:
+            return None
+        return _ohlc_chunked(instrument, resolution, int(start_ms), int(end_ms), get)
+    return _ohlc_window(instrument, resolution, start_ms, end_ms, get)
+
+
+def _ohlc_chunked(instrument: str, resolution, start_ms: int, end_ms: int, get=None) -> pd.DataFrame | None:
+    chunk = MAX_DAYS * 86_400_000
+    parts, sources = [], []
+    hi = int(end_ms)
+    while hi > start_ms:
+        lo = max(int(start_ms), hi - chunk)
+        part = _ohlc_window(instrument, resolution, lo, hi, get)
+        if part is None or part.empty:
+            record_error(f"{resolution} chunk {pd.Timestamp(lo // 1000, unit='s'):%Y-%m-%d} -> "
+                         f"{pd.Timestamp(hi // 1000, unit='s'):%Y-%m-%d} unavailable")
+            return None
+        parts.append(part)
+        src = part.attrs.get("source")
+        if src and src not in sources:
+            sources.append(src)
+        hi = lo
+    merged = (pd.concat(parts, ignore_index=True)
+                .drop_duplicates("timestamp", keep="last")
+                .sort_values("timestamp").reset_index(drop=True))
+    if merged.empty:
         return None
+    if sources:
+        merged.attrs["source"] = " + ".join(sources) if len(sources) > 1 else sources[0]
+    return merged
+
+
+def _ohlc_window(instrument: str, resolution, start_ms: int, end_ms: int, get=None) -> pd.DataFrame | None:
+    """One bounded window (<= MAX_DAYS intraday, <= MAX_DAYS_DAILY daily)."""
+    asset = asset_for(instrument)
+    res_s = res_seconds(resolution)
+    res = str(resolution).upper()
     # Daily bars open at 08:00 UTC: start one bar early so the first one is whole.
     pad = 86_400_000 if res == "1D" else 0
     smallest = min(base_for(src, res_s) or res_s for src in ORDER)

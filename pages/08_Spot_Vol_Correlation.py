@@ -38,6 +38,7 @@ import sys
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
+import html
 import json
 from datetime import datetime, timedelta, timezone
 
@@ -234,6 +235,9 @@ def _realized_vol_series(asset: str, days: int, rv_window_days: int = RV_WINDOW_
     df = history.perp_ohlc(asset, days=days + rv_window_days + 5, resolution="60")
     if df is None or df.empty:
         return pd.Series(dtype=float)
+    # Set when Deribit was unreachable and the candles are free spot candles
+    # (lib/spot_fallback.py); carried on the RV series so the RV-IV charts can label it.
+    proxy = (df.attrs or {}).get("source")
     close = _normalize_dt_index(df["close"].dropna())
     if len(close) < 10:
         return pd.Series(dtype=float)
@@ -242,7 +246,11 @@ def _realized_vol_series(asset: str, days: int, rv_window_days: int = RV_WINDOW_
     log_ret = np.log(close / close.shift(1))
     rv = (log_ret.rolling(window_bars).std() * np.sqrt(bars_per_day * 365) * 100).dropna()
     cutoff = pd.Timestamp(datetime.now(timezone.utc) - timedelta(days=days))
-    return rv[rv.index >= cutoff]
+    out = rv[rv.index >= cutoff]
+    if proxy:
+        out = out.copy()
+        out.attrs["source"] = proxy
+    return out
 
 
 def _normalize_dt_index(s: pd.Series) -> pd.Series:
@@ -557,23 +565,94 @@ def _skew_spread_chart(days: int) -> go.Figure:
     return fig
 
 
-def _rv_iv_basis_series(asset: str, days: int) -> pd.Series:
-    """Per-asset RV-IV basis: rolling realized vol minus CVOL (both 30d,
-    annualized, %). Positive = realized running hot vs. what's priced."""
+# Hourly candles: the first rolling 30d RV value needs RV_WINDOW_DAYS of history
+# before the display window starts. Allow a little slack for exchange gaps.
+RV_COVERAGE_SLACK = pd.Timedelta(days=2)
+
+
+def _rv_coverage_gap(rv: pd.Series, days: int) -> str | None:
+    """Why ``rv`` cannot support the RV-IV basis over the last ``days``, or None.
+
+    Checked on the raw RV series, before the basis aligns it to CVOL with
+    ``interpolate(limit_direction="both")`` — that fill would otherwise stretch a
+    short RV history backwards and draw a flat, misleading basis."""
+    if rv is None or rv.empty:
+        return f"no {RV_WINDOW_DAYS}d realized-vol history (hourly candles unavailable)"
+    now = pd.Timestamp(datetime.now(timezone.utc))
+    start = now - pd.Timedelta(days=days)
+    first, last = rv.index.min(), rv.index.max()
+    if first > start + RV_COVERAGE_SLACK:
+        return (f"realized-vol history only starts {first:%d %b %Y %H:%M} UTC; the {days}d window "
+                f"needs a full {RV_WINDOW_DAYS}d RV warm-up before {start:%d %b %Y}")
+    if last < now - RV_COVERAGE_SLACK:
+        return f"realized-vol history ends {last:%d %b %Y %H:%M} UTC (stale)"
+    return None
+
+
+def _rv_iv_basis_result(asset: str, days: int) -> tuple[pd.Series, str | None, str | None]:
+    """(basis, skip reason or None, spot-proxy source label or None)."""
     rv = _realized_vol_series(asset, days)
+    proxy = (getattr(rv, "attrs", None) or {}).get("source")
+    gap = _rv_coverage_gap(rv, days)
+    if gap:
+        return pd.Series(dtype=float), f"{asset}: {gap}", proxy
     cvol, _, _ = _cvol_series(asset, days)
-    if rv.empty or cvol.empty:
-        return pd.Series(dtype=float)
+    if cvol is None or cvol.empty:
+        return pd.Series(dtype=float), f"{asset}: no CVOL history", proxy
     idx = rv.index.union(cvol.index)
     r = rv.reindex(idx).interpolate(limit_direction="both")
     c = cvol.reindex(idx).interpolate(limit_direction="both")
-    return (r - c).dropna()
+    out = (r - c).dropna()
+    if out.empty:
+        return out, f"{asset}: realized vol and CVOL do not overlap", proxy
+    return out, None, proxy
+
+
+def _rv_iv_basis_series(asset: str, days: int) -> pd.Series:
+    """Per-asset RV-IV basis: rolling realized vol minus CVOL (both 30d,
+    annualized, %). Positive = realized running hot vs. what's priced."""
+    return _rv_iv_basis_result(asset, days)[0]
+
+
+def _proxy_label(*sources: str | None) -> str | None:
+    names = []
+    for s in sources:
+        if s and s not in names:
+            names.append(s)
+    return " + ".join(names) if names else None
+
+
+def _add_proxy_note(fig: go.Figure, proxy: str | None) -> go.Figure:
+    """Label charts whose realized vol came from spot-proxy candles, on the chart itself
+    (so the Telegram PNG carries the label too)."""
+    if proxy:
+        title = getattr(fig.layout.title, "text", None) or ""
+        fig.update_layout(title=f"{title}<br><sup>Realized vol from proxy spot prices: {proxy}</sup>")
+    return fig
+
+
+def _skipped_fig(title: str, reason: str) -> go.Figure:
+    """On-page placeholder for a skipped RV-IV chart; the Telegram send treats it as a skip."""
+    fig = _insufficient_data_fig(title, f"Skipped: {reason}")
+    fig.layout.meta = {"skipped": reason}
+    return fig
+
+
+def _skip_reason(fig) -> str | None:
+    meta = getattr(getattr(fig, "layout", None), "meta", None)
+    return meta.get("skipped") if isinstance(meta, dict) else None
 
 
 def _rv_iv_basis_chart(asset: str, days: int) -> go.Figure:
-    basis = _rv_iv_basis_series(asset, days)
+    basis, skip, proxy = _rv_iv_basis_result(asset, days)
+    if skip:
+        return _skipped_fig(f"{RV_WINDOW_DAYS}d RV - CVOL Basis - {asset}", skip)
     if basis.empty:
         return _insufficient_data_fig(f"{RV_WINDOW_DAYS}d RV - CVOL Basis - {asset}", "Insufficient realized-vol or CVOL history.")
+    return _add_proxy_note(_rv_iv_basis_figure(asset, basis), proxy)
+
+
+def _rv_iv_basis_figure(asset: str, basis: pd.Series) -> go.Figure:
     fig = go.Figure()
     fig.add_trace(go.Scatter(x=basis.index, y=basis.values, mode="lines", name=f"{asset} RV-IV Basis", line=dict(color="#ef6c00", width=2), fill="tozeroy", fillcolor="rgba(239,108,0,0.10)"))
     fig.add_hline(y=0, line_dash="dash", line_color="#9aa4b2")
@@ -584,10 +663,14 @@ def _rv_iv_basis_chart(asset: str, days: int) -> go.Figure:
 def _rv_iv_basis_spread_chart(days: int) -> go.Figure:
     """Cross-asset: (ETH RV-IV basis) - (BTC RV-IV basis) — which leg's
     implied vol is more mispriced against its own realized vol, relatively."""
-    eth = _rv_iv_basis_series("ETH", days)
-    btc = _rv_iv_basis_series("BTC", days)
+    eth, eth_skip, eth_proxy = _rv_iv_basis_result("ETH", days)
+    btc, btc_skip, btc_proxy = _rv_iv_basis_result("BTC", days)
+    skips = [x for x in (eth_skip, btc_skip) if x]
+    if skips:
+        return _skipped_fig("ETH-BTC RV-IV Basis Spread", "; ".join(skips))
     if eth.empty or btc.empty:
         return _insufficient_data_fig("ETH-BTC RV-IV Basis Spread", "Insufficient realized-vol or CVOL history for one or both legs.")
+    proxy = _proxy_label(eth_proxy, btc_proxy)
     idx = eth.index.union(btc.index)
     e = eth.reindex(idx).interpolate(limit_direction="both")
     b = btc.reindex(idx).interpolate(limit_direction="both")
@@ -596,7 +679,7 @@ def _rv_iv_basis_spread_chart(days: int) -> go.Figure:
     fig.add_trace(go.Scatter(x=y.index, y=y.values, mode="lines", name="ETH-BTC RV-IV Basis Spread", line=dict(color="#5e35b1", width=2), fill="tozeroy", fillcolor="rgba(94,53,177,0.10)"))
     fig.add_hline(y=0, line_dash="dash", line_color="#9aa4b2")
     fig.update_layout(**PLOTLY_LAYOUT, title="ETH-BTC RV-IV Basis Spread (relative basis richness)", xaxis_title="Date", yaxis_title="Basis Spread (pts)", height=CHART_HEIGHT, hovermode="x unified")
-    return fig
+    return _add_proxy_note(fig, proxy)
 
 
 def _chart_vol_prediction(asset: str, prediction_windows: tuple) -> go.Figure:
@@ -981,7 +1064,16 @@ def send_asset_report_to_telegram(asset: str, days: int, resolution: str, predic
             fig = None
             failed.append(f"{name} (build)")
             continue
-        if fig is not None and _send_chart(fig, name):
+        skip = _skip_reason(fig) if fig is not None else None
+        if skip:
+            # Not enough history for a real chart: post an explicit skip notice
+            # instead of the near-blank placeholder PNG.
+            if send_message(f"⏭️ <b>Skipped {html.escape(name)}</b>: {html.escape(skip)}. "
+                            "No chart sent (insufficient history)."):
+                failed.append(f"{name} (skipped: {skip}; notice sent)")
+            else:
+                failed.append(f"{name} (skipped: {skip}; notice failed to send)")
+        elif fig is not None and _send_chart(fig, name):
             sent += 1
         elif fig is not None:
             failed.append(name)

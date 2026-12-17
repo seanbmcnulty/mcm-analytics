@@ -119,8 +119,12 @@ def test_stale_source_is_not_presented_as_current(monkeypatch):
 
 
 def test_window_over_120_days_is_not_attempted():
+    """Intraday windows over 120 days are now fetched in <=120-day chunks (17 Dec
+    2026, RV-IV basis asks for 125 hourly days); only windows over
+    MAX_DAYS_INTRADAY_CHUNKED, and daily windows over MAX_DAYS_DAILY, are refused."""
     called = []
-    out = spot_fallback.ohlc("BTC-PERPETUAL", "60", NOW_MS - 121 * 86_400_000, NOW_MS,
+    out = spot_fallback.ohlc("BTC-PERPETUAL", "60",
+                             NOW_MS - (spot_fallback.MAX_DAYS_INTRADAY_CHUNKED + 1) * 86_400_000, NOW_MS,
                              get=lambda *a, **k: called.append(1))
     assert out is None and not called
     out = spot_fallback.ohlc("BTC-PERPETUAL", "1D", NOW_MS - 401 * 86_400_000, NOW_MS,
