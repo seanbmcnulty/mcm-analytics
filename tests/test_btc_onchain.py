@@ -324,13 +324,19 @@ def test_no_bgeometrics_data_in_the_repo():
     tracked = subprocess.run(["git", "ls-files"], cwd=ROOT, capture_output=True, text=True).stdout.split()
     for f in tracked:
         low = f.lower()
-        assert not (low.startswith("data/") and any(k in low for k in ("realized", "bgeometrics", "onchain"))), f
+        # data/btc_onchain_coinmetrics.csv (17 Dec 2026) is CoinMetrics Community data, which may be committed
+        assert not (low.startswith("data/") and any(k in low for k in ("realized", "bgeometrics"))), f
+        assert not (low.startswith("data/") and "onchain" in low and f != "data/" + oc.CM_CSV), f
     for f in tracked:
         if f.startswith("data/") and f.endswith(".csv"):
             head = (ROOT / f).read_text(encoding="utf-8", errors="ignore")[:300].lower()
             assert "realizedloss" not in head and "realized_loss" not in head and "realizedprofit" not in head, f
     src = (ROOT / "lib" / "btc_onchain.py").read_text(encoding="utf-8")
-    assert "to_csv" not in src and "open(" not in src
+    assert "open(" not in src
+    # the only file written is the CoinMetrics CSV (write_coinmetrics_csv); nothing BGeometrics touches disk
+    assert src.count("to_csv") == 1 and "out.to_csv(path, float_format" in src
+    head = (ROOT / "data" / oc.CM_CSV).read_text(encoding="utf-8").splitlines()[0]
+    assert head == "date," + ",".join(oc.CM_WIDE_METRICS)
 
 
 def test_section_is_wired_into_the_page_and_uses_the_background_job_pattern():
@@ -341,5 +347,361 @@ def test_section_is_wired_into_the_page_and_uses_the_background_job_pattern():
     assert not [p for p in others if "btc_onchain.py" in p.read_text(encoding="utf-8")]   # drawn on one page only
     sec = (ROOT / "page_sections" / "btc_onchain.py").read_text(encoding="utf-8")
     assert "st.set_page_config(" not in sec
-    assert "data_hub.topup" in sec and "oc.BG_TTL" in sec and "load_bgeometrics" in sec
+    assert "data_hub.topup" in sec and "load_bgeometrics_all" in sec   # one shared daily BGeometrics job
+    assert sec.count('topup("btc_onchain_bg') == 1   # job name + its info lookup: a single BGeometrics job
     assert "read_csv" not in sec
+
+
+# =========================================================== extended on-chain set (17 Dec 2026)
+CSV_PATH = ROOT / "data" / oc.CM_CSV
+
+
+def wide_rows(dates, **cols):
+    rows = []
+    for i, d in enumerate(dates):
+        row = {"asset": "btc", "time": f"{d}T00:00:00.000000000Z"}
+        for k, v in cols.items():
+            row[k] = None if v[i] is None else str(v[i])
+        rows.append(row)
+    return rows
+
+
+def wide_frame(n=800, start="2020-01-01", partial_tail=True):
+    idx = pd.date_range(start, periods=n, freq="D")
+    t = np.arange(n, dtype=float)
+    price = 10_000 + 50 * t + 2_000 * np.sin(t / 40)
+    df = pd.DataFrame({
+        "PriceUSD": price,
+        "CapMVRVCur": 1.2 + 0.5 * np.sin(t / 60),
+        "CapMrktCurUSD": price * 18_500_000,
+        "SplyCur": np.full(n, 18_500_000.0),
+        "HashRate": 1e8 * (1 + t / n) * (1 + 0.05 * np.sin(t / 25)),
+        "IssTotUSD": price * 450 * (1 + 0.1 * np.cos(t / 15)),
+        "SplyExNtv": 2_500_000 + 100_000 * np.sin(t / 90),
+        "FlowInExNtv": 30_000 + 5_000 * np.sin(t / 7),
+        "FlowOutExNtv": 30_000 + 5_000 * np.cos(t / 9),
+    }, index=pd.DatetimeIndex(idx, name="date"))
+    if partial_tail:   # latest day: price etc. published, MVRV / market cap / supply not yet
+        df.loc[df.index[-1], list(oc.CM_CORE[1:])] = np.nan
+    return df
+
+
+def _title(fig):
+    return fig.layout.title.text
+
+
+# ----------------------------------------------------------- committed CoinMetrics CSV and partial days
+def test_committed_coinmetrics_csv_loads_with_full_history_and_no_partial_tail():
+    df = oc.read_coinmetrics_csv()
+    assert df is not None and list(df.columns) == list(oc.CM_WIDE_METRICS)
+    assert df.index[0] == pd.Timestamp("2009-01-03") and len(df) > 6000
+    assert df[list(oc.CM_CORE)].iloc[-1].notna().all()          # last row is a finished day
+    assert df.index[-1] < pd.Timestamp.now(tz="UTC").tz_localize(None).normalize()
+    assert df.index.is_monotonic_increasing and not df.index.duplicated().any()
+
+
+def test_drop_partial_days_removes_trailing_incomplete_and_today_rows_only():
+    df = wide_frame(20, partial_tail=True)
+    out = oc.drop_partial_days(df, today=df.index[-1] + pd.Timedelta(days=1))
+    assert len(out) == 19 and out.index[-1] == df.index[-2]
+    # a row dated today (UTC) is dropped even if complete
+    full = wide_frame(20, partial_tail=False)
+    assert oc.drop_partial_days(full, today=full.index[-1]).index[-1] == full.index[-2]
+    # an old gap inside the history is kept
+    gap = full.copy()
+    gap.iloc[5, gap.columns.get_loc("CapMVRVCur")] = np.nan
+    assert len(oc.drop_partial_days(gap, today=full.index[-1] + pd.Timedelta(days=1))) == 20
+    # two trailing partial rows both go
+    two = full.copy()
+    two.iloc[-2:, two.columns.get_loc("SplyCur")] = np.nan
+    assert len(oc.drop_partial_days(two, today=full.index[-1] + pd.Timedelta(days=1))) == 18
+
+
+def test_parse_wide_and_fetch_wide_drop_partial_day():
+    rows = wide_rows(["2026-12-14", "2026-12-15", "2026-12-16"], PriceUSD=[1, 2, 3], CapMVRVCur=[1, 1, None],
+                     CapMrktCurUSD=[5, 6, None], SplyCur=[7, 7, None], HashRate=[1, 1, 1])
+    df = oc.parse_coinmetrics_wide(rows)
+    assert list(df.columns) == list(oc.CM_WIDE_METRICS) and np.isnan(df["CapMVRVCur"].iloc[-1])
+    assert np.isnan(df["SplyExNtv"]).all()                     # absent metric -> NaN column
+    calls = []
+
+    def get(url, params=None, timeout=None, headers=None):
+        calls.append(params)
+        return Resp({"data": rows})
+    live = oc.fetch_coinmetrics_wide(get=get, today="2026-12-17")
+    assert list(live.index) == [pd.Timestamp("2026-12-14"), pd.Timestamp("2026-12-15")]
+    assert calls[0]["metrics"] == ",".join(oc.CM_WIDE_METRICS)
+    with pytest.raises(RuntimeError):
+        oc.fetch_coinmetrics_wide(get=lambda *a, **k: Resp({"data": []}))
+
+
+def test_read_csv_missing_returns_none_and_writer_round_trips(tmp_path):
+    assert oc.read_coinmetrics_csv(data_dir=tmp_path) is None
+    src = wide_frame(50, partial_tail=True)
+    rows = [{"asset": "btc", "time": f"{d:%Y-%m-%d}T00:00:00.000000000Z",
+             **{c: (None if pd.isna(v) else repr(float(v))) for c, v in r.items()}} for d, r in src.iterrows()]
+    info = oc.write_coinmetrics_csv(data_dir=tmp_path, get=lambda *a, **k: Resp({"data": rows}),
+                                    today=src.index[-1] + pd.Timedelta(days=1))
+    assert info["rows"] == 49
+    back = oc.read_coinmetrics_csv(data_dir=tmp_path, today=src.index[-1] + pd.Timedelta(days=1))
+    assert len(back) == 49 and back["PriceUSD"].tolist() == pytest.approx(src["PriceUSD"].iloc[:-1].tolist(), rel=1e-6)
+    assert sorted(p.name for p in tmp_path.iterdir()) == [oc.CM_CSV]
+
+
+def test_merge_coinmetrics_live_wins_and_csv_fills():
+    csv = wide_frame(10, partial_tail=False)
+    live = csv.iloc[5:].copy()
+    live["PriceUSD"] += 1
+    live.loc[live.index[-1] + pd.Timedelta(days=1)] = live.iloc[-1]
+    live.loc[live.index[-1], list(oc.CM_CORE[1:])] = np.nan      # live partial tail
+    today = live.index[-1] + pd.Timedelta(days=1)
+    m = oc.merge_coinmetrics(csv, live, today=today)
+    assert len(m) == 10 and m["PriceUSD"].iloc[0] == csv["PriceUSD"].iloc[0]
+    assert m["PriceUSD"].iloc[-1] == csv["PriceUSD"].iloc[-1] + 1
+    assert oc.merge_coinmetrics(csv, None, today=today).equals(csv)
+    assert oc.merge_coinmetrics(None, None) is None
+
+
+def test_realized_pl_frame_from_wide_matches_old_parser():
+    rows = cm_rows(["2026-12-11", "2026-12-12"], [40_000, 50_000], [0.8, 1.25])
+    old = oc.parse_coinmetrics(rows)
+    new = oc.coinmetrics_for_realized_pl(oc.parse_coinmetrics_wide(rows))
+    pd.testing.assert_frame_equal(old, new, check_freq=False, check_dtype=False)
+
+
+# ----------------------------------------------------------- derived metrics
+def test_mvrv_zscore_and_nupl_definitions():
+    cm = wide_frame(400, partial_tail=False)
+    m = oc.mvrv_frame(cm)
+    rc = cm["CapMrktCurUSD"] / cm["CapMVRVCur"]
+    assert m["realized_cap"].tolist() == pytest.approx(rc.tolist())
+    sd = cm["CapMrktCurUSD"].expanding(min_periods=30).std(ddof=0)
+    exp = ((cm["CapMrktCurUSD"] - rc) / sd).iloc[29:]
+    assert m["mvrv_z"].iloc[29:].tolist() == pytest.approx(exp.tolist())
+    assert m["mvrv_z"].iloc[:29].isna().all()
+    assert m["nupl"].tolist() == pytest.approx((1 - 1 / cm["CapMVRVCur"]).tolist())
+    real = oc.mvrv_frame(oc.read_coinmetrics_csv())
+    assert real.index[0] == pd.Timestamp("2010-07-18") and real.iloc[-1].notna().all()
+
+
+def test_puell_is_issuance_over_365d_mean():
+    cm = wide_frame(500, partial_tail=False)
+    p = oc.puell_frame(cm)
+    assert len(p) == 500 - 364 and p.index[0] == cm.index[364]
+    iss = cm["IssTotUSD"]
+    assert p["puell"].iloc[0] == pytest.approx(iss.iloc[364] / iss.iloc[:365].mean())
+    assert p["puell"].iloc[-1] == pytest.approx(iss.iloc[-1] / iss.iloc[-365:].mean())
+
+
+def test_exchange_share_and_30d_net_flow():
+    cm = wide_frame(100, partial_tail=False)
+    e = oc.exchange_frame(cm)
+    assert e["exchange_share"].tolist() == pytest.approx((cm["SplyExNtv"] / cm["SplyCur"]).tolist())
+    net = cm["FlowInExNtv"] - cm["FlowOutExNtv"]
+    assert e["net_flow"].tolist() == pytest.approx(net.tolist())
+    assert e["net_flow_30d"].iloc[:29].isna().all()
+    assert e["net_flow_30d"].iloc[29] == pytest.approx(net.iloc[:30].sum())
+    assert e["net_flow_30d"].iloc[-1] == pytest.approx(net.iloc[-30:].sum())
+
+
+def test_hash_ribbons_units_and_recovery_crosses():
+    cm = wide_frame(300, partial_tail=False)
+    h = oc.hashrate_frame(cm)
+    assert h["hashrate"].tolist() == pytest.approx((cm["HashRate"] / 1e6).tolist())   # TH/s -> EH/s
+    assert h["ma30"].iloc[29] == pytest.approx(h["hashrate"].iloc[:30].mean())
+    assert h["ma60"].iloc[59] == pytest.approx(h["hashrate"].iloc[:60].mean())
+    assert not h["capitulation"].iloc[:59].any()
+    both = h.dropna(subset=["ma60"])
+    assert (both["capitulation"] == (both["ma30"] < both["ma60"])).all()
+    rec = h[h["recovery"]]
+    rec = oc.hashrate_frame(oc.read_coinmetrics_csv())
+    rec = rec[rec["recovery"]]
+    h = oc.hashrate_frame(oc.read_coinmetrics_csv())
+    assert len(rec) >= 1
+    for ts in rec.index:
+        i = h.index.get_loc(ts)
+        assert h["capitulation"].iloc[i - 1] and not h["capitulation"].iloc[i]
+
+
+# ----------------------------------------------------------- mempool.space
+def test_mempool_difficulty_parsing():
+    rows = [[1797059800, 979776, 134676186573113.9, 0.928232], [1231006505, 0, 1, 0],
+            [1795756640, 977760, 145088938867954.3, 1.07614], ["bad"], [1, 2]]
+    d = oc.parse_difficulty_adjustments(rows)
+    assert list(d["height"]) == [0, 977760, 979776]
+    assert d["change"].iloc[-1] == pytest.approx(-0.071768) and d["change"].iloc[1] == pytest.approx(0.07614)
+    assert d.index[-1] == pd.Timestamp("2026-12-12")
+    for bad in ([], {}, None):
+        with pytest.raises(ValueError):
+            oc.parse_difficulty_adjustments(bad)
+    nxt = oc.parse_next_adjustment({"difficultyChange": 5.37, "progressPercent": 35.8,
+                                    "estimatedRetargetDate": 1798209327388, "remainingBlocks": 1294,
+                                    "previousRetarget": -7.18})
+    assert nxt["change"] == pytest.approx(0.0537) and nxt["progress"] == pytest.approx(0.358)
+    assert nxt["eta"] == pd.Timestamp(1798209327388, unit="ms") and nxt["remaining_blocks"] == 1294
+    with pytest.raises(ValueError):
+        oc.parse_next_adjustment({"error": "x"})
+
+
+def test_fetch_mempool_survives_missing_estimate():
+    def get(url, timeout=None, headers=None):
+        if url == oc.MEMPOOL_ADJ_URL:
+            return Resp([[1797059800, 979776, 1.3e14, 0.93]])
+        return Resp({}, 500)
+    out = oc.fetch_mempool_difficulty(get=get)
+    assert len(out["adjustments"]) == 1 and out["next"] is None
+
+
+# ----------------------------------------------------------- chart builders
+def test_new_coinmetrics_figures_build_with_titles_and_bands():
+    cm = oc.read_coinmetrics_csv()
+    f = occ.figure_mvrv(oc.mvrv_frame(cm))
+    assert "MVRV and MVRV Z-score" in _title(f)
+    names = [t.name for t in f.data]
+    assert {"MVRV", "MVRV Z-score", "NUPL (RHS)"} <= set(names)
+    assert any("Bitcoin price" in (n or "") for n in names)
+    p = occ.figure_puell(oc.puell_frame(cm))
+    assert "Puell Multiple" in _title(p) and p.layout.yaxis.range[1] == 6.0
+    e = occ.figure_exchange(oc.exchange_frame(cm))
+    assert "exchange supply" in _title(e) and e.data[0].x[0] >= pd.Timestamp("2013-01-01")
+    h = occ.figure_hashrate(oc.hashrate_frame(cm), None)
+    assert "Hash Ribbons" in _title(h) and "unavailable" in " ".join(a.text or "" for a in h.layout.annotations)
+    for fig in (f, p, e, h):
+        blob = json.dumps(fig.to_dict(), default=str)
+        assert "MCM Analytics" in blob and "$4" not in _title(fig)
+
+
+def test_hashrate_figure_with_difficulty_and_next_estimate():
+    cm = wide_frame(600, partial_tail=False)
+    diff = {"adjustments": oc.parse_difficulty_adjustments([[1600000000, 650000, 1.8e13, 1.05],
+                                                          [1601200000, 652016, 1.9e13, 0.97]]),
+            "next": oc.parse_next_adjustment({"difficultyChange": 5.3, "progressPercent": 36,
+                                              "estimatedRetargetDate": 1798209327388})}
+    h = occ.figure_hashrate(oc.hashrate_frame(cm), diff)
+    names = [t.name for t in h.data]
+    assert "Difficulty (trillions, LHS)" in names and "Adjustment (%, RHS)" in names
+    sub = " ".join(a.text or "" for a in h.layout.annotations).replace("<br>", " ")
+    assert "next difficulty adjustment estimate +5.3%" in sub
+
+
+def test_cohort_figures_build_with_partial_series():
+    idx = pd.date_range("2023-01-01", periods=50)
+    rp = pd.DataFrame({"sth_rp": np.linspace(20_000, 60_000, 50), "price": np.linspace(25_000, 50_000, 50)}, index=idx)
+    assert len(occ.figure_cohort_realized_price(rp).data) == 2            # LTH missing: still draws
+    sp = pd.DataFrame({"sopr": np.random.default_rng(1).normal(1, 0.02, 50)}, index=idx)
+    assert len(occ.figure_sopr(sp).data) == 1
+    pl = pd.DataFrame({"profit_share": np.linspace(0.5, 0.4, 50), "loss_share": np.linspace(0.5, 0.6, 50)}, index=idx)
+    assert len(occ.figure_supply_pl(pl).data) == 2
+
+
+# ----------------------------------------------------------- BGeometrics shared daily job
+BG_FIELDS = {slug: field for slug, field in oc.BG_SERIES.values()}
+
+
+class FakeBGAll:
+    def __init__(self, limit_slug=None, fail_slug=None):
+        self.calls, self.limit_slug, self.fail_slug = [], limit_slug, fail_slug
+
+    def __call__(self, url, params=None, timeout=None, headers=None):
+        slug = url.rsplit("/", 1)[-1]
+        self.calls.append(slug)
+        if slug == self.limit_slug:
+            return Resp({}, 429)
+        if slug == self.fail_slug:
+            return Resp({}, 500)
+        field = BG_FIELDS[slug]
+        return Resp(bg_rows(field, ["2026-12-09", "2026-12-10"], [1.0, 2.0]))
+
+
+def test_shared_job_fetches_nine_series_once_then_serves_memory():
+    get = FakeBGAll()
+    out = oc.load_bgeometrics_all(get=get, now=1_000_000.0, today=date(2026, 12, 17))
+    assert len(get.calls) == 9 and set(out["series"]) == set(oc.BG_SERIES) and not out["errors"]
+    again = oc.load_bgeometrics_all(get=get, now=1_000_000.0 + 20 * 3600, today=date(2026, 12, 17))
+    assert len(get.calls) == 9 and set(again["series"]) == set(oc.BG_SERIES)     # within 24 h: no request
+    oc.load_bgeometrics_all(get=get, now=1_000_000.0 + 25 * 3600, today=date(2026, 12, 17))
+    assert len(get.calls) == 18                                                  # next day: one more run
+    # the realized profit and loss loader reuses the pair: no extra requests
+    legacy = oc.load_bgeometrics(get=get, now=1_000_000.0 + 25 * 3600 + 60)
+    assert len(get.calls) == 18 and set(legacy) >= {"profit", "loss"}
+
+
+def test_shared_job_429_midway_keeps_partial_and_backs_off():
+    get = FakeBGAll(limit_slug="sopr")
+    out = oc.load_bgeometrics_all(get=get, now=2_000_000.0, today=date(2026, 12, 17))
+    assert out["limited"] and "sopr" in out["errors"]
+    assert {"profit", "loss", "sth_rp", "lth_rp"} <= set(out["series"]) and "sopr" not in out["series"]
+    n = len(get.calls)
+    again = oc.load_bgeometrics_all(get=get, now=2_000_000.0 + 600, today=date(2026, 12, 17))
+    assert len(get.calls) == n and set(again["series"]) == set(out["series"])    # backing off: nothing called
+    ok = FakeBGAll()
+    later = oc.load_bgeometrics_all(get=ok, now=2_000_000.0 + oc.BG_BACKOFF + 1, today=date(2026, 12, 17))
+    assert set(later["series"]) == set(oc.BG_SERIES) and not later["errors"]
+
+
+def test_shared_job_single_endpoint_failure_does_not_block_others():
+    get = FakeBGAll(fail_slug="lth-sopr")
+    out = oc.load_bgeometrics_all(get=get, now=3_000_000.0, today=date(2026, 12, 17))
+    assert "lth_sopr" in out["errors"] and len(out["series"]) == 8 and len(get.calls) == 9
+
+
+def test_shared_job_total_failure_raises_and_reuses_legacy_profit_loss():
+    with pytest.raises(RuntimeError):
+        oc.load_bgeometrics_all(get=FakeBGAll(limit_slug="realized-profit"), now=4_000_000.0)
+    oc.bg_reset()
+    oc.load_bgeometrics(get=FakeBG(ok=2), now=5_000_000.0)
+    get = FakeBGAll()
+    out = oc.load_bgeometrics_all(get=get, now=5_000_000.0 + 60)
+    assert "realized-profit" not in get.calls and "realized-loss" not in get.calls   # fetched < 6 h ago
+    assert {"profit", "loss"} <= set(out["series"]) and len(get.calls) == 7
+
+
+def test_cohort_frames_partial_availability():
+    cm = wide_frame(300, start="2023-01-01", partial_tail=False)
+    idx = cm.index[-40:]
+    s = pd.Series(np.linspace(1, 2, 40), index=idx)
+    assert oc.cohort_frames({}, cm) == {}
+    only_sth = oc.cohort_frames({"sth_rp": s * 20_000}, cm)
+    assert list(only_sth) == ["realized_price"] and "lth_rp" not in only_sth["realized_price"]
+    prof = oc.cohort_frames({"supply_profit": pd.Series(9_000_000.0, index=idx)}, cm)
+    assert prof["supply_pl"]["profit_share"].iloc[0] == pytest.approx(9_000_000 / 18_500_000)
+    both = oc.cohort_frames({"supply_profit": pd.Series(6.0, index=idx), "supply_loss": pd.Series(4.0, index=idx),
+                             "sopr": s}, cm)
+    assert both["supply_pl"]["profit_share"].iloc[0] == pytest.approx(0.6) and "sopr" in both
+
+
+def test_shared_job_never_writes_files(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    oc.load_bgeometrics_all(get=FakeBGAll(), now=6_000_000.0)
+    assert list(tmp_path.iterdir()) == []
+
+
+# ----------------------------------------------------------- page and duplicates
+def test_page_section_draws_new_charts_from_csv_first():
+    sec = (ROOT / "page_sections" / "btc_onchain.py").read_text(encoding="utf-8")
+    assert "oc.read_coinmetrics_csv()" in sec and "fetch_coinmetrics_wide" in sec
+    for fn in ("figure_mvrv", "figure_puell", "figure_exchange", "figure_hashrate",
+               "figure_cohort_realized_price", "figure_sopr", "figure_supply_pl"):
+        assert fn in sec, fn
+    assert "load_bgeometrics," not in sec                     # the old two-call job is no longer started
+
+
+def test_no_duplicate_chart_titles_across_the_five_macro_pages():
+    from streamlit.testing.v1 import AppTest
+    seen = {}
+    for page in ("13_Macro_Vitals.py", "16_Daily_Shot.py", "17_Ecoinometrics.py",
+                 "18_Bitcoin_On_Chain.py", "19_10x_Research.py"):
+        at = AppTest.from_file(str(ROOT / "pages" / page), default_timeout=300).run()
+        assert not at.exception, (page, [e.value for e in at.exception])
+        titles = []
+        for el in at.get("plotly_chart"):
+            spec = json.loads(el.proto.spec)
+            t = ((spec.get("layout") or {}).get("title") or {}).get("text") or ""
+            titles.append(t.replace("<b>", "").replace("</b>", "").strip().lower())
+        titles = [t for t in titles if t]
+        assert len(titles) == len(set(titles)), (page, sorted(t for t in titles if titles.count(t) > 1))
+        for t in titles:
+            assert t not in seen, (t, page, seen.get(t))
+            seen[t] = page
+    onchain = [t for t, p in seen.items() if p == "18_Bitcoin_On_Chain.py"]
+    assert any("mvrv" in t for t in onchain) and any("puell" in t for t in onchain)

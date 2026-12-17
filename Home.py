@@ -363,8 +363,8 @@ page_info = [
     ("16 Daily Shot", "Daily Shot-style global markets book: US consumer and housing, the regions, equities, credit, "
                       "commodities, energy, alternatives and crypto cross-asset"),
     ("17 Ecoinometrics", "Ecoinometrics-style Bitcoin charts: ETF flows, BTC price structure and BTC against macro"),
-    ("18 Bitcoin On-Chain", "Bitcoin realized profit and loss as a share of realized cap over the last 4 years, with price, "
-                            "realized price, all-time highs and the halving"),
+    ("18 Bitcoin On-Chain", "Bitcoin realized profit and loss, MVRV and MVRV Z-score, Puell Multiple, exchange supply and flows, "
+                            "hashrate and Hash Ribbons, and holder-cohort charts"),
     ("19 10x Research", "Our own rebuilds of the charts in 10x Research's emails, newest post first"),
     ("15 Base Effect", "How much of a DVOL move is the spot denominator: dollar vol, fitted beta, out-of-sample test, vol by spot level (BTC/ETH)"),
 ]
