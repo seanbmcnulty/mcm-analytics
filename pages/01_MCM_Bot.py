@@ -489,10 +489,48 @@ def _telegram_queue(assets: list[str], results: dict,
         if cn == "moonphase" and (a, "vol_run") in results and want(VOL_SURFACES):
             f_list, _, _ = results[(a, "vol_run")]
             if isinstance(f_list, list):
+                seen_surfaces: set[str] = set()
                 for i, f in enumerate(f_list):
-                    if f is not None:
-                        to_send.append((a, f"vol_surface_{i}", f, None, None))
-    return to_send
+                    if f is None:
+                        continue
+                    key = _surface_key(f)
+                    if key is not None and key in seen_surfaces:
+                        continue  # same (asset, expiry) surface already queued
+                    if key is not None:
+                        seen_surfaces.add(key)
+                    to_send.append((a, f"vol_surface_{i}", f, None, None))
+    return _drop_duplicate_smiles(to_send)
+
+
+def _surface_key(fig) -> str | None:
+    """Chart title of a vol surface ('BTC 01-Jan-2027 Vol Surface'), the
+    (asset, expiry) identity used to dedupe the Telegram queue."""
+    title_obj = getattr(getattr(fig, "layout", None), "title", None)
+    text = getattr(title_obj, "text", None) if title_obj is not None else None
+    text = str(text).strip() if text else ""
+    return text or None
+
+
+def _drop_duplicate_smiles(to_send: list[tuple]) -> list[tuple]:
+    """/vol_smile draws the selected expiry's surface (same
+    build_vol_surface_figure as /vol_run), and the 'Vol surface by expiry'
+    charts include every listed expiry, so when both are sent the selected
+    expiry went out twice per asset (e.g. BTC and ETH 01-Jan-2027 on
+    17 Dec 2026). Keep the copy in the per-expiry set and drop the standalone
+    /vol_smile repeat; if that expiry is not among the surfaces, keep it."""
+    surfaces: dict[str, set[str]] = {}
+    for a, cn, fig, _df, _text in to_send:
+        if str(cn).startswith("vol_surface_") and fig is not None:
+            key = _surface_key(fig)
+            if key is not None:
+                surfaces.setdefault(a, set()).add(key)
+    out = []
+    for item in to_send:
+        a, cn, fig, _df, _text = item
+        if cn == "vol_smile" and fig is not None and _surface_key(fig) in surfaces.get(a, set()):
+            continue
+        out.append(item)
+    return out
 
 
 def _commands_needed(only: set[str] | None) -> list[str]:
