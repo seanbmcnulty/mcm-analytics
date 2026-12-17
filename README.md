@@ -30,6 +30,7 @@ The app will open at `http://localhost:8020`.
 | 17 | **Ecoinometrics** | Our Ecoinometrics-style BTC/ETF/macro charts. Target of the Home blast "eco" step |
 | 18 | **Bitcoin On-Chain** | Realized profit and loss (last 4 years), MVRV & MVRV Z-score with NUPL, Puell Multiple, exchange supply & 30-day net flow, hashrate / Hash Ribbons / difficulty, holder cohorts (BGeometrics live-only, CoinMetrics saved in `data/btc_onchain_coinmetrics.csv`, mempool.space) |
 | 19 | **10x Research** | Our 10x Research chart rebuilds, newest post first |
+| 20 | **Plan B** | Our own versions of PlanB's (@100trillionUSD) recurring Bitcoin charts: stock-to-flow model & S2F multiple, 200-week MA heatmap, 200-week arithmetic vs geometric mean, 14-month RSI by halving cycle, market cycle (CoinMetrics realized price + 2-year / 5-month cost-basis proxies), halving-cycle paths, return & risk vs gold / S&P 500 / Nasdaq 100 / TLT / VNQ, BTC vs S&P 500 (CoinMetrics CSV + `data/plan_b_cross_asset.csv` from Yahoo, topped up live; no BGeometrics) |
 
 ## Asset Universe
 
@@ -141,7 +142,8 @@ mcm-analytics/
 │   ├── 16_Daily_Shot.py
 │   ├── 17_Ecoinometrics.py
 │   ├── 18_Bitcoin_On_Chain.py
-│   └── 19_10x_Research.py
+│   ├── 19_10x_Research.py
+│   └── 20_Plan_B.py               # runs page_sections/plan_b.py
 ├── page_sections/                 # section scripts run by the five macro pages 13 and 16-19
 └── data/
     └── macro_events_calendar.csv  # Bundled macro event calendar

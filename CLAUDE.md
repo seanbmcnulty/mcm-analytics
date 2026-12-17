@@ -229,6 +229,7 @@ pages/16_Daily_Shot.py         17 Dec 2026); each is a thin wrapper that sets th
 pages/17_Ecoinometrics.py      and heading, then runs its page_sections/ script (macro_vitals,
 pages/18_Bitcoin_On_Chain.py   daily_shot, ecoinometrics, btc_onchain, tenx). The Home blast
 pages/19_10x_Research.py       "eco" step targets pages/17_Ecoinometrics.py
+pages/20_Plan_B.py             PlanB-style Bitcoin charts (page_sections/plan_b.py, lib/plan_b*.py)
 pages/15_Base_Effect.py        base effect in DVOL (lib/base_effect.py): dollar vol = DVOL x spot, fitted beta,
                                walk-forward OOS test, settle-vol grid by spot level (BTC/ETH)
 pages/12_IBIT.py               IBIT vs Deribit BTC options lab (Cboe delayed chain), plus the
@@ -1835,3 +1836,26 @@ The Home blast "eco" step (`lib/blast.py`) now targets `pages/17_Ecoinometrics.p
 `page_sections/ecoinometrics.py` as before. The old /MCM_Macro_Charts URL no longer exists.
 Tests: `tests/test_macro_charts_page.py` checks the five pages, runs each with AppTest, and checks the chart total and
 that no chart figure repeats across pages.
+
+## Plan B page (17 Dec 2026)
+
+Sean asked for "a Plan B page with all of his charts" (PlanB, @100trillionUSD on X). `pages/20_Plan_B.py` (/Plan_B) runs
+`page_sections/plan_b.py`; maths in `lib/plan_b.py`, figures in `lib/plan_b_charts.py`, tests in `tests/test_plan_b.py`.
+Charts (our own titles and wording; no PlanB images or tweet text in the repo): stock-to-flow model (classic 2019
+parameters e^14.6 x S2F^3.3 on the 365-day S2F, plus our least-squares refit on the 463-day average S2F) with the S2F
+multiple and monthly closes coloured by months to the next halving; BTC vs the 200-week MA coloured by the MA's 4-week
+growth, with the price / 200WMA multiple; 200-week arithmetic vs geometric mean and their spread; 14-month Wilder RSI
+of monthly closes (price coloured by RSI, RSI coloured by months to halving, 80+ and <45 bands); market cycle (CoinMetrics
+realized price = market cap / MVRV / supply, with 730-day and 150-day average prices as labeled proxies for PlanB's
+2-year and 5-month realized prices, which need coin-age data that is not free; stages by a stated rule); halving-cycle
+paths indexed to halving day; return and risk (CAGR vs weekly-log-return volatility, return/risk = Sharpe with 0%
+risk-free) for BTC, gold (GC=F), S&P 500, Nasdaq 100, TLT, VNQ over 1/3/5/10 years; BTC vs S&P 500 log-log fit.
+Data: CoinMetrics from `data/btc_onchain_coinmetrics.csv` through the same `btc_onchain_cm_wide` top-up job as Bitcoin
+On-Chain (partial days dropped), and Yahoo weekly (Friday) closes in `data/plan_b_cross_asset.csv` (TLT/VNQ
+dividend-adjusted; rebuild with `lib.plan_b.write_cross_csv()`), topped up live by the `plan_b_cross_asset` job and
+chained onto the CSV at the last shared week. No BGeometrics data. Halving 5 is an estimate (`NEXT_HALVING_EST`,
+11 Apr 2028, from tip 980,502 on 17 Dec 2026 at ~9.95 min a block). Not reproducible from free data and skipped: % of
+addresses / UTXOs / supply in profit (paid or BGeometrics-only; supply in profit is already on Bitcoin On-Chain),
+PlanB's true 2-year / 5-month realized prices, S2FX cross-asset clusters (needs gold/silver stock and flow data), the
+adoption S-curve sketch. The no-duplicates test in `tests/test_btc_onchain.py` now covers all six pages.
+
