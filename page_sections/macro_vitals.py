@@ -32,8 +32,8 @@ module_guard.ensure(module_guard.hub_spec())   # data_hub reloads only when stal
 for _m in (mv, mvc):
     importlib.reload(_m)
 
-# Section of pages/13_MCM_Macro_Charts.py (30 Nov 2026): the combined page sets the page
-# config and draws the part heading.
+# Section script run by its own sidebar page (17 Dec 2026 split; before that a part of
+# the combined MCM Macro Charts page). The page sets the page config and draws the heading.
 st.caption("A standing US macro dashboard from free public data "
            "(FRED, the BLS payroll revisions table, Census trade by country and Kalshi's public FOMC markets). Each chart names its source and latest reading. "
            "The committed data draws at once and live data replaces it in the background; "

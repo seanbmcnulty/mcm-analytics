@@ -249,7 +249,7 @@ for _a in blast.ALL_ASSETS:
 
 st.markdown("**Reports to send** — tick what the button below sends. Pages run in app order "
             "(MCM Bot → Block Trades → Time Based RV → Regime → Spot-Vol → Macro → Fear & Greed → "
-            "IBIT → MCM Macro Charts (Ecoinometrics part)); pages with nothing ticked are skipped.")
+            "IBIT → Ecoinometrics); pages with nothing ticked are skipped.")
 _ac = st.columns([1, 1, 1, 1, 4])
 for _col, _a in zip(_ac, blast.ALL_ASSETS):
     _col.checkbox(_a, key=_asset_key(_a), disabled=_pipeline_running)
@@ -358,8 +358,14 @@ page_info = [
     ("10 Macro Event Impact", "CPI/FOMC/NFP surprise z-scores + price reactions"),
     ("11 Fear & Greed Signal", "Contrarian delta-lean backtest vs alternative.me Fear & Greed Index"),
     ("12 IBIT", "IBIT (iShares Bitcoin ETF) options vs Deribit BTC: vol surface, skew, OI, gamma, implied distribution (Cboe delayed chain)"),
-    ("13 MCM Macro Charts", "Every macro chart on one scrolling page, no repeats: Macro Vitals (US macro, Fed, rates), "
-                            "Daily Shot-style global markets, Ecoinometrics-style Bitcoin/ETF charts and 10x Research rebuilds"),
+    ("13 Macro Vitals", "US macro dashboard: inflation, labour, growth, rates and the Fed, Fed path odds, the dollar "
+                        "and financial conditions (FRED, Kalshi)"),
+    ("16 Daily Shot", "Daily Shot-style global markets book: US consumer and housing, the regions, equities, credit, "
+                      "commodities, energy, alternatives and crypto cross-asset"),
+    ("17 Ecoinometrics", "Ecoinometrics-style Bitcoin charts: ETF flows, BTC price structure and BTC against macro"),
+    ("18 Bitcoin On-Chain", "Bitcoin realized profit and loss as a share of realized cap over the last 4 years, with price, "
+                            "realized price, all-time highs and the halving"),
+    ("19 10x Research", "Our own rebuilds of the charts in 10x Research's emails, newest post first"),
     ("15 Base Effect", "How much of a DVOL move is the spot denominator: dollar vol, fitted beta, out-of-sample test, vol by spot level (BTC/ETH)"),
 ]
 

@@ -1,6 +1,10 @@
-"""MCM Macro Charts: the combined page (30 Nov 2026) and the charts added with it."""
+"""MCM Macro Charts: split on 17 Dec 2026 into five sidebar pages, one per section
+(13 Macro Vitals, 16 Daily Shot, 17 Ecoinometrics, 18 Bitcoin On-Chain, 19 10x Research),
+and the charts added to them."""
 import ast
+import json
 import re
+from collections import Counter
 from pathlib import Path
 
 import numpy as np
@@ -9,37 +13,62 @@ import pandas as pd
 from lib import blast, eco_more, eco_more_charts, macro_vitals as mv
 
 ROOT = Path(__file__).resolve().parent.parent
-PAGE = ROOT / "pages" / "13_MCM_Macro_Charts.py"
+PAGES_DIR = ROOT / "pages"
+# (page file, section script, heading, URL slug)
+MACRO_PAGES = (
+    ("13_Macro_Vitals.py", "macro_vitals.py", "🩺 Macro Vitals", "Macro_Vitals"),
+    ("16_Daily_Shot.py", "daily_shot.py", "🌍 Daily Shot", "Daily_Shot"),
+    ("17_Ecoinometrics.py", "ecoinometrics.py", "📰 Ecoinometrics", "Ecoinometrics"),
+    ("18_Bitcoin_On_Chain.py", "btc_onchain.py", "⛓️ Bitcoin On-Chain", "Bitcoin_On_Chain"),
+    ("19_10x_Research.py", "tenx.py", "🔟 10x Research", "10x_Research"),
+)
+SECTIONS = tuple(s for _p, s, _h, _u in MACRO_PAGES)
 
 
-def test_old_pages_are_gone_and_sections_exist():
-    for old in ("13_Ecoinometrics_Charts.py", "15_10x_Research.py", "17_Macro_Vitals.py", "16_Daily_Shot.py"):
-        assert not (ROOT / "pages" / old).exists(), old
-    src = PAGE.read_text(encoding="utf-8")
-    ast.parse(src)
-    for script in ("macro_vitals.py", "daily_shot.py", "ecoinometrics.py", "btc_onchain.py", "tenx.py"):
+def test_combined_page_is_gone_and_five_section_pages_exist():
+    for old in ("13_MCM_Macro_Charts.py", "13_Ecoinometrics_Charts.py", "15_10x_Research.py",
+                "17_Macro_Vitals.py"):
+        assert not (PAGES_DIR / old).exists(), old
+    for page, script, heading, _slug in MACRO_PAGES:
+        src = (PAGES_DIR / page).read_text(encoding="utf-8")
+        ast.parse(src)
         assert (ROOT / "page_sections" / script).is_file()
-        assert f'"{script}"' in src
+        assert src.count(f'"{script}"') == 1, page
+        assert src.count("st.set_page_config(") == 1, page
+        assert f'st.title("{heading}")' in src, page
+        assert 'layout="wide"' in src and 'initial_sidebar_state="expanded"' in src, page
+        # only its own section: no other section script is run from this page
+        for other in SECTIONS:
+            if other != script:
+                assert f'"{other}"' not in src, (page, other)
         sec = (ROOT / "page_sections" / script).read_text(encoding="utf-8")
-        assert "st.set_page_config(" not in sec, script      # only the combined page sets it
-    # Macro Vitals first: it draws from the committed CSV at once (fast first chart).
-    assert (src.index('"macro_vitals.py"') < src.index('"daily_shot.py"') < src.index('"ecoinometrics.py"')
-            < src.index('"btc_onchain.py"') < src.index('"tenx.py"'))
-    assert not list((ROOT / "pages").glob("*Daily_Shot*"))   # one macro page only
-    assert src.count("st.set_page_config(") == 1
+        assert "st.set_page_config(" not in sec, script      # only the page sets it
+    # every other page is untouched in name (their URLs stay the same)
+    names = {p.name for p in PAGES_DIR.glob("*.py")}
+    assert {"14_VIX_vs_DVOL.py", "15_Base_Effect.py", "12_IBIT.py"} <= names
+    assert names == {p for p, *_ in MACRO_PAGES} | (names - {p for p, *_ in MACRO_PAGES})
+
+
+def test_page_url_slugs():
+    from streamlit.source_util import page_icon_and_name
+    for page, _script, _heading, slug in MACRO_PAGES:
+        assert page_icon_and_name(PAGES_DIR / page)[1] == slug, page
 
 
 def test_no_reference_to_removed_pages():
-    pat = re.compile(r"13_Ecoinometrics_Charts|15_10x_Research|17_Macro_Vitals|16_Daily_Shot")
-    paths = list(ROOT.glob("*.py"))
-    for folder in ("lib", "pages", "page_sections", "tools", "scripts"):
+    pat = re.compile(r"13_Ecoinometrics_Charts|15_10x_Research|17_Macro_Vitals|13_MCM_Macro_Charts")
+    paths = list(ROOT.glob("*.py")) + list(ROOT.glob("*.md"))
+    for folder in ("lib", "pages", "page_sections", "tools", "scripts", "tests"):
         paths += list((ROOT / folder).glob("*.py"))
     for path in paths:
-        assert not pat.search(path.read_text(encoding="utf-8")), path
+        if path.suffix == ".md" or path.name == "test_macro_charts_page.py":
+            continue   # docs keep the history; this file asserts the old files are gone
+        text = path.read_text(encoding="utf-8")
+        assert not pat.search(text), path
 
 
-def test_blast_eco_step_targets_combined_page():
-    assert blast.PAGES["eco"].path == "pages/13_MCM_Macro_Charts.py"
+def test_blast_eco_step_targets_ecoinometrics_page():
+    assert blast.PAGES["eco"].path == "pages/17_Ecoinometrics.py"
     assert (ROOT / blast.PAGES["eco"].path).is_file()
     shorts = {it.short for it in blast.ITEMS if it.page == "eco"}
     assert "inflation" not in shorts and "etf_backtest" in shorts
@@ -47,9 +76,39 @@ def test_blast_eco_step_targets_combined_page():
 
 def test_widget_keys_do_not_collide_across_sections():
     keys = []
-    for script in ("macro_vitals.py", "daily_shot.py", "ecoinometrics.py", "btc_onchain.py", "tenx.py"):
+    for script in SECTIONS:
         keys += re.findall(r'key="([^"]+)"', (ROOT / "page_sections" / script).read_text(encoding="utf-8"))
     assert len(keys) == len(set(keys))
+
+
+def _figure_key(spec: str) -> str:
+    """Chart identity: the figure without volatile 'as of' timestamps."""
+    fig = json.loads(spec)
+    title = (fig.get("layout", {}).get("title") or {}).get("text", "")
+    return json.dumps({"t": title, "d": fig.get("data")}, sort_keys=True)
+
+
+def test_each_macro_page_renders_cleanly_and_no_chart_repeats():
+    from streamlit.testing.v1 import AppTest
+    total = 0
+    seen: Counter = Counter()
+    buttons = set()
+    for page, _script, heading, _slug in MACRO_PAGES:
+        at = AppTest.from_file(str(PAGES_DIR / page), default_timeout=600)
+        at.run()
+        assert not at.exception, (page, [e.value for e in at.exception])
+        errs = [e.value for e in at.error if "could not be drawn" in e.value or "Could not draw" in e.value]
+        assert not errs, (page, errs)
+        assert [t.value for t in at.title] == [heading], (page, [t.value for t in at.title])
+        charts = at.get("plotly_chart")
+        assert charts or page == "18_Bitcoin_On_Chain.py", page
+        total += len(charts)
+        seen.update(_figure_key(c.proto.spec) for c in charts)
+        buttons |= {b.key for b in at.button}
+    assert total >= 150, total          # 152 on the combined page on 17 Dec 2026
+    dupes = [k[:120] for k, n in seen.items() if n > 1]
+    assert not dupes, dupes
+    assert {"mv_refresh", "ds_refresh", "eco_clear_all", "tenx_clear_all"} <= buttons, buttons
 
 
 def test_inflation_duplicate_lives_only_in_macro_vitals():

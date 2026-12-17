@@ -8,8 +8,9 @@ window ending at the latest data point (Yahoo Finance, FRED, Deribit), with
 committed CSVs of real values as fallbacks. Holds none of The Daily Shot's text
 or images.
 
-Sean (30 Nov 2026) folded it into pages/13_MCM_Macro_Charts.py ("one big page")
-and asked for duplicates to be removed: charts that repeat a Macro Vitals or
+Sean (30 Nov 2026) folded it into the combined MCM Macro Charts page ("one big page")
+and asked for duplicates to be removed (on 16 Dec 2026 he split that page into
+five, and this is now pages/16_Daily_Shot.py): charts that repeat a Macro Vitals or
 Ecoinometrics chart are gone (lib/dailyshot.DUPLICATES names each and the copy
 kept). Chart list, loaders and maths: lib/dailyshot.py; figures:
 lib/dailyshot_charts.py.
@@ -56,8 +57,8 @@ def _load_live():
     return _tuples(dailyshot.load_all(live=True)), fx_style.local_now(), time.time() - t0
 
 
-# Section of pages/13_MCM_Macro_Charts.py: the combined page sets the page
-# config and draws the part heading.
+# Section script run by pages/16_Daily_Shot.py (17 Dec 2026 split; before that a part of
+# the combined MCM Macro Charts page). The page sets the page config and draws the heading.
 st.caption("Global markets in the style of The Daily Shot, region by region and asset by asset, from public data "
            "(Yahoo Finance, FRED, Deribit). Each chart runs to the latest data point. US macro, rates and "
            "Bitcoin charts that the Macro Vitals and Ecoinometrics parts already cover are not repeated here.")

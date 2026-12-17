@@ -128,8 +128,8 @@ module_guard.ensure(module_guard.hub_spec() + [
 ])
 _RELOADED = _fresh_lib_modules() + freshness.reload_if_changed(blast)
 
-# Section of pages/13_MCM_Macro_Charts.py (30 Nov 2026): the combined page sets the page
-# config and draws the part heading.
+# Section script run by its own sidebar page (17 Dec 2026 split; before that a part of
+# the combined MCM Macro Charts page). The page sets the page config and draws the heading.
 st.caption("Our own versions of recurring Ecoinometrics charts, plus extras, on one scrolling page. Sources: Farside, "
            "Deribit BTC-PERP (live, or a committed CSV of real daily closes if Deribit is blocked), "
            "Bitstamp (pre-2018), FRED, home.treasury.gov, SPDR Gold Shares (GLD), "
