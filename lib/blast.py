@@ -570,12 +570,40 @@ def banner(step: Step, what: str = "") -> None:
             + (f" — {what}" if what else " — refreshing and sending to Telegram…"))
 
 
+def release_image_engine() -> None:
+    """Shut down Kaleido's headless Chromium once a blast step has sent its charts.
+
+    Kaleido keeps its Chromium subprocess (several processes, ~170-300 MB) alive
+    for the life of the app after the first fig.to_image() call. Left running
+    after the Home chart blast, that pushed the app over Streamlit Community
+    Cloud's memory limit when MCM Macro Charts was opened afterwards (17 Dec
+    2026). The next export starts it again (about a second). Never raises.
+    """
+    import gc
+    try:
+        import plotly.io as pio
+        scope = getattr(getattr(pio, "kaleido", None), "scope", None)
+        shutdown = getattr(scope, "_shutdown_kaleido", None)
+        if callable(shutdown):
+            shutdown()
+    except Exception:   # noqa: BLE001 - memory hygiene must never break a blast
+        pass
+    gc.collect()
+    try:                # hand freed heap back to the OS (Linux / glibc)
+        import ctypes
+        ctypes.CDLL("libc.so.6").malloc_trim(0)
+    except Exception:   # noqa: BLE001
+        pass
+
+
 def finish(step: Step, sent: int, failed=None, note: str | None = None) -> None:
     """Record this step's result and hand off to the next step. After the last
     step: clear the flag and show the summary banner (returns normally)."""
     plan = st.session_state.get(PLAN)
     if plan is None or st.session_state.get(FLAG) != step.id:
         return
+    # This step has rendered and sent its charts: free Kaleido's Chromium.
+    release_image_engine()
     title = page_title(step.page)
     if step.asset:
         title += f" ({step.asset})"
