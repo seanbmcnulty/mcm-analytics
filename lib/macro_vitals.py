@@ -323,6 +323,27 @@ CHARTS: tuple[Chart, ...] = (
       ("GSAVE", "GPDI", "A782RC1Q027SBEA", "GDP"),
       dict(parts=[("Gross saving", (("GSAVE", 1.0),), "q", 1.0),
                   ("Gross domestic investment", (("GPDI", 1.0), ("A782RC1Q027SBEA", 1.0)), "q", 1.0)], years=26)),
+    C("starts_by_type", "Growth", "Homebuilding by type: single-family and multifamily (5+ units) housing starts", "lines",
+      "New privately owned housing units started, single-family homes and units in buildings with five or more "
+      "units, thousands at a seasonally adjusted annual rate (Census/HUD via FRED). Single-family starts track "
+      "demand for owner-occupied homes; multifamily starts are lumpier and follow apartment construction. "
+      "Added 17 Dec 2026 after the November residential construction release.",
+      ("HOUST1F", "HOUST5F"),
+      dict(series=[("HOUST1F", "Single-family"), ("HOUST5F", "Multifamily (5+ units)")], years=10, unit="k")),
+    C("permits_by_type", "Growth", "Plans to build by type: single-family and multifamily (5+ units) building permits", "lines",
+      "New privately owned housing units authorised by building permits, single-family homes and units in "
+      "buildings with five or more units, thousands at a seasonally adjusted annual rate (Census via FRED). "
+      "Permits lead starts, so they show what builders plan to begin next. "
+      "Added 17 Dec 2026 after the November residential construction release.",
+      ("PERMIT1", "PERMIT5"),
+      dict(series=[("PERMIT1", "Single-family"), ("PERMIT5", "Multifamily (5+ units)")], years=10, unit="k")),
+    C("completions", "Growth", "Homes finished: housing completions, all units", "lines",
+      "New privately owned housing units completed, thousands at a seasonally adjusted annual rate (Census/HUD "
+      "via FRED), with a 3-month average to smooth the noisy monthly readings. Completions lag starts and drive "
+      "new supply coming onto the market. "
+      "Added 17 Dec 2026 after the November residential construction release.",
+      ("COMPUTSA",),
+      dict(series=[("COMPUTSA", "Completions")], years=10, unit="k", ma=3)),
     # --------------------------------------------------------------- Rates & Fed
     C("fedfunds", "Rates & Fed", "Policy rate: fed funds target range and effective rate", "fedrange",
       "The FOMC's target range for the federal funds rate (band) and the effective rate banks actually trade at.",

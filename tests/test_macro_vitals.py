@@ -236,7 +236,7 @@ def _ctx(meetings=None, drop=()):
         elif sid in ("ICSA", "CCSA", "WALCL", "NFCI"):
             idx = idx_w
         elif sid in ("PAYEMS", "CPIAUCSL", "CPILFESL", "PCEPI", "PCEPILFE", "INDPRO", "RSAFS", "UNRATE", "JTSJOL",
-                     "JTSQUR", "JTSJOR", "BOPGSTB", "BOPTEXP", "BOPTIMP", "JTS1000HIR", "JTS1000TSR", "UNEMPLOY", "LNS12300060", "JTSHIR", "MICH", "EXPINF1YR", "TRMMEANCPIM158SFRBCLE", "MEDCPIM158SFRBCLE", "CUSR0000SAH1", "CUSR0000SETA02", "PPIFIS", "PPIFES", "WPSFD49116", "PPIFDG", "PPIFDS", "RSXFS", "RSNSR", "RSFSDP", "RSMVPD", "RSGASS") or sid.startswith("IRLT"):
+                     "JTSQUR", "JTSJOR", "BOPGSTB", "BOPTEXP", "BOPTIMP", "JTS1000HIR", "JTS1000TSR", "UNEMPLOY", "LNS12300060", "JTSHIR", "MICH", "EXPINF1YR", "TRMMEANCPIM158SFRBCLE", "MEDCPIM158SFRBCLE", "CUSR0000SAH1", "CUSR0000SETA02", "PPIFIS", "PPIFES", "WPSFD49116", "PPIFDG", "PPIFDS", "RSXFS", "RSNSR", "RSFSDP", "RSMVPD", "RSGASS", "HOUST1F", "HOUST5F", "PERMIT1", "PERMIT5", "COMPUTSA") or sid.startswith("IRLT"):
             idx = idx_m
         else:
             idx = idx_d
@@ -927,3 +927,49 @@ def test_retail_sales_committed_values_match_november_release():
     for txt in ("Nonstore (online) 11.7%", "Food services and drinking places 7.8%", "Motor vehicles and parts 0.9%",
                 "Gasoline stations 19.5%"):
         assert txt in info["latest"], info["latest"]
+
+
+# ------------------------------------- 17 Dec 2026: EconVitals residential construction release charts
+HOUSING_NEW = (("starts_by_type", ("HOUST1F", "HOUST5F")), ("permits_by_type", ("PERMIT1", "PERMIT5")),
+               ("completions", ("COMPUTSA",)))
+
+
+def test_housing_charts_registered_once_and_build():
+    by = {c.key: c for c in mv.CHARTS}
+    for key, ids in HOUSING_NEW:
+        c = by[key]
+        assert c.section == "Growth" and c.kind == "lines" and c.ids == ids
+        fig, info = mvc.build(c, _ctx())
+        names = [t.name for t in fig.data]
+        assert all(lab in names for _, lab in c.args["series"]), (key, names)
+        assert info["latest"] and info["source"], key
+    assert "3-period avg" in [t.name for t in mvc.build(by["completions"], _ctx())[0].data]   # 3-month average
+    assert len({c.key for c in mv.CHARTS}) == len(mv.CHARTS) and len({c.title for c in mv.CHARTS}) == len(mv.CHARTS)
+    # page-wide de-duplication: each housing series is drawn by exactly one Macro Vitals chart, and the
+    # totals HOUST / PERMIT stay on the Daily Shot page (its starts and permits charts), not here
+    for sid in ("HOUST1F", "HOUST5F", "PERMIT1", "PERMIT5", "COMPUTSA"):
+        assert sum(sid in c.ids for c in mv.CHARTS) == 1, sid
+    assert not any(sid in c.ids for c in mv.CHARTS for sid in ("HOUST", "PERMIT"))
+
+
+def test_housing_committed_values_match_november_release():
+    """Committed real FRED values, November 2026 (thousands, SAAR): single-family starts 786 (929 a year
+    earlier), multifamily 5+ starts 389 (375), single-family permits 743 (908), multifamily 5+ permits 396 (448),
+    completions 1,109 (1,443)."""
+    df = dh.read_csv(mv.FRED_CSV)
+    nov, ya = pd.Timestamp("2026-11-01"), pd.Timestamp("2025-11-01")
+    want = {"HOUST1F": (786, 929), "HOUST5F": (389, 375), "PERMIT1": (743, 908), "PERMIT5": (396, 448),
+            "COMPUTSA": (1109, 1443)}
+    for sid, (a, b) in want.items():
+        x = df[sid].dropna()
+        assert x.index[-1] == nov, sid
+        assert (x.loc[nov], x.loc[ya]) == (a, b), sid
+    by = {c.key: c for c in mv.CHARTS}
+    real = mvc.Ctx(df, {i: "csv" for i in df.columns})
+    for key, txts in (("starts_by_type", ("Single-family 786", "Multifamily (5+ units) 389")),
+                      ("permits_by_type", ("Single-family 743", "Multifamily (5+ units) 396")),
+                      ("completions", ("Completions 1,109",))):
+        _, info = mvc.build(by[key], real)
+        assert "Nov 2026" in info["latest"], info["latest"]
+        for t in txts:
+            assert t in info["latest"], (key, info["latest"])
