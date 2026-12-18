@@ -826,6 +826,83 @@ def fetch_census_country_imports(get=None, timeout: float = 40) -> pd.DataFrame:
     return parse_census_country_imports(_content(r))
 
 
+# ------------------------------------- BEA international investment position (18 Dec 2026)
+# BEA IIP table 1.1 "U.S. Net International Investment Position at the End of the Period", the CSV behind
+# BEA's interactive-data download page (no key). Quarterly end-of-quarter positions from Q4 2005, millions
+# of dollars, not seasonally adjusted. FRED carries the same series (IIPUSASSQ, IIPUSLIAQ, IIPUSNETIQ) but
+# lagged this release, so the page reads BEA directly. Lines 4, 12 and 1 of the table.
+BEA_IIP_URL = "https://apps.bea.gov/international/bp_web/tables/CSVNEW/Iip_T1.1.csv"
+BEA_IIP_CSV = "bea_iip_positions.csv"
+BEA_IIP_LINES = {"4": "IIP_ASSETS", "12": "IIP_LIABILITIES", "1": "IIP_NET"}
+_BEA_UA = {"User-Agent": "Mozilla/5.0 (compatible; mcm-analytics)"}
+
+
+def parse_bea_iip(content: bytes) -> pd.DataFrame:
+    """BEA IIP table 1.1 CSV -> quarterly frame (quarter-start index) with IIP_ASSETS, IIP_LIABILITIES and
+    IIP_NET, millions of dollars. The quarterly block is the set of columns whose header row reads Q1..Q4."""
+    import csv as _csv
+    rows = list(_csv.reader(io.StringIO(content.decode("utf-8-sig", errors="replace"))))
+    qi = next((i for i, r in enumerate(rows[:12])
+               if sum(1 for v in r if v.strip() in ("Q1", "Q2", "Q3", "Q4")) >= 2), None)
+    if qi is None or qi == 0:
+        raise ValueError("BEA IIP table 1.1: quarterly header not found")
+    # BEA puts the "Not seasonally adjusted" row, then the year row, then the Q1..Q4 row.
+    qrow, yrow = rows[qi], rows[qi - 1]
+    cols = []
+    for j, v in enumerate(qrow):
+        if v.strip() in ("Q1", "Q2", "Q3", "Q4") and j < len(yrow) and yrow[j].strip().isdigit():
+            cols.append((j, pd.Timestamp(int(yrow[j].strip()), 3 * int(v.strip()[1]) - 2, 1)))
+    out = {}
+    for r in rows[qi + 1:]:
+        if len(r) < 3:
+            continue
+        line = r[0].replace("\xa0", "").strip()
+        if line in BEA_IIP_LINES and BEA_IIP_LINES[line] not in out:
+            vals = {}
+            for j, d in cols:
+                try:
+                    vals[d] = float(str(r[j]).replace(",", "").strip())
+                except (ValueError, IndexError):
+                    continue          # n.a. or blank stays missing
+            out[BEA_IIP_LINES[line]] = pd.Series(vals, dtype=float)
+    if len(out) != len(BEA_IIP_LINES):
+        raise ValueError(f"BEA IIP table 1.1: missing lines {sorted(set(BEA_IIP_LINES.values()) - set(out))}")
+    df = pd.DataFrame(out).sort_index()
+    df.index.name = "date"
+    return df.dropna(how="all")
+
+
+def fetch_bea_iip(get=None, timeout: float = 40) -> pd.DataFrame:
+    get = get or requests.get
+    r = get(BEA_IIP_URL, headers=_BEA_UA, timeout=timeout)
+    r.raise_for_status()
+    return parse_bea_iip(_content(r))
+
+
+def bea_iip_frame(live: bool = True, get=None, data_dir: Path | None = None):
+    """(DataFrame, source, [errors]): US IIP assets, liabilities and net position, live from BEA's IIP table
+    1.1 CSV when ``live``, else the committed ``data/bea_iip_positions.csv`` (real earlier BEA values).
+    ``source`` is "live", "csv" or "none"."""
+    csv = read_csv(BEA_IIP_CSV, data_dir)
+    errors = []
+    lv = None
+    if live:
+        key = ("bea_iip",)
+        lv = _store_get(key, TTL)
+        if lv is None:
+            try:
+                lv = fetch_bea_iip(get)
+                _store_put(key, lv)
+            except Exception as ex:
+                errors.append(f"BEA international investment position table did not answer ({type(ex).__name__}); "
+                              "using the committed CSV")
+    if lv is not None and len(lv):
+        return lv, "live", errors
+    if len(csv):
+        return csv, "csv", errors
+    return pd.DataFrame().rename_axis("date"), "none", errors
+
+
 def census_country_imports_frame(live: bool = True, get=None, data_dir: Path | None = None):
     """(DataFrame, source, [errors]): monthly US goods imports by partner, live from the Census country.xlsx
     when ``live`` (whole history, which replaces the committed copy), else the committed

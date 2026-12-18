@@ -32,6 +32,8 @@ class Ctx:
     census_country: pd.DataFrame | None = None   # Census goods imports by partner (data_hub.census_country_imports_frame)
     census_country_source: str = "none"          # "live" | "csv" | "none"
     epop_compare: pd.DataFrame | None = None     # OECD EPOP comparison (data/oecd_epop_compare.csv); None = read it
+    bea_iip: pd.DataFrame | None = None         # BEA IIP table 1.1 (data_hub.bea_iip_frame); None = committed CSV
+    bea_iip_source: str = "csv"                 # "live" | "csv" | "none"
 
 
 class NoData(ValueError):
@@ -116,10 +118,11 @@ def k_lines(c, ctx):
         fig.update_yaxes(ticksuffix=unit)
     _pad_right(fig)
     monthly = all(_is_monthly(ctx.fred[sid].dropna()) for sid, _ in a["series"])
+    when = _qstr(max(ends)) if a.get("quarter") else _dstr(max(ends), monthly)
     src = _fred_src(ctx, c.ids) if c.ids else ""
     if a.get("source_note"):
         src = f"{src}; {a['source_note']}" if src else a["source_note"]
-    return fig, _info(max(ends), src, f"{'; '.join(parts)} ({_dstr(max(ends), monthly)})")
+    return fig, _info(max(ends), src, f"{'; '.join(parts)} ({when})")
 
 
 def k_spread_bp(c, ctx):
@@ -722,6 +725,151 @@ def k_epop_compare(c, ctx):
     return fig, _info(pd.Timestamp(last, 12, 31), EPOP_SRC, latest)
 
 
+
+# ------------------- external balances: current account, financial account, IIP (18 Dec 2026)
+def _qstr(ts) -> str:
+    ts = pd.Timestamp(ts)
+    return f"Q{(ts.month - 1) // 3 + 1} {ts.year}"
+
+
+def _pct_gdp(ctx: Ctx, sid: str, gdp: pd.Series) -> pd.Series:
+    """Quarterly flow (millions of dollars, SA) as an annualised % of nominal GDP (billions, SAAR)."""
+    s = _s(ctx, sid)
+    return (s * 4e-3 / gdp.reindex(s.index) * 100).dropna()
+
+
+def _since(s: pd.Series, start) -> pd.Series:
+    return s[s.index >= pd.Timestamp(start)]
+
+
+def _gdp_bn(ctx: Ctx) -> pd.Series:
+    return _s(ctx, "GDP")
+
+
+CA_COLORS = {"Goods": "#7F8C8D", "Services": "#1F3A93", "Primary income": "#8E44AD", "Secondary income": "#D4A017"}
+FA_COLORS = {"Direct investment": "#D4A017", "Portfolio investment": "#8C8C8C", "Other investment": "#4F81BD",
+             "Reserve assets": "#222222"}
+
+
+def k_ca_components(c, ctx):
+    """Current-account component balances as stacked bars, % of GDP annualised, with the total as a line."""
+    a = c.args
+    gdp = _gdp_bn(ctx)
+    fig = go.Figure()
+    parts = []
+    for lab, sid in a["parts"]:
+        s = _since(_pct_gdp(ctx, sid, gdp), a["start"])
+        if s.empty:
+            raise NoData(f"{sid}: no data")
+        fig.add_bar(x=s.index, y=s, name=lab, marker_color=CA_COLORS.get(lab, PALETTE[5]),
+                    hovertemplate="%{y:.2f}%<extra>" + lab + "</extra>")
+        parts.append(f"{lab.lower()} {s.iloc[-1]:+.1f}%")
+    tlab, tsid = a["total"]
+    tot = _since(_pct_gdp(ctx, tsid, gdp), a["start"])
+    fig.add_scatter(x=tot.index, y=tot, name=tlab, mode="lines+markers", line=dict(color="#E07B39", width=2.4),
+                    marker=dict(size=5))
+    fig.update_layout(barmode="relative", bargap=0.25)
+    fig.add_hline(y=0, line=dict(color=MUTED, width=1))
+    style(fig, c.title)
+    fig.update_yaxes(ticksuffix="%")
+    fig.update_xaxes(dtick="M3", tickformat="Q%q<br>%Y")
+    end = tot.index[-1]
+    return fig, _info(end, _fred_src(ctx, c.ids),
+                      f"{tlab} {tot.iloc[-1]:.1f}% of GDP; " + "; ".join(parts) + f" ({_qstr(end)}, annualised)")
+
+
+def k_fin_account(c, ctx):
+    """Financial-account transactions: assets bought abroad and liabilities to foreigners, stacked by type."""
+    a = c.args
+    gdp = _gdp_bn(ctx)
+    fig = make_subplots(rows=1, cols=2, shared_yaxes=True, horizontal_spacing=0.05,
+                        subplot_titles=("Net US purchases of foreign assets", "Net foreign purchases of US assets"))
+    seen = set()
+    ends = []
+    for col, (comps, total) in enumerate(((a["assets"], a["assets_total"]),
+                                          (a["liabilities"], a["liabilities_total"])), start=1):
+        for lab, sid in comps:
+            s = _since(_pct_gdp(ctx, sid, gdp), a["start"])
+            if s.empty:
+                raise NoData(f"{sid}: no data")
+            fig.add_bar(x=s.index, y=s, name=lab, marker_color=FA_COLORS.get(lab, PALETTE[5]),
+                        legendgroup=lab, showlegend=lab not in seen, row=1, col=col,
+                        hovertemplate="%{y:.2f}%<extra>" + lab + "</extra>")
+            seen.add(lab)
+        tlab, tsid = total
+        t = _since(_pct_gdp(ctx, tsid, gdp), a["start"])
+        fig.add_scatter(x=t.index, y=t, name="Total", mode="lines+markers", line=dict(color="#E07B39", width=2.4),
+                        marker=dict(size=5), legendgroup="Total", showlegend=col == 1, row=1, col=col)
+        ends.append(t.index[-1])
+    fig.update_layout(barmode="relative", bargap=0.25)
+    fig.add_hline(y=0, line=dict(color=MUTED, width=1))
+    style(fig, c.title, height=480)
+    # legend under the panels so it does not sit on the panel titles
+    fig.update_layout(legend=dict(orientation="h", x=0, y=-0.12, yanchor="top"), margin=dict(t=90, b=70))
+    for ann in fig.layout.annotations:
+        if ann.text in ("Net US purchases of foreign assets", "Net foreign purchases of US assets"):
+            ann.yshift = 6
+    fig.update_yaxes(ticksuffix="%")
+    fig.update_xaxes(dtick="M12", tickformat="%Y")
+    end = max(ends)
+    ta = _pct_gdp(ctx, a["assets_total"][1], gdp)
+    tl = _pct_gdp(ctx, a["liabilities_total"][1], gdp)
+    fdi_in = _since(_pct_gdp(ctx, "IEAIDI", gdp), a["start"])
+    net = _s(ctx, a["net"])
+    parts = [f"Net US purchases of foreign assets {ta.iloc[-1]:.1f}% of GDP",
+             f"net foreign purchases of US assets {tl.iloc[-1]:.1f}%",
+             f"net lending (+) / borrowing (-) from financial-account transactions "
+             f"{'-' if net.iloc[-1] < 0 else '+'}${abs(net.iloc[-1]) / 1000:,.1f}bn"]
+    if len(fdi_in):
+        top = "its highest in the period shown" if fdi_in.index[-1] == fdi_in.idxmax() else \
+            f"below its {fdi_in.max():.1f}% peak in {_qstr(fdi_in.idxmax())} in the period shown"
+        parts.append(f"foreign direct investment into the US {fdi_in.iloc[-1]:.1f}%, {top}")
+    return fig, _info(end, _fred_src(ctx, c.ids) + "; excluding financial derivatives",
+                      "; ".join(parts) + f" ({_qstr(end)}, annualised)")
+
+
+def _iip_frame(ctx: Ctx):
+    from lib import data_hub
+    if ctx.bea_iip is not None:
+        return ctx.bea_iip, ctx.bea_iip_source
+    return data_hub.read_csv(data_hub.BEA_IIP_CSV), "csv"
+
+
+def k_iip_gdp(c, ctx):
+    """US IIP assets, liabilities (lines) and net position (bars), all as % of nominal GDP."""
+    a = c.args
+    iip, how = _iip_frame(ctx)
+    if iip is None or iip.empty or not {"IIP_ASSETS", "IIP_LIABILITIES", "IIP_NET"} <= set(iip.columns):
+        raise NoData("BEA international investment position: no data")
+    gdp = _gdp_bn(ctx)
+    sh = pd.DataFrame({k: iip[k] / 1000.0 / gdp.reindex(iip.index) * 100
+                       for k in ("IIP_ASSETS", "IIP_LIABILITIES", "IIP_NET")}).dropna()
+    sh = mv.window(sh, a["years"])
+    if sh.empty:
+        raise NoData("BEA international investment position: no overlap with GDP")
+    fig = go.Figure()
+    fig.add_bar(x=sh.index, y=sh["IIP_NET"], name="Net international investment position",
+                marker_color="#B5B5B5")
+    fig.add_scatter(x=sh.index, y=sh["IIP_ASSETS"], name="US assets abroad", line=dict(color=PALETTE[0], width=2.2))
+    fig.add_scatter(x=sh.index, y=sh["IIP_LIABILITIES"], name="Foreign-owned US assets (liabilities)",
+                    line=dict(color="#E07B39", width=2.2))
+    _tag_all(fig, [(sh["IIP_ASSETS"], PALETTE[0], f"{sh['IIP_ASSETS'].iloc[-1]:.1f}%"),
+                   (sh["IIP_LIABILITIES"], "#E07B39", f"{sh['IIP_LIABILITIES'].iloc[-1]:.1f}%")])
+    fig.add_hline(y=0, line=dict(color=MUTED, width=1))
+    style(fig, c.title)
+    fig.update_yaxes(ticksuffix="%")
+    _pad_right(fig)
+    end = sh.index[-1]
+    ya = end - pd.DateOffset(years=1)
+    txt = (f"US assets {sh['IIP_ASSETS'].iloc[-1]:.1f}% of GDP, liabilities {sh['IIP_LIABILITIES'].iloc[-1]:.1f}%, "
+           f"net {sh['IIP_NET'].iloc[-1]:.1f}% (${iip['IIP_NET'].loc[end] / 1e6:,.2f}tn)")
+    if ya in sh.index:
+        txt += (f"; a year earlier {sh.at[ya, 'IIP_ASSETS']:.1f}%, {sh.at[ya, 'IIP_LIABILITIES']:.1f}% and "
+                f"{sh.at[ya, 'IIP_NET']:.1f}%")
+    src = f"BEA international investment position, table 1.1 ({HOW.get(how, how)}); nominal GDP: " + \
+        _fred_src(ctx, ("GDP",))
+    return fig, _info(end, src, txt + f" ({_qstr(end)})")
+
 KINDS = {
          "corp_flows": k_corp_flows, "gdp_share": k_gdp_share,"lines": k_lines, "spread_bp": k_spread_bp, "yoy": k_yoy, "cleveland": k_cleveland, "bars": k_bars, "bars_pair": k_bars_pair, "jolts": k_jolts,
          "gdpnow": k_gdpnow, "fedrange": k_fedrange, "g10": k_g10, "kalshi_path": k_kalshi_path,
@@ -828,6 +976,8 @@ def k_scanner_macro(c, ctx):
 
 
 KINDS.update({"grocery_scanner": k_grocery_scanner, "scanner_macro": k_scanner_macro})
+KINDS.update({"ca_components": k_ca_components, "fin_account": k_fin_account,
+              "iip_gdp": k_iip_gdp})
 
 
 def build(chart: mv.Chart, ctx: Ctx):

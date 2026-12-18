@@ -35,7 +35,7 @@ for _m in (mv, mvc):
 # Section script run by its own sidebar page (17 Dec 2026 split; before that a part of
 # the combined MCM Macro Charts page). The page sets the page config and draws the heading.
 st.caption("A standing US macro dashboard from free public data "
-           "(FRED, the BLS payroll revisions table, Census trade by country and Kalshi's public FOMC markets). Each chart names its source and latest reading. "
+           "(FRED, the BLS payroll revisions table, Census trade by country, BEA's international investment position table and Kalshi's public FOMC markets). Each chart names its source and latest reading. "
            "The committed data draws at once and live data replaces it in the background; "
            "live data is cached for up to an hour.")
 
@@ -73,18 +73,26 @@ def _live(ids: tuple):
             got["census"] = data_hub.census_country_imports_frame()
         except Exception as ex:
             got["census"] = ex
+    def iip():
+        try:
+            got["iip"] = data_hub.bea_iip_frame()
+        except Exception as ex:
+            got["iip"] = ex
     t = threading.Thread(target=kalshi, daemon=True)
     t.start()
     tb = threading.Thread(target=bls, daemon=True)
     tb.start()
     tc = threading.Thread(target=census, daemon=True)
     tc.start()
+    ti = threading.Thread(target=iip, daemon=True)
+    ti.start()
     fred = data_hub.fred_frame(ids, mv.FRED_CSV, extra_csv_cols=mv.EXTRA_CSV_COLS)
     t.join(30)
     tb.join(30)
     tc.join(30)
+    ti.join(30)
     return (fred, got.get("kalshi", TimeoutError("Kalshi did not answer")), fx_style.local_now(), got.get("bls"),
-            got.get("census"))
+            got.get("census"), got.get("iip"))
 
 
 _ids = tuple(mv.fred_ids())
@@ -118,7 +126,21 @@ def _census_csv():
 if not isinstance(_census, tuple):     # still loading, or the live thread failed: the committed CSV
     _census = _census_csv()
 census_df, census_source, census_errors = _census
-fred_errors = list(fred_errors) + list(rev_errors) + list(census_errors)
+
+
+@st.cache_data(ttl=600, show_spinner=False)
+def _iip_csv():
+    """Committed data/bea_iip_positions.csv (real BEA values): drawn at once."""
+    return data_hub.bea_iip_frame(live=False)
+
+
+_iip = None
+if _val is not None and len(_val) > 5:
+    _iip = _val[5]
+if not isinstance(_iip, tuple):         # still loading, or the live thread failed: the committed CSV
+    _iip = _iip_csv()
+iip_df, iip_source, iip_errors = _iip
+fred_errors = list(fred_errors) + list(rev_errors) + list(census_errors) + list(iip_errors)
 meetings, kalshi_error = [], ""
 if kalshi_got is None:
     kalshi_error = "Kalshi's FOMC markets are loading; the Fed path charts appear when they are in."
@@ -132,7 +154,8 @@ else:
         kalshi_error = f"Kalshi's FOMC markets could not be read ({type(ex).__name__}); Fed path charts skipped."
 ctx = mvc.Ctx(df, source, meetings, kalshi_error, pd.Timestamp(_now).tz_localize(None) if pd.Timestamp(_now).tzinfo else pd.Timestamp(_now),
               revisions=rev_df, revisions_source=rev_source,
-              census_country=census_df, census_country_source=census_source)
+              census_country=census_df, census_country_source=census_source,
+              bea_iip=iip_df, bea_iip_source=iip_source)
 
 groups = mv.sections()
 st.sidebar.caption(f"{len(mv.CHARTS)} charts in {len(groups)} sections.")
