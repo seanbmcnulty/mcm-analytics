@@ -1,5 +1,10 @@
+import numpy as np
 import pandas as pd
+from pathlib import Path
+
 from lib import ecoinometrics as e
+
+eco = e
 
 
 def test_streaks_and_rolling():
@@ -359,3 +364,115 @@ def test_methodology_documents_the_rule():
     assert f"{e.FLOW_REGIME_SCALE}" in flow
     assert "unclassified" in flow
     assert "zero" in flow.lower()
+
+
+# ------------------------------------- Bitcoin vs US dollar correlation (18 Dec 2026)
+
+def _corr_inputs(n=400, seed=3):
+    rng = np.random.default_rng(seed)
+    days = pd.bdate_range("2015-01-01", periods=n)
+    usd = pd.Series(100 * np.exp(np.cumsum(rng.normal(0, 0.004, n))), index=days)
+    all_days = pd.date_range(days[0], days[-1], freq="D")
+    btc_r = pd.Series(rng.normal(0, 0.03, len(all_days)), index=all_days)
+    btc = 1000 * np.exp(btc_r.cumsum())
+    return btc, usd
+
+
+def test_btc_usd_corr_matches_pearson_on_dollar_trading_days():
+    btc, usd = _corr_inputs()
+    c = eco.btc_usd_rolling_corr(btc, usd, window=90, start=None)
+    j = pd.concat([btc.rename("b"), usd.rename("u")], axis=1, join="inner")
+    r = np.log(j).diff().dropna()
+    assert len(c) == len(r) - 89
+    for k in (0, len(c) // 2, len(c) - 1):
+        end = c.index[k]
+        w = r.loc[:end].iloc[-90:]
+        assert abs(c.iloc[k] - np.corrcoef(w["b"], w["u"])[0, 1]) < 1e-10
+    assert c.index.isin(usd.index).all()          # dollar trading days only
+    assert (c.abs() <= 1 + 1e-12).all()
+    started = eco.btc_usd_rolling_corr(btc, usd, window=90, start="2016-01-01")
+    assert started.index[0] >= pd.Timestamp("2016-01-01")
+
+
+def test_btc_usd_corr_sign_for_perfectly_opposite_series():
+    days = pd.bdate_range("2016-01-01", periods=200)
+    rng = np.random.default_rng(1)
+    steps = rng.normal(0, 0.01, len(days))
+    usd = pd.Series(100 * np.exp(np.cumsum(steps)), index=days)
+    btc = pd.Series(1000 * np.exp(-np.cumsum(steps)), index=days)
+    c = eco.btc_usd_rolling_corr(btc, usd, start=None)
+    assert np.allclose(c.to_numpy(), -1.0)
+
+
+def test_zero_split_fills_meet_at_zero_and_never_cross():
+    idx = pd.date_range("2020-01-01", periods=6, freq="D")
+    corr = pd.Series([0.2, 0.1, -0.3, -0.1, 0.4, 0.0], index=idx)
+    pos, neg = eco.zero_split_fills(corr)
+    assert (pos["corr"] >= 0).all() and (neg["corr"] <= 0).all()
+    assert pos.index.equals(neg.index)
+    # two sign changes (0.1 -> -0.3 and -0.1 -> 0.4) add one crossing each
+    assert len(pos) == len(corr) + 2
+    zeros = pos.index[(pos["corr"] == 0) & (neg["corr"] == 0)]
+    cross = idx[1] + (idx[2] - idx[1]) * (0.1 / 0.4)
+    assert any(abs((z - cross).total_seconds()) < 1 for z in zeros)
+    # every original point is kept with its value on the matching side
+    for d, v in corr.items():
+        assert pos.loc[d, "corr"] == max(v, 0) and neg.loc[d, "corr"] == min(v, 0)
+
+
+def test_btc_usd_corr_figure_style_and_labels():
+    btc, usd = _corr_inputs(n=700)
+    c = eco.btc_usd_rolling_corr(btc, usd)
+    fig = eco.figure_btc_usd_corr(c)
+    assert len(fig.data) == 3
+    fills = [t for t in fig.data if t.fill == "tozeroy"]
+    assert len(fills) == 2
+    assert min(fills[0].y) >= 0 and max(fills[1].y) <= 0
+    line = fig.data[2]
+    assert line.line.color == "#000000"
+    assert len(line.y) == len(c)
+    title = fig.layout.title.text
+    assert "Bitcoin vs" in title and "90-Day Rolling Correlation" in title
+    sub = " ".join(a.text for a in fig.layout.annotations)
+    assert "ICE US Dollar Index (DXY)" in sub
+    assert f"Latest {c.iloc[-1]:+.2f} on {c.index[-1]:%d %b %Y}" in sub
+    assert "Bloomberg" not in sub and "Bloomberg" not in title
+    assert any(s.y0 == 0 and s.line.dash == "dash" for s in fig.layout.shapes)
+
+
+def test_dxy_csv_committed_and_merge_prefers_live():
+    csv = eco.read_dxy_csv()
+    assert len(csv) > 2500 and csv.index[0] <= pd.Timestamp("2015-01-05")
+    assert csv.index.is_monotonic_increasing and not csv.index.duplicated().any()
+    live = pd.Series([101.0, 102.0], index=[csv.index[-1], csv.index[-1] + pd.Timedelta(days=1)])
+    m = eco.merge_dxy(csv, live)
+    assert m.iloc[-2] == 101.0 and m.iloc[-1] == 102.0 and len(m) == len(csv) + 1
+    assert eco.merge_dxy(csv, None).equals(csv)
+
+
+def test_btc_usd_corr_on_ecoinometrics_page_and_not_duplicated():
+    import json
+    from streamlit.testing.v1 import AppTest
+    root = Path(__file__).resolve().parent.parent
+    src = (root / "page_sections" / "ecoinometrics.py").read_text(encoding="utf-8")
+    assert '"btc_usd_corr"' in src
+    titles_by_page = {}
+    for page in ("13_Macro_Vitals.py", "16_Daily_Shot.py", "17_Ecoinometrics.py",
+                 "18_Bitcoin_On_Chain.py", "19_10x_Research.py", "20_Plan_B.py"):
+        at = AppTest.from_file(str(root / "pages" / page), default_timeout=300).run()
+        assert not at.exception, (page, [e.value for e in at.exception])
+        ts = []
+        for el in at.get("plotly_chart"):
+            spec = json.loads(el.proto.spec)
+            t = ((spec.get("layout") or {}).get("title") or {}).get("text") or ""
+            ts.append(t.replace("<b>", "").replace("</b>", "").lower())
+        titles_by_page[page] = ts
+    eco_titles = titles_by_page["17_Ecoinometrics.py"]
+    ours = [t for t in eco_titles if "rolling correlation" in t and "dollar" in t]
+    assert len(ours) == 1, ours
+    for page, ts in titles_by_page.items():
+        for t in ts:
+            if "correlation" in t and ("dollar" in t or "dxy" in t):
+                assert page == "17_Ecoinometrics.py" and t in ours, (page, t)
+    # distinct from the existing BTC-Nasdaq correlation chart
+    assert any("nasdaq" in t for t in eco_titles)
