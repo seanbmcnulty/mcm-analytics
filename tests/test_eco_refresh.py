@@ -580,6 +580,7 @@ def test_scroll_page_layout_and_anchors():
         "fed_tone", "nasdaq_corr", "nasdaq_down", "yield_curve", "ytd_returns",
         "etf_fair_price", "ndx_12m", "hike_cycles",   # 5 Dec 2026, from the 4 Dec Ecoinometrics issue
         "etf_day_streaks", "recovery_time", "fomc_dots",   # 13 Dec 2026, from the 11 Dec issue
+        "btc_usd_corr",   # 18 Dec 2026, BTC vs US dollar 90-day rolling correlation
     )
     # 30 Nov 2026: the CPI / 10Y "Inflation & yields" chart moved to Macro Vitals (duplicate).
     assert '"inflation"' not in src and "_chart_inflation" not in src

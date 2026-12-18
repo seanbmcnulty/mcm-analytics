@@ -1227,3 +1227,143 @@ def drawdown_trend(dd: pd.DataFrame) -> tuple[float, float] | None:
     y = done["depth"].to_numpy(dtype=float) * 100
     b, a = np.polyfit(x, y, 1)
     return float(a), float(b)
+
+
+# ------------------------------------- Bitcoin vs US dollar rolling correlation
+# 18 Dec 2026. 90-trading-day rolling correlation of daily log returns between
+# Bitcoin (CoinMetrics PriceUSD, committed data/btc_onchain_coinmetrics.csv) and the
+# ICE US Dollar Index (DXY, Yahoo DX-Y.NYB, committed data/eco_dxy_daily.csv).
+# DXY is the free public stand-in for the proprietary Bloomberg Dollar Spot Index.
+DXY_CSV = "eco_dxy_daily.csv"
+BTC_USD_CORR_WINDOW = 90
+BTC_USD_CORR_START = "2016-01-01"
+
+
+def read_dxy_csv(data_dir: Path | None = None) -> pd.Series:
+    """Committed daily DXY closes (data/eco_dxy_daily.csv); empty Series if missing."""
+    path = _dir(data_dir) / DXY_CSV
+    try:
+        df = pd.read_csv(path, parse_dates=["date"])
+    except Exception:
+        return pd.Series(dtype=float, name="dxy")
+    s = pd.to_numeric(df.set_index("date")["dxy"], errors="coerce").dropna()
+    s = s[s > 0]
+    s = s[~s.index.duplicated(keep="last")].sort_index()
+    s.index = pd.DatetimeIndex(s.index).normalize()
+    s.name = "dxy"
+    return s
+
+
+def fetch_dxy_live(today=None) -> pd.Series:
+    """Recent DXY closes from Yahoo (5y, the app-wide shared range). Drops the
+    still-running New York session (a bar dated today in New York)."""
+    from lib import data_hub
+    got, errors = data_hub.yahoo_many(["DX-Y.NYB"])
+    if "DX-Y.NYB" not in got:
+        raise RuntimeError(f"Yahoo DX-Y.NYB: {'; '.join(errors) or 'no rows'}")
+    s = pd.Series(got["DX-Y.NYB"]).dropna().astype(float)
+    s.index = pd.DatetimeIndex(s.index).tz_localize(None).normalize()
+    if today is None:
+        today = pd.Timestamp.now(tz="America/New_York").tz_localize(None).normalize()
+    s = s[s.index < pd.Timestamp(today).normalize()]
+    s.name = "dxy"
+    return s.sort_index()
+
+
+def merge_dxy(csv: pd.Series | None, live: pd.Series | None) -> pd.Series:
+    """Committed DXY history topped up with live closes (live wins on shared dates)."""
+    parts = [p for p in (csv, live) if p is not None and len(p)]
+    if not parts:
+        return pd.Series(dtype=float, name="dxy")
+    out = parts[-1] if len(parts) == 1 else pd.concat([parts[0][~parts[0].index.isin(parts[1].index)], parts[1]])
+    out = out.sort_index().astype(float)
+    out.name = "dxy"
+    return out
+
+
+def _dated_series(s) -> pd.Series:
+    s = pd.Series(s).dropna().astype(float)
+    idx = pd.DatetimeIndex(pd.to_datetime(s.index))
+    if idx.tz is not None:
+        idx = idx.tz_convert("UTC").tz_localize(None)
+    s.index = idx.normalize()
+    return s[~s.index.duplicated(keep="last")].sort_index()
+
+
+def btc_usd_rolling_corr(btc, usd, window: int = BTC_USD_CORR_WINDOW,
+                        start: str | None = BTC_USD_CORR_START) -> pd.Series:
+    """Rolling Pearson correlation of daily log returns on dates both series print.
+
+    Aligned on the US dollar index's trading days (inner join), so weekend Bitcoin
+    moves are not paired with a missing dollar print. ``window`` counts trading days.
+    """
+    b = _dated_series(btc)
+    u = _dated_series(usd)
+    j = pd.concat([b.rename("btc"), u.rename("usd")], axis=1, join="inner").dropna()
+    j = j[(j > 0).all(axis=1)]
+    r = np.log(j).diff().dropna()
+    c = r["btc"].rolling(int(window), min_periods=int(window)).corr(r["usd"]).dropna()
+    if start is not None:
+        c = c[c.index >= pd.Timestamp(start)]
+    c.name = "corr"
+    return c
+
+
+def zero_split_fills(corr: pd.Series) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Positive and negative parts of ``corr`` for fills to zero.
+
+    Linearly interpolated zero crossings are inserted, then the positive frame is
+    ``max(y, 0)`` and the negative frame ``min(y, 0)``, so the green and red fills
+    meet exactly on the zero line and never cross it.
+    """
+    c = pd.Series(corr).dropna().astype(float)
+    xs = list(pd.DatetimeIndex(c.index))
+    ys = list(c.to_numpy())
+    ox: list = []
+    oy: list = []
+    for i, (x, y) in enumerate(zip(xs, ys)):
+        if i:
+            y0 = ys[i - 1]
+            if (y0 > 0 > y) or (y0 < 0 < y):
+                frac = y0 / (y0 - y)
+                ox.append(xs[i - 1] + (x - xs[i - 1]) * frac)
+                oy.append(0.0)
+        ox.append(x)
+        oy.append(float(y))
+    idx = pd.DatetimeIndex(ox, name="date")
+    y = np.asarray(oy, dtype=float)
+    pos = pd.DataFrame({"corr": np.maximum(y, 0.0)}, index=idx)
+    neg = pd.DataFrame({"corr": np.minimum(y, 0.0)}, index=idx)
+    return pos, neg
+
+
+def figure_btc_usd_corr(corr: pd.Series):
+    """Ecoinometrics-styled 90-day rolling Bitcoin vs US dollar correlation chart."""
+    import plotly.graph_objects as go
+    from lib import eco_style as es
+
+    c = pd.Series(corr).dropna().astype(float)
+    pos, neg = zero_split_fills(c)
+    fig = go.Figure()
+    fig.add_trace(go.Scatter(x=pos.index, y=pos["corr"], mode="lines", line=dict(width=0, color="rgba(0,0,0,0)"),
+                             fill="tozeroy", fillcolor="rgba(126, 200, 146, 0.45)", hoverinfo="skip",
+                             name="Positive", showlegend=False))
+    fig.add_trace(go.Scatter(x=neg.index, y=neg["corr"], mode="lines", line=dict(width=0, color="rgba(0,0,0,0)"),
+                             fill="tozeroy", fillcolor="rgba(240, 150, 160, 0.45)", hoverinfo="skip",
+                             name="Negative", showlegend=False))
+    fig.add_trace(go.Scatter(x=c.index, y=c.to_numpy(), mode="lines", name="Correlation",
+                             line=dict(color="#000000", width=1.8),
+                             hovertemplate="%{x|%d %b %Y}<br>Correlation %{y:.2f}<extra></extra>"))
+    last_v, last_d = float(c.iloc[-1]), pd.Timestamp(c.index[-1])
+    subtitle = (f"90-trading-day correlation of daily returns between Bitcoin and the ICE US Dollar Index (DXY). "
+                f"Latest {last_v:+.2f} on {last_d:%d %b %Y}.")
+    notes = ("Notes: Pearson correlation of daily log returns over the last 90 days both series traded, "
+             "on DXY trading days, from 2016. Green = positive, red = negative. DXY (Yahoo Finance DX-Y.NYB) "
+             "stands in for proprietary dollar indices. Source: CoinMetrics (Bitcoin price), Yahoo Finance (DXY).")
+    es.style(fig, "Bitcoin vs US Dollar: 90-Day Rolling Correlation", "US Dollar", subtitle, notes, yfmt=".1f")
+    fig.add_hline(y=0, line_dash="dash", line_color="#444444", line_width=1.2)
+    fig.update_yaxes(zeroline=False, dtick=0.2)
+    fig.update_xaxes(range=[pd.Timestamp(BTC_USD_CORR_START) - pd.Timedelta(days=60),
+                            last_d + pd.Timedelta(days=60)])
+    es.note(fig, last_d, last_v, f"{last_v:+.2f} ({last_d:%d %b %Y})", ax=-70, ay=45 if last_v >= 0 else -45)
+    return fig
