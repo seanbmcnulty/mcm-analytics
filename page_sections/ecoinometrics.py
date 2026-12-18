@@ -29,6 +29,10 @@ are new approved external sources.
 Added 2026-12-13 from the 11 Dec 2026 issue: ETF inflow / outflow days in a row, Bitcoin
 recovery time against drawdown depth (lib/eco_recovery.py, lib/eco_recovery_charts.py) and the
 FOMC dot plot (lib/fomc_dots.py, federalreserve.gov projection materials, data/fomc_dots.csv).
+
+Added 2026-12-18 at Sean's request: short interest in IBIT and the other US spot Bitcoin ETFs
+(lib/etf_short_interest.py, lib/etf_short_interest_charts.py). FINRA's consolidated short interest
+(semi-monthly) and Yahoo Finance closes, committed as data/btc_etf_short_interest.csv and topped up live.
 """
 import sys
 from pathlib import Path
@@ -53,6 +57,8 @@ from lib import eco_macro_btc_charts
 from lib import eco_recovery
 from lib import eco_recovery_charts
 from lib import fomc_dots
+from lib import etf_short_interest as etf_si
+from lib import etf_short_interest_charts as etf_si_charts
 from lib import fx_style
 from lib import strategy_8k
 from lib import blast, freshness
@@ -685,7 +691,7 @@ with st.expander("Refresh data", expanded=False):
 
 ECO_SECTIONS = [
     ("Bitcoin ETF flows", ("etf_streaks", "etf_day_streaks", "etf_regime", "etf_30d", "etf_dots", "btc_gold_flows", "etf_scenarios", "etf_backtest",
-                           "etf_fair_price")),
+                           "etf_fair_price", "ibit_short_interest", "etf_short_interest")),
     ("Bitcoin price", ("btc_200dma", "ratio_200dma", "drawdowns", "recovery_time", "hacks", "strategy")),
     ("Bitcoin and macro", ("fed_tone", "nasdaq_corr", "btc_usd_corr", "nasdaq_down", "yield_curve", "ytd_returns", "ndx_12m",
                            "hike_cycles", "fomc_dots")),
@@ -1537,6 +1543,50 @@ def _chart_btc_usd_corr():
         except Exception as ex:
             st.error(f"The Bitcoin vs US dollar correlation could not be drawn: {type(ex).__name__}: {ex}")
 
+# ------------------------------------------------- spot Bitcoin ETF short interest (18 Dec 2026)
+# Committed data/btc_etf_short_interest.csv first; FINRA + Yahoo topped up live in the background.
+_SI_CSV = etf_si.read_csv()
+_SI_LIVE, _SI_STATE = data_hub.topup("btc_etf_short_interest", etf_si.fetch_all, ttl=TTL_DAILY_EXTERNAL,
+                                    wait=_blast_step is not None)
+_SI = etf_si.merge(_SI_CSV, _SI_LIVE if isinstance(_SI_LIVE, pd.DataFrame) else None)
+
+
+def _chart_ibit_short_interest():
+    _tab("ibit_short_interest")
+    try:
+        fig, summary = etf_si_charts.figure_ibit_short_interest(_SI)
+        st.caption(
+            summary + " Short interest is the number of IBIT shares sold short and not yet covered, as reported to "
+            "FINRA for each semi-monthly settlement date (around the 15th and the last business day), published about "
+            "7 business days later. It is not daily short-sale volume. Dollar short interest = shares short x the IBIT "
+            "close on the settlement date. Source: FINRA Equity Short Interest (consolidated), Yahoo Finance closes."
+        )
+        if _SI is None:
+            st.error("No short-interest data (FINRA unavailable and no saved copy).")
+        else:
+            show(fig)
+    except Exception as ex:
+        st.error(f"The IBIT short-interest chart could not be drawn: {type(ex).__name__}: {ex}")
+
+
+def _chart_etf_short_interest():
+    _tab("etf_short_interest")
+    try:
+        fig, summary = etf_si_charts.figure_all_etf_short_interest(_SI)
+        st.caption(
+            summary + " All 11 US spot Bitcoin ETFs: IBIT, FBTC, GBTC, BTC (Grayscale Mini), BITB, ARKB, HODL, BRRR, "
+            "BTCO, EZBC and BTCW. Each ETF's shares short are valued at its own close on the settlement date, put back "
+            "on the as-traded basis where a fund later split (BTC 1-for-5 reverse split in Nov 2024, HODL 4-for-1 in "
+            "Feb 2025, ARKB 3-for-1 in Jun 2025). GBTC counts from its spot-ETF conversion in Jan 2024. Source: FINRA "
+            "Equity Short Interest (consolidated), Yahoo Finance closes."
+        )
+        if _SI is None:
+            st.error("No short-interest data (FINRA unavailable and no saved copy).")
+        else:
+            show(fig)
+    except Exception as ex:
+        st.error(f"The spot Bitcoin ETF short-interest chart could not be drawn: {type(ex).__name__}: {ex}")
+
 
 _CHARTS = {
     "etf_streaks": (_chart_etf_streaks, "ETF flow streaks"),
@@ -1563,6 +1613,8 @@ _CHARTS = {
     "etf_day_streaks": (_chart_etf_day_streaks, "ETF inflow and outflow days in a row"),
     "recovery_time": (_chart_recovery_time, "Bitcoin recovery time vs drawdown"),
     "fomc_dots": (_chart_fomc_dots, "FOMC rate projections (dot plot)"),
+    "ibit_short_interest": (_chart_ibit_short_interest, "IBIT short interest"),
+    "etf_short_interest": (_chart_etf_short_interest, "Spot Bitcoin ETF short interest"),
 }
 
 
