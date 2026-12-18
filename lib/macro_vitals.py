@@ -35,6 +35,22 @@ CSV_START = "2000-01-01"
 # Series kept in the committed CSV from their first observation (charts that need the long history).
 FULL_HISTORY = ("OPHNFB", "PAYEMS")
 EPOP_COMPARE_CSV = "oecd_epop_compare.csv"   # OECD LFS rebuild, tools/build_oecd_epop_compare.py
+# Grocery prices, official CPI vs RESET scanner index (tools/build_grocery_scanner_cache.py)
+RESET_GROCERY_CSV = "reset_grocery_cpi_emulating.csv"
+BLS_GROCERY_CSV = "bls_grocery_cpi.csv"
+# BLS relative importance (share of the CPI-U, %), December 2024, from
+# https://www.bls.gov/cpi/tables/relative-importance/2024.xlsx (Table 1). Used as the spending weights.
+GROCERY_RI_DEC2024 = {"F11": 8.043}
+GROCERY_ITEMS = (   # (label, RESET item code, BLS CPI series)
+    ("Groceries\n(food at home)", "F11", "CUUR0000SAF11"),
+    ("Lettuce", "FL021", "CUUR0000SEFL02"),
+    ("Tomatoes", "FL031", "CUUR0000SEFL03"),
+    ("Ground beef", "FC011", "CUUR0000SEFC01"),
+    ("Beef roasts", "FC021", "CUUR0000SEFC02"),
+    ("Beef steaks", "FC031", "CUUR0000SEFC03"),
+    ("Other beef\nand veal", "FC041", "CUUR0000SEFC04"),
+    ("Candy and\nchewing gum", "FR021", "CUUR0000SEFR02"),
+)
 # NBER business-cycle peak quarters since 1948 (https://www.nber.org/research/data/us-business-cycle-expansions-and-contractions).
 # Productivity growth is measured peak to peak so each cycle has a whole expansion and recession.
 NBER_PEAKS = ("1948Q4", "1953Q2", "1957Q3", "1960Q2", "1969Q4", "1973Q4", "1980Q1", "1990Q3",
@@ -100,6 +116,26 @@ CHARTS: tuple[Chart, ...] = (
       "November. Added 10 Dec 2026 after the November CPI release.",
       ("CUSR0000SETA02",),
       dict(series="CUSR0000SETA02", mode="pct_ann", ma=3, years=3, unit="%", scale=1.0)),
+    C("grocery_cpi_vs_scanner", "Inflation",
+      "Grocery prices: official CPI vs checkout scanner data, two-year annual rate", "grocery_scanner",
+      "Average yearly price change over the two years to the latest month for groceries overall (food at home) "
+      "and for lettuce, tomatoes, the four uncooked beef cuts and candy. Blue bars are the BLS CPI for each item; "
+      "orange bars are the RESET Demonstration Project's CPI-style index built from checkout (scanner) data, which "
+      "covers nearly every item sold rather than a small sample of prices. Not seasonally adjusted, so the same "
+      "month two years apart is compared. Added 18 Dec 2026 after the 18 Dec EconVitals Morning Note on scanner "
+      "grocery prices.",
+      (), dict(years=2)),
+    C("scanner_adjusted_macro", "Inflation",
+      "Inflation and real growth if groceries followed scanner prices, two-year annual rate", "scanner_macro",
+      "Core CPI, headline CPI and real GDP growth at an average yearly rate over the two years to the latest "
+      "month, as published and as they would read if grocery prices had followed the RESET scanner index while "
+      "everything else stayed official. Groceries are about 8% of the CPI, so the headline CPI shifts by roughly "
+      "that share times the gap between CPI and scanner grocery inflation; core CPI leaves food out and does not "
+      "move; real GDP growth moves the other way by about the same amount, because nominal spending is unchanged "
+      "when measured prices change (the grocery share of the CPI is used as a stand-in for its share of consumer "
+      "spending). CPI is not seasonally adjusted. Added 18 Dec 2026 after the 18 Dec EconVitals Morning Note on "
+      "scanner grocery prices.",
+      ("CPIAUCNS", "CPILFENS", "GDPC1"), dict(years=2)),
     C("ppi_fd_ann", "Inflation", "Producer prices: final demand momentum, monthly and 3-month annualised", "bars",
       "PPI for final demand, the broadest measure of prices received by US producers. Month-on-month change annualised (bars), against the 3-month annualised change (line). "
       "Added 15 Dec 2026 after the November PPI release.",
@@ -712,3 +748,82 @@ def imports_change_by_country(df: pd.DataFrame, years_apart: int = 2) -> pd.Data
 
 # Columns in data/macrovitals_fred.csv that are not FRED series (kept by tools/build_macro_vitals_cache.py).
 EXTRA_CSV_COLS = ("SGS10Y", "EBP")     # SGS10Y: Singapore 10-year SGS yield, monthly average (MAS); EBP: Fed excess bond premium
+
+
+# ------------------------------------------------ grocery CPI vs scanner data
+def reset_grocery_frame() -> pd.DataFrame:
+    """Committed RESET CPI-Emulating grocery price indices (real RESET values)."""
+    from lib import data_hub
+    return data_hub.read_csv(RESET_GROCERY_CSV)
+
+
+def bls_grocery_frame() -> pd.DataFrame:
+    """Committed BLS CPI-U (NSA) grocery item indices (real BLS values)."""
+    from lib import data_hub
+    return data_hub.read_csv(BLS_GROCERY_CSV)
+
+
+def annual_rate(s: pd.Series, start, end, years: float) -> float:
+    """Average yearly % change from ``start`` to ``end`` (NaN if either month is missing)."""
+    s = s.dropna()
+    if start not in s.index or end not in s.index or s[start] <= 0:
+        return float("nan")
+    return ((float(s[end]) / float(s[start])) ** (1.0 / years) - 1.0) * 100.0
+
+
+def grocery_scanner_table(reset: pd.DataFrame, bls: pd.DataFrame, years: int = 2) -> pd.DataFrame:
+    """Two-year annual-rate % change, CPI vs RESET scanner index, for each grocery item in GROCERY_ITEMS.
+
+    End month = latest month both sources have for food at home. Columns: label, code, cpi, scanner."""
+    if reset is None or bls is None or reset.empty or bls.empty:
+        return pd.DataFrame(columns=["label", "code", "cpi", "scanner"])
+    common = reset["F11"].dropna().index.intersection(bls["CUUR0000SAF11"].dropna().index)
+    if common.empty:
+        return pd.DataFrame(columns=["label", "code", "cpi", "scanner"])
+    end = common[-1]
+    start = end - pd.DateOffset(years=years)
+    rows = []
+    for label, code, sid in GROCERY_ITEMS:
+        cpi = annual_rate(bls[sid], start, end, years) if sid in bls else float("nan")
+        sc = annual_rate(reset[code], start, end, years) if code in reset else float("nan")
+        rows.append({"label": label, "code": code, "cpi": cpi, "scanner": sc})
+    out = pd.DataFrame(rows)
+    out.attrs["end"], out.attrs["start"] = end, start
+    return out
+
+
+def scanner_macro_table(reset: pd.DataFrame, bls: pd.DataFrame, fred: pd.DataFrame, years: int = 2) -> pd.DataFrame:
+    """Core CPI, headline CPI and real GDP growth, published vs with scanner grocery prices (annual rate, %).
+
+    Grocery window: two years to the latest month RESET and the BLS food-at-home CPI share. Headline and core CPI
+    (NSA, FRED CPIAUCNS / CPILFENS) use the same window. Real GDP (GDPC1) uses the two years to its latest quarter.
+    Adjustment to the headline annual rate = grocery share of the CPI (Dec 2024 relative importance)
+    x (scanner grocery annual rate - CPI grocery annual rate). Core CPI excludes food. Real GDP moves by minus
+    that adjustment. Columns: label, official, scanner."""
+    g = grocery_scanner_table(reset, bls, years)
+    cols = ["label", "official", "scanner"]
+    if g.empty:
+        return pd.DataFrame(columns=cols)
+    end, start = g.attrs["end"], g.attrs["start"]
+    f = g[g["code"] == "F11"].iloc[0]
+    if pd.isna(f["cpi"]) or pd.isna(f["scanner"]):
+        return pd.DataFrame(columns=cols)
+    w = GROCERY_RI_DEC2024["F11"] / 100.0
+    adj = w * (float(f["scanner"]) - float(f["cpi"]))
+    rows = []
+    for label, sid in (("Core CPI", "CPILFENS"), ("Headline CPI", "CPIAUCNS")):
+        v = annual_rate(fred[sid], start, end, years) if fred is not None and sid in fred else float("nan")
+        rows.append({"label": label, "official": v, "scanner": v if label == "Core CPI" else v + adj})
+    gdp_off = gdp_adj = float("nan")
+    g_end = None
+    if fred is not None and "GDPC1" in fred:
+        gdp = fred["GDPC1"].dropna()
+        if len(gdp):
+            g_end = gdp.index[-1]
+            gdp_off = annual_rate(gdp, g_end - pd.DateOffset(years=years), g_end, years)
+            gdp_adj = gdp_off - adj
+    rows.append({"label": "Real GDP", "official": gdp_off, "scanner": gdp_adj})
+    out = pd.DataFrame(rows, columns=cols)
+    out.attrs.update(end=end, start=start, adj=adj, weight=w, grocery_cpi=float(f["cpi"]),
+                     grocery_scanner=float(f["scanner"]), gdp_end=g_end)
+    return out
