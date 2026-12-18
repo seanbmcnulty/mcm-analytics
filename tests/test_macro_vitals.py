@@ -153,7 +153,8 @@ def test_chart_list_shape():
     assert len(keys) == len(set(keys)) and 20 <= len(keys) <= 80   # 73 after the 18 Dec 2026 external-balance charts
     for c in mv.CHARTS:
         assert c.section in mv.SECTIONS and c.kind in mvc.KINDS and c.title and c.caption, c.key
-        if not c.kind.startswith("kalshi") and c.kind not in ("country_change", "epop_compare", "grocery_scanner") and c.key != "ebp":   # Census file / Fed CSV / BLS + RESET CSVs, not FRED
+        if not c.kind.startswith("kalshi") and c.kind not in ("country_change", "epop_compare", "grocery_scanner", "umich_components",
+                                                "household_infl_exp") and c.key != "ebp":   # Census file / Fed CSV / BLS + RESET CSVs, not FRED
             assert c.ids, c.key
     assert sum(len(v) for _, v in mv.sections()) == len(mv.CHARTS)
     assert len(mv.fred_ids()) == len(set(mv.fred_ids()))
@@ -834,6 +835,7 @@ def test_epop_compare_skips_cleanly_without_data():
 def test_epop_compare_builder_standardises_and_chain_links():
     """Synthetic OECD-style table: two countries, hand-checkable standardisation and chain-link."""
     import importlib.util
+    root = Path(__file__).resolve().parent.parent
     spec = importlib.util.spec_from_file_location("b", Path(__file__).resolve().parent.parent / "tools" / "build_oecd_epop_compare.py")
     b = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(b)
@@ -1138,3 +1140,78 @@ def test_bea_iip_parser_reads_quarterly_block_and_falls_back_to_csv():
     df, src, errs = dh.bea_iip_frame(live=True, get=boom)
     assert src == "csv" and len(df) > 60 and errs
 
+
+
+# ------------------------------------- 18 Dec 2026: EconVitals Consumer Sentiment (Final) release
+SENTIMENT_NEW = (("umich_components", "umich_components"), ("household_infl_exp", "household_infl_exp"))
+
+
+def test_consumer_sentiment_charts_registered_once_and_build():
+    by = {c.key: c for c in mv.CHARTS}
+    ctx = _ctx()
+    for key, kind in SENTIMENT_NEW:
+        c = by[key]
+        assert c.section == "Inflation" and c.kind == kind and c.kind in mvc.KINDS, key
+        assert c.ids == (), key          # survey tables, not FRED series
+        assert sum(x.key == key for x in mv.CHARTS) == 1, key
+        fig, info = mvc.build(c, ctx)
+        assert len([t for t in fig.data if t.name]) >= 2 and info["latest"] and info["source"], key
+    assert len({c.key for c in mv.CHARTS}) == len(mv.CHARTS) and len({c.title for c in mv.CHARTS}) == len(mv.CHARTS)
+    # the headline sentiment index stays the Daily Shot chart; it is not drawn again here
+    assert not any("UMICH_ICS" in str(c.args) for c in mv.CHARTS)
+
+
+def test_consumer_sentiment_committed_values_match_december_2026_release():
+    """Real published values. Michigan, December 2026: sentiment 56.4, current conditions 52.9 (50.4 a year
+    earlier), expectations 58.7 (54.6), expected inflation next year 3.5% (4.2%) and next 5-10 years 3.2% (3.2%).
+    New York Fed SCE, November 2026: median one-year-ahead 3.49% and five-year-ahead 3.0%."""
+    d = mv.consumer_surveys_frame()
+    dec, dec_ya = pd.Timestamp("2026-12-01"), pd.Timestamp("2025-12-01")
+    nov = pd.Timestamp("2026-11-01")
+    assert d.index[-1] == dec
+    assert d.at[dec, "UMICH_ICS"] == 56.4
+    assert (d.at[dec, "UMICH_ICC"], d.at[dec_ya, "UMICH_ICC"]) == (52.9, 50.4)
+    assert (d.at[dec, "UMICH_ICE"], d.at[dec_ya, "UMICH_ICE"]) == (58.7, 54.6)
+    assert (d.at[dec, "UMICH_PX1"], d.at[dec_ya, "UMICH_PX1"]) == (3.5, 4.2)
+    assert (d.at[dec, "UMICH_PX5"], d.at[dec_ya, "UMICH_PX5"]) == (3.2, 3.2)
+    assert d["NYFED_SCE_1Y"].dropna().index[-1] == nov
+    assert (round(d.at[nov, "NYFED_SCE_1Y"], 1), d.at[nov, "NYFED_SCE_5Y"]) == (3.5, 3.0)
+    by = {c.key: c for c in mv.CHARTS}
+    ctx = mvc.Ctx(dh.read_csv(mv.FRED_CSV), {})
+    fig, info = mvc.build(by["umich_components"], ctx)
+    assert [t.name for t in fig.data if t.name] == ["Current conditions", "Expectations"]
+    assert info["latest"] == ("Current conditions 52.9 (Dec 2026), 50.4 a year earlier; "
+                              "Expectations 58.7 (Dec 2026), 54.6 a year earlier")
+    fig, info = mvc.build(by["household_infl_exp"], ctx)
+    assert [t.name for t in fig.data if t.name] == [
+        "Michigan, next year", "Michigan, next 5-10 years", "New York Fed, 1 year ahead", "New York Fed, 5 years ahead"]
+    assert info["latest"] == ("Michigan, next year 3.5% (Dec 2026); Michigan, next 5-10 years 3.2% (Dec 2026); "
+                              "New York Fed, 1 year ahead 3.5% (Nov 2026); New York Fed, 5 years ahead 3.0% (Nov 2026)")
+    # end labels sit in one column right of the latest month and are spread apart vertically
+    xs = {a.x for a in fig.layout.annotations if a.text.endswith("%")}
+    assert xs == {dec}
+    assert len(fig.layout.annotations) >= 5
+
+
+def test_consumer_sentiment_charts_skip_cleanly_without_data():
+    ctx = _ctx()
+    ctx.consumer_surveys = pd.DataFrame()
+    by = {c.key: c for c in mv.CHARTS}
+    for key, _ in SENTIMENT_NEW:
+        with pytest.raises(mvc.NoData):
+            mvc.build(by[key], ctx)
+
+
+def test_consumer_survey_cache_parsers():
+    import importlib.util
+    root = Path(__file__).resolve().parent.parent
+    spec = importlib.util.spec_from_file_location(
+        "build_consumer_surveys_cache", root / "tools" / "build_consumer_surveys_cache.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    got = mod.parse_umich_table("Month,YYYY,ICC,ICE\nNovember,2026,49.4,52.9\nDecember,2026,52.9,58.7\n",
+                                {"ICC": "UMICH_ICC", "ICE": "UMICH_ICE"})
+    assert list(got.columns) == ["UMICH_ICC", "UMICH_ICE"]
+    assert got.index[-1] == pd.Timestamp("2026-12-01") and got.iloc[-1].tolist() == [52.9, 58.7]
+    with pytest.raises(ValueError):
+        mod.parse_umich_table("Month,YYYY,ICC\nDecember,2026,52.9\n", {"ICE": "UMICH_ICE"})

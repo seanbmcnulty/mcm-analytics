@@ -980,5 +980,101 @@ KINDS.update({"ca_components": k_ca_components, "fin_account": k_fin_account,
               "iip_gdp": k_iip_gdp})
 
 
+
+# ------------------------- household surveys: UMich components and inflation expectations (18 Dec 2026)
+UMICH_SRC = "University of Michigan Surveys of Consumers, free monthly tables (sca.isr.umich.edu; committed CSV of real values)"
+SCE_SRC = ("New York Fed Survey of Consumer Expectations, free monthly workbook "
+           "(newyorkfed.org; committed CSV of real values)")
+
+
+def _surveys(ctx) -> pd.DataFrame:
+    got = getattr(ctx, "consumer_surveys", None)
+    return mv.consumer_surveys_frame() if got is None else got
+
+
+def _survey_lines(c, ctx, lines, unit):
+    df = _surveys(ctx)
+    fig = go.Figure()
+    tags, drawn = [], []
+    for i, (col, lab, dash) in enumerate(lines):
+        if col not in df.columns:
+            continue
+        full = df[col].dropna()
+        if full.empty:
+            continue
+        s = mv.window(full, c.args["years"])
+        color = PALETTE[i % 6]
+        fig.add_scatter(x=s.index, y=s, name=lab, line=dict(color=color, width=2, dash=dash),
+                        hovertemplate=f"{lab}: %{{y:.1f}}{'%' if unit == '%' else ''}<extra>%{{x|%b %Y}}</extra>")
+        tags.append((s, color, f"{s.iloc[-1]:.1f}{'%' if unit == '%' else ''}"))
+        drawn.append((lab, s))
+    if not drawn:
+        raise NoData("household survey data: no data")
+    _survey_tags(fig, tags)
+    style(fig, c.title)
+    if unit == "%":
+        fig.update_yaxes(ticksuffix="%")
+    fig.update_layout(margin=dict(l=60, r=70, t=70, b=40))
+    return fig, drawn
+
+
+def _survey_tags(fig, tags, gap_px=24, span_px=280):
+    """End-of-line labels stacked so they never overlap, even when lines end in different months
+    or on the same value. Labels are spread vertically (in pixels) to keep at least ``gap_px``
+    between neighbours, keeping their value order."""
+    if not tags:
+        return
+    ys = [float(t[0].iloc[-1]) for t in tags]
+    vals = [v for t in tags for v in t[0].tolist()]
+    lo, hi = min(vals), max(vals)
+    rng = (hi - lo) or 1.0
+    px = lambda v: (v - lo) / rng * span_px  # noqa: E731
+    order = sorted(range(len(tags)), key=lambda i: ys[i])
+    pos = [px(ys[i]) for i in order]
+    for k in range(1, len(pos)):
+        pos[k] = max(pos[k], pos[k - 1] + gap_px)
+    shift = (sum(px(ys[i]) for i in order) - sum(pos)) / len(pos)   # keep the stack centred
+    # one label column just right of the latest month, so a line that ends a month earlier
+    # (the New York Fed) does not push its label into the next month's labels
+    x_lab = max(t[0].index[-1] for t in tags)
+    for k, i in enumerate(order):
+        s, color, text = tags[i]
+        fig.add_scatter(x=[s.index[-1]], y=[ys[i]], mode="markers", marker=dict(color=color, size=7),
+                        showlegend=False, hoverinfo="skip", cliponaxis=False)
+        fig.add_annotation(x=x_lab, y=ys[i], text=text, showarrow=False, xanchor="left",
+                           xshift=8, yshift=pos[k] + shift - px(ys[i]), font=dict(color=color, size=11))
+
+
+def _ya(s):
+    t = s.index[-1] - pd.DateOffset(years=1)
+    return s.get(t)
+
+
+def k_umich_components(c, ctx):
+    fig, drawn = _survey_lines(c, ctx, [("UMICH_ICC", "Current conditions", "solid"),
+                                        ("UMICH_ICE", "Expectations", "solid")], "")
+    parts = []
+    for lab, s in drawn:
+        txt = f"{lab} {s.iloc[-1]:.1f} ({_dstr(s.index[-1], True)})"
+        ya = _ya(s)
+        if ya is not None and pd.notna(ya):
+            txt += f", {ya:.1f} a year earlier"
+        parts.append(txt)
+    end = max(s.index[-1] for _, s in drawn)
+    return fig, _info(end, UMICH_SRC, "; ".join(parts))
+
+
+def k_household_infl_exp(c, ctx):
+    fig, drawn = _survey_lines(c, ctx, [("UMICH_PX1", "Michigan, next year", "solid"),
+                                        ("UMICH_PX5", "Michigan, next 5-10 years", "solid"),
+                                        ("NYFED_SCE_1Y", "New York Fed, 1 year ahead", "dash"),
+                                        ("NYFED_SCE_5Y", "New York Fed, 5 years ahead", "dash")], "%")
+    parts = [f"{lab} {s.iloc[-1]:.1f}% ({_dstr(s.index[-1], True)})" for lab, s in drawn]
+    end = max(s.index[-1] for _, s in drawn)
+    return fig, _info(end, f"{UMICH_SRC}; {SCE_SRC}", "; ".join(parts))
+
+
+KINDS.update({"umich_components": k_umich_components, "household_infl_exp": k_household_infl_exp})
+
 def build(chart: mv.Chart, ctx: Ctx):
     return KINDS[chart.kind](chart, ctx)

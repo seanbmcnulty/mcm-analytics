@@ -173,6 +173,21 @@ CHARTS: tuple[Chart, ...] = (
       "and the Cleveland Fed's model-based 1-year expectation (EXPINF1YR).",
       ("MICH", "EXPINF1YR"),
       dict(series=[("MICH", "UMich survey, 1 year"), ("EXPINF1YR", "Cleveland Fed model, 1 year")], years=8, unit="%")),
+    C("umich_components", "Inflation", "Consumer sentiment split: current conditions and expectations", "umich_components",
+      "The two halves of the University of Michigan consumer sentiment index (1966 Q1 = 100): how households "
+      "see their finances and business conditions now, and how they expect them to look over the next year. "
+      "Taken from the survey's own free monthly tables, which are up to date, unlike FRED's lagged copy of the "
+      "headline index. Added 18 Dec 2026 after the December final sentiment release.",
+      (), dict(years=3)),
+    C("household_infl_exp", "Inflation",
+      "Household inflation expectations: Michigan and New York Fed surveys, 1-year and 5-year horizons",
+      "household_infl_exp",
+      "Median inflation households expect: University of Michigan survey for the next year and for the next "
+      "5 to 10 years, and the New York Fed Survey of Consumer Expectations for one year and five years ahead. "
+      "Michigan asks about prices in general; the New York Fed asks about inflation, so its readings usually "
+      "run a little lower. From each survey's free monthly data: Michigan through the latest month, the "
+      "New York Fed through the previous month. Added 18 Dec 2026 after the December final sentiment release.",
+      (), dict(years=3)),
     # ---------------------------------------------------------------------- Labor
     C("payrolls", "Labor", "Jobs added: nonfarm payrolls, monthly change", "bars",
       "Month-on-month change in total nonfarm payroll employment, with a 3-month average.",
@@ -806,6 +821,16 @@ def reset_grocery_frame() -> pd.DataFrame:
     """Committed RESET CPI-Emulating grocery price indices (real RESET values)."""
     from lib import data_hub
     return data_hub.read_csv(RESET_GROCERY_CSV)
+
+
+# --------------------------------------- household surveys: UMich and NY Fed SCE
+CONSUMER_SURVEYS_CSV = "consumer_surveys_monthly.csv"   # tools/build_consumer_surveys_cache.py
+
+
+def consumer_surveys_frame() -> pd.DataFrame:
+    """Committed UMich Surveys of Consumers and NY Fed SCE monthly values (real published values)."""
+    from lib import data_hub
+    return data_hub.read_csv(CONSUMER_SURVEYS_CSV)
 
 
 def bls_grocery_frame() -> pd.DataFrame:
