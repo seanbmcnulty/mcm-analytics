@@ -732,5 +732,103 @@ KINDS = {
          "country_change": k_country_change}
 
 
+# ------------------------------------------- grocery CPI vs scanner data (18 Dec 2026)
+GROCERY_SRC = ("BLS CPI-U, not seasonally adjusted (committed CSV of real BLS values); RESET Demonstration "
+               "Project CPI-Emulating food-at-home indices from checkout scanner data "
+               "(reset.isr.umich.edu, committed CSV of real RESET values)")
+CPI_COLOR, SCANNER_COLOR = PALETTE[0], PALETTE[3]
+
+
+def _grocery_frames(ctx):
+    reset = getattr(ctx, "reset_grocery", None)
+    bls = getattr(ctx, "bls_grocery", None)
+    return (mv.reset_grocery_frame() if reset is None else reset,
+            mv.bls_grocery_frame() if bls is None else bls)
+
+
+def _pct(v, d=1):
+    return "n/a" if v is None or pd.isna(v) else f"{v:.{d}f}%"
+
+
+def _bar_labels(vals, d=1):
+    return ["" if pd.isna(v) else f"{v:.{d}f}" for v in vals]
+
+
+def k_grocery_scanner(c, ctx):
+    reset, bls = _grocery_frames(ctx)
+    t = mv.grocery_scanner_table(reset, bls, c.args.get("years", 2))
+    if t.empty or t[["cpi", "scanner"]].isna().all().all():
+        raise NoData("Grocery CPI vs scanner data: no data")
+    end, start = t.attrs["end"], t.attrs["start"]
+    labels = [x.replace("\n", "<br>") for x in t["label"]]
+    span = f"{start:%b %Y} to {end:%b %Y}"
+    fig = go.Figure()
+    fig.add_bar(x=labels, y=t["cpi"], name="Official CPI (BLS)", marker_color=CPI_COLOR,
+                text=_bar_labels(t["cpi"]), textposition="outside", cliponaxis=False,
+                hovertemplate="%{x}<br>CPI: %{y:.2f}% a year<extra></extra>")
+    fig.add_bar(x=labels, y=t["scanner"], name="Scanner data (RESET, CPI-style index)", marker_color=SCANNER_COLOR,
+                text=_bar_labels(t["scanner"]), textposition="outside", cliponaxis=False,
+                hovertemplate="%{x}<br>Scanner: %{y:.2f}% a year<extra></extra>")
+    style(fig, c.title, height=470)
+    fig.update_layout(barmode="group", hovermode="closest", legend=dict(orientation="h", x=0, y=1.02))
+    fig.update_yaxes(title_text=f"Average yearly change, {span} (%)", zeroline=True, zerolinecolor=MUTED)
+    fig.update_xaxes(type="category", tickfont=dict(size=11))
+    vals = pd.concat([t["cpi"], t["scanner"]]).dropna()
+    if len(vals):
+        lo, hi = min(0.0, float(vals.min())), max(0.0, float(vals.max()))
+        fig.update_yaxes(range=[lo - 0.08 * (hi - lo) - 0.3, hi + 0.12 * (hi - lo) + 0.3])
+    f = t[t["code"] == "F11"].iloc[0]
+    latest = (f"groceries overall, CPI {_pct(f['cpi'])} a year vs scanner {_pct(f['scanner'])} ({span})")
+    parts = []
+    for _, r in t[t["code"] != "F11"].iterrows():
+        parts.append(f"{r['label'].replace(chr(10), ' ')} {_pct(r['cpi'])} vs {_pct(r['scanner'])}")
+    if parts:
+        latest += "; " + ", ".join(parts)
+    return fig, _info(end, GROCERY_SRC, latest)
+
+
+def k_scanner_macro(c, ctx):
+    reset, bls = _grocery_frames(ctx)
+    years = c.args.get("years", 2)
+    t = mv.scanner_macro_table(reset, bls, ctx.fred, years)
+    if t.empty or t["official"].isna().all():
+        raise NoData("Inflation and growth with scanner grocery data: no data")
+    end, start = t.attrs["end"], t.attrs["start"]
+    span = f"{start:%b %Y} to {end:%b %Y}"
+    labels = list(t["label"])
+    if t.attrs.get("gdp_end") is not None:
+        ge = t.attrs["gdp_end"]
+        labels[-1] = f"Real GDP<br>({ge - pd.DateOffset(years=years):%b %Y} to {ge:%b %Y})"
+    fig = go.Figure()
+    fig.add_bar(x=labels, y=t["official"], name="As published", marker_color=CPI_COLOR,
+                text=_bar_labels(t["official"], 2), textposition="outside", cliponaxis=False,
+                hovertemplate="%{x}<br>Published: %{y:.2f}% a year<extra></extra>")
+    fig.add_bar(x=labels, y=t["scanner"], name="With scanner grocery prices", marker_color=SCANNER_COLOR,
+                text=_bar_labels(t["scanner"], 2), textposition="outside", cliponaxis=False,
+                hovertemplate="%{x}<br>With scanner groceries: %{y:.2f}% a year<extra></extra>")
+    style(fig, c.title, height=450)
+    fig.update_layout(barmode="group", hovermode="closest", legend=dict(orientation="h", x=0, y=1.02))
+    fig.update_yaxes(title_text="Average yearly change (%)", zeroline=True, zerolinecolor=MUTED)
+    vals = pd.concat([t["official"], t["scanner"]]).dropna()
+    if len(vals):
+        lo, hi = min(0.0, float(vals.min())), max(0.0, float(vals.max()))
+        fig.update_yaxes(range=[lo - 0.08 * (hi - lo) - 0.2, hi + 0.12 * (hi - lo) + 0.2])
+    by = t.set_index("label")
+    adj = t.attrs["adj"]
+    latest = "; ".join(f"{lab} {_pct(by.at[lab, 'official'], 2)} published vs {_pct(by.at[lab, 'scanner'], 2)} "
+                       f"with scanner groceries" for lab in by.index)
+    latest += (f". Groceries: CPI {_pct(t.attrs['grocery_cpi'], 2)} vs scanner {_pct(t.attrs['grocery_scanner'], 2)} "
+               f"a year ({span}); grocery share of the CPI {t.attrs['weight'] * 100:.1f}%, "
+               f"headline adjustment {adj:+.2f} pp a year")
+    src = GROCERY_SRC + "; headline and core CPI (NSA) and real GDP from FRED"
+    how = sorted({HOW.get(ctx.source.get(i, "none"), "unavailable") for i in c.ids})
+    src += f" ({', '.join(how)})"
+    as_of = end
+    return fig, _info(as_of, src, latest)
+
+
+KINDS.update({"grocery_scanner": k_grocery_scanner, "scanner_macro": k_scanner_macro})
+
+
 def build(chart: mv.Chart, ctx: Ctx):
     return KINDS[chart.kind](chart, ctx)

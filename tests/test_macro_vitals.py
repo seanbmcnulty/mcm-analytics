@@ -153,7 +153,7 @@ def test_chart_list_shape():
     assert len(keys) == len(set(keys)) and 20 <= len(keys) <= 70
     for c in mv.CHARTS:
         assert c.section in mv.SECTIONS and c.kind in mvc.KINDS and c.title and c.caption, c.key
-        if not c.kind.startswith("kalshi") and c.kind not in ("country_change", "epop_compare") and c.key != "ebp":   # Census file / Fed CSV, not FRED
+        if not c.kind.startswith("kalshi") and c.kind not in ("country_change", "epop_compare", "grocery_scanner") and c.key != "ebp":   # Census file / Fed CSV / BLS + RESET CSVs, not FRED
             assert c.ids, c.key
     assert sum(len(v) for _, v in mv.sections()) == len(mv.CHARTS)
     assert len(mv.fred_ids()) == len(set(mv.fred_ids()))
@@ -973,3 +973,74 @@ def test_housing_committed_values_match_november_release():
         assert "Nov 2026" in info["latest"], info["latest"]
         for t in txts:
             assert t in info["latest"], (key, info["latest"])
+
+
+# ------------------------------------- 18 Dec 2026: EconVitals scanner grocery price charts
+GROCERY_NEW = ("grocery_cpi_vs_scanner", "scanner_adjusted_macro")
+
+
+def test_grocery_scanner_charts_registered_once_and_build():
+    by = {c.key: c for c in mv.CHARTS}
+    g, m = by["grocery_cpi_vs_scanner"], by["scanner_adjusted_macro"]
+    assert g.section == m.section == "Inflation"
+    assert g.kind == "grocery_scanner" and m.kind == "scanner_macro"
+    assert m.ids == ("CPIAUCNS", "CPILFENS", "GDPC1")
+    assert g.kind in mvc.KINDS and m.kind in mvc.KINDS
+    df = dh.read_csv(mv.FRED_CSV)
+    ctx = mvc.Ctx(df, {i: "csv" for i in df.columns})
+    for c in (g, m):
+        fig, info = mvc.build(c, ctx)
+        assert [t.type for t in fig.data] == ["bar", "bar"], c.key
+        assert info["latest"] and info["source"], c.key
+    assert len({c.key for c in mv.CHARTS}) == len(mv.CHARTS) and len({c.title for c in mv.CHARTS}) == len(mv.CHARTS)
+    assert sum(c.key in GROCERY_NEW for c in mv.CHARTS) == 2
+
+
+def test_grocery_scanner_committed_values_match_november_2026():
+    """Two years to November 2026, average yearly change. Groceries (food at home): CPI 2.5%, RESET CPI-Emulating
+    scanner index 1.2%. Lettuce 8.7% vs 2.6%, tomatoes 10.6% vs 4.8%, candy 7.5% vs 0.1%; beef cuts 8.7-10.0% in
+    the CPI vs 3.9-5.6% in scanner data. With scanner groceries: core CPI unchanged (2.76%), headline CPI 3.20% ->
+    3.10%, real GDP (two years to Q3 2026) 2.45% -> 2.55%."""
+    reset, bls = mv.reset_grocery_frame(), mv.bls_grocery_frame()
+    assert not reset.empty and not bls.empty
+    t = mv.grocery_scanner_table(reset, bls, 2).set_index("code")
+    assert t.attrs["end"] == pd.Timestamp("2026-11-01") and t.attrs["start"] == pd.Timestamp("2024-11-01")
+    r1 = lambda x: round(float(x), 1)  # noqa: E731
+    assert (r1(t.at["F11", "cpi"]), r1(t.at["F11", "scanner"])) == (2.5, 1.2)
+    assert (r1(t.at["FL021", "cpi"]), r1(t.at["FL021", "scanner"])) == (8.7, 2.6)
+    assert (r1(t.at["FL031", "cpi"]), r1(t.at["FL031", "scanner"])) == (10.6, 4.8)
+    assert (r1(t.at["FR021", "cpi"]), r1(t.at["FR021", "scanner"])) == (7.5, 0.1)
+    for code in ("FC011", "FC021", "FC031", "FC041"):
+        assert t.at[code, "cpi"] - t.at[code, "scanner"] > 3.0, code
+    df = dh.read_csv(mv.FRED_CSV)
+    m = mv.scanner_macro_table(reset, bls, df, 2).set_index("label")
+    r2 = lambda x: round(float(x), 2)  # noqa: E731
+    assert (r2(m.at["Core CPI", "official"]), r2(m.at["Core CPI", "scanner"])) == (2.76, 2.76)
+    assert (r2(m.at["Headline CPI", "official"]), r2(m.at["Headline CPI", "scanner"])) == (3.20, 3.10)
+    assert (r2(m.at["Real GDP", "official"]), r2(m.at["Real GDP", "scanner"])) == (2.45, 2.55)
+    assert m.attrs["gdp_end"] == pd.Timestamp("2026-07-01")
+    by = {c.key: c for c in mv.CHARTS}
+    ctx = mvc.Ctx(df, {i: "csv" for i in df.columns})
+    _, info = mvc.build(by["grocery_cpi_vs_scanner"], ctx)
+    assert "CPI 2.5% a year vs scanner 1.2%" in info["latest"], info["latest"]
+    _, info = mvc.build(by["scanner_adjusted_macro"], ctx)
+    assert "Headline CPI 3.20% published vs 3.10%" in info["latest"], info["latest"]
+    assert "Real GDP 2.45% published vs 2.55%" in info["latest"], info["latest"]
+
+
+def test_grocery_scanner_charts_skip_cleanly_without_data():
+    df = dh.read_csv(mv.FRED_CSV)
+    ctx = mvc.Ctx(df, {i: "csv" for i in df.columns})
+    ctx.reset_grocery = pd.DataFrame()
+    ctx.bls_grocery = pd.DataFrame()
+    by = {c.key: c for c in mv.CHARTS}
+    for key in GROCERY_NEW:
+        with pytest.raises(mvc.NoData):
+            mvc.build(by[key], ctx)
+
+
+def test_grocery_annual_rate_leaves_missing_months_missing():
+    s = pd.Series([100.0, 110.0], index=pd.to_datetime(["2024-11-01", "2026-11-01"]))
+    assert round(mv.annual_rate(s, pd.Timestamp("2024-11-01"), pd.Timestamp("2026-11-01"), 2), 6) == round(
+        (1.1 ** 0.5 - 1) * 100, 6)
+    assert pd.isna(mv.annual_rate(s, pd.Timestamp("2024-10-01"), pd.Timestamp("2026-11-01"), 2))
