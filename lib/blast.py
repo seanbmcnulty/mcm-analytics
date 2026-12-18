@@ -329,6 +329,7 @@ GROUPS = [
         ("Macro", _items("eco", False, [
             ("fed_tone", "Fed tone"),
             ("nasdaq_corr", "BTC–Nasdaq correlation"),
+            ("btc_usd_corr", "BTC–US dollar correlation"),
             ("nasdaq_down", "Nasdaq down days"),
             ("yield_curve", "Yield curve vs a year ago"),
             ("ytd_returns", "YTD returns: BTC, gold, Nasdaq-100"),

@@ -180,7 +180,7 @@ ECO_TAB_KEYS = ("etf_streaks", "hacks", "fed_tone", "btc_200dma", "nasdaq_corr",
                 "ratio_200dma", "etf_regime", "etf_30d", "nasdaq_down", "drawdowns", "strategy",
                 "yield_curve", "etf_dots", "ytd_returns", "btc_gold_flows", "etf_scenarios",
                 "etf_backtest", "etf_fair_price", "ndx_12m", "hike_cycles",
-                "etf_day_streaks", "recovery_time", "fomc_dots")
+                "etf_day_streaks", "recovery_time", "fomc_dots", "btc_usd_corr")
 _blast_step = blast.active_step("eco")   # clears the flag if Telegram isn't configured
 _cur_tab = None
 _SHOWN: list = []
@@ -271,6 +271,12 @@ def _fail_result(ex) -> "eco.FetchResult":
                            f"{type(ex).__name__}: {ex}")
 
 
+def _fetch_cm_btc():
+    """CoinMetrics BTC price (finished UTC days) for the BTC vs US dollar correlation."""
+    from lib import btc_onchain as oc
+    return oc.fetch_coinmetrics_wide()
+
+
 def _eco_live_all() -> dict:
     """Every live source at once (6 workers). Plain functions: no Streamlit here."""
     import concurrent.futures as _cf
@@ -282,6 +288,8 @@ def _eco_live_all() -> dict:
         "yield_curve": eco_more.fetch_yield_curve_result,
         "gld": eco_more.fetch_gld_result,
         "ndx_long": eco_macro_btc.fetch_ndx_long_result,
+        "dxy": eco.fetch_dxy_live,
+        "cm_btc": _fetch_cm_btc,
     }
     out = {}
     with _cf.ThreadPoolExecutor(max_workers=6) as ex:
@@ -685,7 +693,7 @@ ECO_SECTIONS = [
     ("Bitcoin ETF flows", ("etf_streaks", "etf_day_streaks", "etf_regime", "etf_30d", "etf_dots", "btc_gold_flows", "etf_scenarios", "etf_backtest",
                            "etf_fair_price", "ibit_short_interest", "etf_short_interest")),
     ("Bitcoin price", ("btc_200dma", "ratio_200dma", "drawdowns", "recovery_time", "hacks", "strategy")),
-    ("Bitcoin and macro", ("fed_tone", "nasdaq_corr", "nasdaq_down", "yield_curve", "ytd_returns", "ndx_12m",
+    ("Bitcoin and macro", ("fed_tone", "nasdaq_corr", "btc_usd_corr", "nasdaq_down", "yield_curve", "ytd_returns", "ndx_12m",
                            "hike_cycles", "fomc_dots")),
 ]
 
@@ -1507,6 +1515,34 @@ def _chart_fomc_dots():
         st.error(f"The FOMC dot plot could not be drawn: {type(ex).__name__}: {ex}")
 
 
+    # ------------------------------------------- Bitcoin vs US dollar correlation
+
+
+def _chart_btc_usd_corr():
+        _tab("btc_usd_corr")
+        try:
+            from lib import btc_onchain as oc
+            live_cm = _LIVE.get("cm_btc")
+            cm = oc.merge_coinmetrics(oc.read_coinmetrics_csv(),
+                                      live_cm if isinstance(live_cm, pd.DataFrame) else None)
+            btc = cm["PriceUSD"].dropna() if cm is not None and "PriceUSD" in cm else None
+            live_dxy = _LIVE.get("dxy")
+            dxy = eco.merge_dxy(eco.read_dxy_csv(), live_dxy if isinstance(live_dxy, pd.Series) else None)
+            if btc is None or btc.empty or dxy.empty:
+                st.error("Needs the CoinMetrics Bitcoin price and the DXY history (committed CSVs).")
+                return
+            c = eco.btc_usd_rolling_corr(btc, dxy)
+            if c.empty:
+                st.error("Not enough overlapping Bitcoin and DXY history for a 90-day correlation.")
+                return
+            st.caption(
+                "Rolling 90-trading-day correlation of daily returns between Bitcoin and the US dollar, "
+                "2016 to present. Below zero, Bitcoin and the dollar have tended to move in opposite directions."
+            )
+            show(eco.figure_btc_usd_corr(c))
+        except Exception as ex:
+            st.error(f"The Bitcoin vs US dollar correlation could not be drawn: {type(ex).__name__}: {ex}")
+
 # ------------------------------------------------- spot Bitcoin ETF short interest (18 Dec 2026)
 # Committed data/btc_etf_short_interest.csv first; FINRA + Yahoo topped up live in the background.
 _SI_CSV = etf_si.read_csv()
@@ -1558,6 +1594,7 @@ _CHARTS = {
     "fed_tone": (_chart_fed_tone, "Fed tone"),
     "btc_200dma": (_chart_btc_200dma, "BTC vs 200DMA"),
     "nasdaq_corr": (_chart_nasdaq_corr, "BTC–Nasdaq correlation"),
+    "btc_usd_corr": (_chart_btc_usd_corr, "BTC–US dollar correlation"),
     "ratio_200dma": (_chart_ratio_200dma, "BTC / 200DMA ratio"),
     "etf_regime": (_chart_etf_regime, "ETF flow regime"),
     "etf_30d": (_chart_etf_30d, "30-day ETF flow"),
