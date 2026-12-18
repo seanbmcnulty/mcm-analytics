@@ -150,7 +150,7 @@ def test_run_parallel_returns_results_and_exceptions():
 # ------------------------------------------------------------ macro_vitals
 def test_chart_list_shape():
     keys = [c.key for c in mv.CHARTS]
-    assert len(keys) == len(set(keys)) and 20 <= len(keys) <= 70
+    assert len(keys) == len(set(keys)) and 20 <= len(keys) <= 80   # 73 after the 18 Dec 2026 external-balance charts
     for c in mv.CHARTS:
         assert c.section in mv.SECTIONS and c.kind in mvc.KINDS and c.title and c.caption, c.key
         if not c.kind.startswith("kalshi") and c.kind not in ("country_change", "epop_compare", "grocery_scanner") and c.key != "ebp":   # Census file / Fed CSV / BLS + RESET CSVs, not FRED
@@ -231,7 +231,8 @@ def _ctx(meetings=None, drop=()):
     rng = np.random.default_rng(0)
     cols = {}
     for sid in mv.fred_ids():
-        if sid in ("A191RL1Q225SBEA", "GDPNOW", "OPHNFB", "GDP", "GSAVE", "GPDI", "A782RC1Q027SBEA") or sid.startswith("PRS850"):
+        if sid in ("A191RL1Q225SBEA", "GDPNOW", "OPHNFB", "GDP", "GSAVE", "GPDI", "A782RC1Q027SBEA") \
+                or sid.startswith(("PRS850", "IEA")):   # IEA*: BEA international transactions, quarterly
             idx = idx_q
         elif sid in ("ICSA", "CCSA", "WALCL", "NFCI"):
             idx = idx_w
@@ -1044,3 +1045,96 @@ def test_grocery_annual_rate_leaves_missing_months_missing():
     assert round(mv.annual_rate(s, pd.Timestamp("2024-11-01"), pd.Timestamp("2026-11-01"), 2), 6) == round(
         (1.1 ** 0.5 - 1) * 100, 6)
     assert pd.isna(mv.annual_rate(s, pd.Timestamp("2024-10-01"), pd.Timestamp("2026-11-01"), 2))
+
+
+# ------------------------------------- 18 Dec 2026: EconVitals international transactions release (BEA Q3 2026)
+EXTBAL_NEW = (("current_account_gdp", "gdp_share"), ("current_account_components", "ca_components"),
+              ("financial_account_gdp", "fin_account"), ("iip_gdp", "iip_gdp"), ("primary_income_balance", "lines"))
+
+
+def test_external_balance_charts_registered_once_and_build():
+    by = {c.key: c for c in mv.CHARTS}
+    ctx = _ctx()
+    for key, kind in EXTBAL_NEW:
+        c = by[key]
+        assert c.section == "Dollar & global" and c.kind == kind and c.kind in mvc.KINDS, key
+        assert sum(x.key == key for x in mv.CHARTS) == 1, key
+        fig, info = mvc.build(c, ctx)
+        assert len(fig.data) >= 1 and info["latest"] and info["source"], key
+    comp = mvc.build(by["current_account_components"], ctx)[0]
+    assert [t.name for t in comp.data] == ["Goods", "Services", "Primary income", "Secondary income", "Current account"]
+    fa = mvc.build(by["financial_account_gdp"], ctx)[0]
+    assert [t.type for t in fa.data].count("bar") == 7 and "Total" in [t.name for t in fa.data]
+    assert len({c.key for c in mv.CHARTS}) == len(mv.CHARTS) and len({c.title for c in mv.CHARTS}) == len(mv.CHARTS)
+
+
+def test_external_balance_committed_values_match_q3_2026_release():
+    """BEA Q3 2026 international transactions and investment position (18 Dec 2026), committed real values.
+    Current account -$361.4bn (-$260.0bn in Q2), -4.4% of GDP (-3.2% in Q2, -3.4% a year earlier). Components
+    % of GDP: goods -4.7, services +1.1, primary income -0.3, secondary income -0.4. Net borrowing from abroad
+    $491.9bn; US purchases of foreign assets $139.7bn (1.7% of GDP); foreign purchases of US assets 8.1% of GDP;
+    FDI into the US 2.5% of GDP. IIP: assets 143.0% of GDP (132.5%), liabilities 213.1% (203.2%), net -$23.18tn.
+    Primary income -$26.4bn (-$18.3bn in Q2, -$17.0bn a year earlier)."""
+    import pandas as pd
+    df = dh.read_csv(mv.FRED_CSV)
+    q3, q2, ya = pd.Timestamp("2026-07-01"), pd.Timestamp("2026-04-01"), pd.Timestamp("2025-07-01")
+    assert (df.at[q3, "IEABC"], df.at[q2, "IEABC"]) == (-361410, -259961)
+    assert (df.at[q3, "IEABCPI"], df.at[q2, "IEABCPI"], df.at[ya, "IEABCPI"]) == (-26405, -18260, -16956)
+    assert (df.at[q3, "IEANLF"], df.at[q3, "IEAA"]) == (-491872, 139735)
+    share = lambda sid, d: round(df.at[d, sid] * 4e-3 / df.at[d, "GDP"] * 100, 1)  # noqa: E731
+    assert (share("IEABC", q3), share("IEABC", q2), share("IEABC", ya)) == (-4.4, -3.2, -3.4)
+    assert [share(s, q3) for s in ("IEABCG", "IEABCS", "IEABCPI", "IEABCSI")] == [-4.7, 1.1, -0.3, -0.4]
+    assert (share("IEAA", q3), share("IEAI", q3), share("IEAIDI", q3)) == (1.7, 8.1, 2.5)
+    fdi = pd.Series({d: df.at[d, "IEAIDI"] * 4e-3 / df.at[d, "GDP"] for d in df.loc["2024-01-01":].index
+                     if pd.notna(df.at[d, "IEAIDI"])})
+    assert fdi.idxmax() == q3
+    iip = dh.read_csv(dh.BEA_IIP_CSV)
+    assert iip.index[-1] == q3 and iip.index[0] == pd.Timestamp("2006-01-01")
+    assert round(iip.at[q3, "IIP_NET"] / 1e6, 2) == -23.18 and round(iip.at[q2, "IIP_NET"] / 1e6, 2) == -22.43
+    pct = lambda col, d: round(iip.at[d, col] / 1e3 / df.at[d, "GDP"] * 100, 1)  # noqa: E731
+    assert (pct("IIP_ASSETS", q3), pct("IIP_ASSETS", ya)) == (143.0, 132.5)
+    assert (pct("IIP_LIABILITIES", q3), pct("IIP_LIABILITIES", ya)) == (213.1, 203.2)
+    by = {c.key: c for c in mv.CHARTS}
+    ctx = mvc.Ctx(df, {i: "csv" for i in df.columns})
+    for key, txts in (("current_account_gdp", ("Current account -4.4% of GDP (Q3 2026",)),
+                      ("current_account_components", ("Current account -4.4% of GDP", "goods -4.7%")),
+                      ("financial_account_gdp", ("-$491.9bn", "foreign assets 1.7% of GDP",
+                                                 "foreign direct investment into the US 2.5%, its highest")),
+                      ("iip_gdp", ("US assets 143.0% of GDP, liabilities 213.1%, net -70.1% ($-23.18tn)",
+                                   "a year earlier 132.5%, 203.2%")),
+                      ("primary_income_balance", ("Primary income balance -$26.4bn (Q3 2026)",))):
+        _, info = mvc.build(by[key], ctx)
+        for t in txts:
+            assert t in info["latest"], (key, info["latest"])
+
+
+def test_iip_chart_skips_cleanly_without_data():
+    df = dh.read_csv(mv.FRED_CSV)
+    ctx = mvc.Ctx(df, {i: "csv" for i in df.columns})
+    ctx.bea_iip = pd.DataFrame()
+    ctx.bea_iip_source = "none"
+    by = {c.key: c for c in mv.CHARTS}
+    with pytest.raises(mvc.NoData):
+        mvc.build(by["iip_gdp"], ctx)
+
+
+def test_bea_iip_parser_reads_quarterly_block_and_falls_back_to_csv():
+    csv = ('"Table 1.1"\n"[Millions of dollars]"\n"BEA"\n"Release"\n'
+           '" Line"," Type"," 2005","Not seasonally adjusted","Not seasonally adjusted"\n'
+           '" Line"," Type"," 2005","2006","2006"\n'
+           '" Line"," Type"," 2005","Q1","Q2"\n'
+           '"1","U.S. net international investment position",-1,-10,-20\n'
+           '"4","  U.S. assets",2,100,110\n'
+           '"12","  U.S. liabilities",3,110,130\n'
+           '"Legend / Footnotes:"\n')
+    out = dh.parse_bea_iip(csv.encode())
+    assert list(out.columns) == ["IIP_NET", "IIP_ASSETS", "IIP_LIABILITIES"]
+    assert list(out.index) == [pd.Timestamp("2006-01-01"), pd.Timestamp("2006-04-01")]
+    assert out["IIP_LIABILITIES"].tolist() == [110.0, 130.0] and out["IIP_NET"].tolist() == [-10.0, -20.0]
+
+    def boom(*a, **k):
+        raise OSError("offline")
+    dh._STORE.pop(("bea_iip",), None)     # an earlier page test may have cached the live table
+    df, src, errs = dh.bea_iip_frame(live=True, get=boom)
+    assert src == "csv" and len(df) > 60 and errs
+

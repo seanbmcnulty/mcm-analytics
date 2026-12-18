@@ -437,6 +437,57 @@ CHARTS: tuple[Chart, ...] = (
       "Added 9 Dec 2026 after the 9 Dec EconVitals Morning Note on the import surge. Singapore is always shown, "
       "with a hatched bar, even when its change is under $5bn (10 Dec 2026).",
       (), dict(years_apart=2, min_abs_bn=5.0, always=("Singapore",))),
+    # ------------------------------------- 18 Dec 2026: BEA international transactions / investment position, Q3 2026
+    C("current_account_gdp", "Dollar & global",
+      "US current account balance as a share of GDP (quarterly, annualised)", "gdp_share",
+      "Balance on the current account (BEA international transactions: trade in goods and services plus "
+      "cross-border income and transfers), seasonally adjusted and multiplied by four, as a % of nominal GDP. "
+      "Below zero the US pays more to the rest of the world than it receives. Broader than the goods-and-services "
+      "trade deficit chart above, which leaves out income and transfers. Added 18 Dec 2026 after the Q3 2026 "
+      "international transactions release.",
+      ("IEABC", "GDP"),
+      dict(parts=[("Current account", (("IEABC", 1.0),), "q", 4e-3)], years=27)),
+    C("current_account_components", "Dollar & global",
+      "What makes up the US current account: goods, services, primary and secondary income (% of GDP)",
+      "ca_components",
+      "The four current-account balances each quarter, seasonally adjusted and annualised, as a % of nominal GDP "
+      "(stacked bars), with the current-account balance as a line. Goods is the deficit; the services surplus "
+      "offsets part of it; primary income is cross-border investment income and pay, secondary income is "
+      "transfers such as taxes and aid. Added 18 Dec 2026 after the Q3 2026 international transactions release.",
+      ("IEABCG", "IEABCS", "IEABCPI", "IEABCSI", "IEABC", "GDP"),
+      dict(parts=[("Goods", "IEABCG"), ("Services", "IEABCS"), ("Primary income", "IEABCPI"),
+                  ("Secondary income", "IEABCSI")], total=("Current account", "IEABC"), start="2024-01-01")),
+    C("financial_account_gdp", "Dollar & global",
+      "How the US finances its deficit: cross-border financial flows by type (% of GDP)", "fin_account",
+      "Left: net US purchases of foreign financial assets. Right: net foreign purchases of US assets "
+      "(US liabilities). Each quarter, seasonally adjusted and annualised, as a % of nominal GDP, split into "
+      "direct investment, portfolio investment, other investment (bank deposits and loans) and, for assets, "
+      "reserve assets; financial derivatives are left out. The line is each side's total. Added 18 Dec 2026 "
+      "after the Q3 2026 international transactions release.",
+      ("IEAADI", "IEAAPI", "IEAAOI", "IEAAR", "IEAA", "IEAIDI", "IEAIPI", "IEAIOI", "IEAI", "IEANLF", "GDP"),
+      dict(assets=[("Direct investment", "IEAADI"), ("Portfolio investment", "IEAAPI"),
+                   ("Other investment", "IEAAOI"), ("Reserve assets", "IEAAR")],
+           assets_total=("Total assets", "IEAA"),
+           liabilities=[("Direct investment", "IEAIDI"), ("Portfolio investment", "IEAIPI"),
+                        ("Other investment", "IEAIOI")],
+           liabilities_total=("Total liabilities", "IEAI"), net="IEANLF", start="2024-01-01")),
+    C("iip_gdp", "Dollar & global",
+      "US assets abroad and foreign-owned US assets as a share of GDP, with the net position", "iip_gdp",
+      "Quarter-end value of US residents' foreign assets and of foreign residents' US assets (BEA international "
+      "investment position, market value, including financial derivatives), each as a % of nominal GDP (lines), "
+      "and the net position, assets minus liabilities (bars). A negative net position means the US owes more to "
+      "the rest of the world than it owns abroad. Added 18 Dec 2026 after the Q3 2026 investment position release.",
+      ("GDP",), dict(years=21)),
+    C("primary_income_balance", "Dollar & global",
+      "Balance on primary income: US investment income and pay received from abroad minus paid to foreigners ($bn)",
+      "lines",
+      "Quarterly balance on primary income (BEA international transactions, seasonally adjusted, billions of "
+      "dollars): income US residents earn on foreign investments and work abroad, less what foreign residents "
+      "earn on US investments and work in the US. Added 18 Dec 2026 after the Q3 2026 international transactions "
+      "release.",
+      ("IEABCPI",),
+      dict(series=[("IEABCPI", "Primary income balance")], years=27, unit="$bn", scale=1e-3, zero=True,
+           quarter=True)),
     C("g10", "Dollar & global", "Global yields: US, Germany, UK, Japan, Canada and Singapore 10-year", "g10",
       "Monthly average 10-year government bond yields (OECD via FRED) with the US 10-year as a monthly average, "
       "plus the Singapore 10-year SGS benchmark yield (monthly average of primary-dealer bid rates, MAS). "
