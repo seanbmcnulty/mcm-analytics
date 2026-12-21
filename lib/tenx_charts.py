@@ -292,6 +292,32 @@ def figure_crypto_cap_volume(df: pd.DataFrame, stats: dict, source: str) -> go.F
     return fig
 
 
+def figure_btc_etf_cum(df: pd.DataFrame, stats: dict, source: str) -> go.Figure:
+    title = "Bitcoin spot ETF cumulative flows vs Bitcoin"
+    if df is None or df.empty:
+        return _empty(title, "No ETF flow data available")
+    st = stats
+    fig = make_subplots(specs=[[{"secondary_y": True}]])
+    fig.add_trace(go.Bar(x=df.index, y=df["cum"], name="Spot Bitcoin ETF cumulative flows (LHS)",
+                         marker=dict(color=VIOLET), hovertemplate="%{y:,.1f}bn USD"), secondary_y=False)
+    fig.add_trace(go.Scatter(x=df.index, y=df["btc"], name="Bitcoin (RHS)", line=dict(color=INK, width=2.2),
+                             connectgaps=True, hovertemplate="%{y:,.0f} USD"), secondary_y=True)
+    fig.add_annotation(x=st["peak_date"], y=st["peak"], text=f"{st['peak']:.1f}bn", showarrow=True, ax=-30, ay=-25,
+                       font=dict(color=INK, size=13), arrowcolor=MUTED, yref="y")
+    fig.add_annotation(x=st["date"], y=st["cum"], text=f"{st['cum']:.1f}bn", showarrow=True, ax=20, ay=-35,
+                       font=dict(color=INK, size=13), arrowcolor=MUTED, yref="y")
+    sub = (f"Cumulative net flow {st['cum']:.1f}bn USD, {-st['from_peak']:.1f}bn below its {st['peak']:.1f}bn peak "
+           f"· BTC {st['btc']:,.0f} USD")
+    notes = ("Daily US spot Bitcoin ETF net flows summed from 11 Jan 2024; Bitcoin shown on ETF trading days. "
+             f"Source: {source}.")
+    style(fig, title, sub, notes)
+    fig.update_yaxes(tickformat=",.0f", ticksuffix="bn", secondary_y=False, showgrid=True,
+                     gridcolor=GRID, tickfont=dict(color=INK), rangemode="tozero")
+    fig.update_yaxes(tickformat=",.0f", secondary_y=True, showgrid=False, tickfont=dict(color=INK))
+    fig.update_layout(bargap=0.1)
+    return fig
+
+
 def _source(prices: "tenx.Prices", cols) -> str:
     parts = []
     for c in cols:
@@ -347,4 +373,12 @@ def build_crypto_cap_volume(prices):
     return figure_crypto_cap_volume(df, st, _source(prices, ["CRYPTO"])), st
 
 
-BUILDERS = {"btc_gold": build_btc_gold, "crypto_cap_volume": build_crypto_cap_volume, "btc_slide_candles": build_btc_slide, "btc_iv1w": build_btc_iv1w, "btc_triangle": build_btc_triangle, "btc_rsi": build_btc_rsi, "gold_channel": build_gold_channel, "btc_coin": build_btc_coin}
+def build_btc_etf_cum(prices):
+    from lib import ecoinometrics as eco
+    res = eco.fetch_etf_flows_result(live=True)
+    df, st = tenx.etf_cum_frame(res.df, prices.df["BTC"])
+    src = "Farside (live)" if res.source == "live" else "Farside (committed data/etf_flows.csv)"
+    return figure_btc_etf_cum(df, st, f"{src}; " + _source(prices, ["BTC"])), st
+
+
+BUILDERS = {"btc_etf_cum": build_btc_etf_cum, "btc_gold": build_btc_gold, "crypto_cap_volume": build_crypto_cap_volume, "btc_slide_candles": build_btc_slide, "btc_iv1w": build_btc_iv1w, "btc_triangle": build_btc_triangle, "btc_rsi": build_btc_rsi, "gold_channel": build_gold_channel, "btc_coin": build_btc_coin}
