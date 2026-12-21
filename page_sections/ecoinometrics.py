@@ -90,15 +90,18 @@ def _fresh_lib_modules():
                      "figure_etf_flow_regime"),
         eco_refresh: ("build_strategy_funding", "build_fred_cache", "build_deribit_btc", "summary_caption"),
         strategy_8k: ("load_result", "from_frame"),
-        eco_more: ("fetch_yield_curve_result", "curve_compare", "flow_dots", "fetch_gld_result",
+        eco_more: ("fetch_yield_curve_result", "curve_compare", "flow_dots", "flow_swarm", "swarm_offsets",
+                   "fetch_gld_result",
                    "gld_flows_usd", "cumulative_flows", "ytd_returns", "simulate_flow_scenarios",
                    "flow_scenario_backtest"),
-        eco_more_charts: ("figure_yield_curve", "figure_flow_dots", "figure_ytd_returns",
+        eco_more_charts: ("figure_yield_curve", "figure_flow_dots", "figure_flow_swarm", "figure_ytd_returns",
                           "figure_btc_gold_flows", "figure_flow_scenarios",
                           "figure_flow_scenario_backtest"),
         eco_macro_btc: ("fetch_ndx_long_result", "etf_flow_price_model", "rolling_12m_returns",
+                        "btc_returns_by_nasdaq_regime",
                         "hike_decisions", "btc_since_first_hike"),
-        eco_macro_btc_charts: ("figure_etf_flow_price_range", "figure_ndx_12m", "figure_hike_cycles"),
+        eco_macro_btc_charts: ("figure_etf_flow_price_range", "figure_ndx_12m", "figure_hike_cycles",
+                               "figure_btc_by_nasdaq_regime"),
         fomc_dots: ("load_dots", "median_rate", "participants"),
         eco_recovery: ("day_streaks", "recovery_episodes", "recovery_fit", "expected_recovery_days", "target_midpoints"),
         eco_recovery_charts: ("figure_day_streaks", "figure_recovery_time", "figure_fomc_dots"),
@@ -180,7 +183,8 @@ ECO_TAB_KEYS = ("etf_streaks", "hacks", "fed_tone", "btc_200dma", "nasdaq_corr",
                 "ratio_200dma", "etf_regime", "etf_30d", "nasdaq_down", "drawdowns", "strategy",
                 "yield_curve", "etf_dots", "ytd_returns", "btc_gold_flows", "etf_scenarios",
                 "etf_backtest", "etf_fair_price", "ndx_12m", "hike_cycles",
-                "etf_day_streaks", "recovery_time", "fomc_dots", "btc_usd_corr")
+                "etf_day_streaks", "recovery_time", "fomc_dots", "btc_usd_corr",
+                "etf_swarm", "btc_nasdaq_regime")
 _blast_step = blast.active_step("eco")   # clears the flag if Telegram isn't configured
 _cur_tab = None
 _SHOWN: list = []
@@ -690,10 +694,12 @@ with st.expander("Refresh data", expanded=False):
 
 
 ECO_SECTIONS = [
-    ("Bitcoin ETF flows", ("etf_streaks", "etf_day_streaks", "etf_regime", "etf_30d", "etf_dots", "btc_gold_flows", "etf_scenarios", "etf_backtest",
+    ("Bitcoin ETF flows", ("etf_streaks", "etf_day_streaks", "etf_regime", "etf_30d", "etf_dots", "etf_swarm",
+                           "btc_gold_flows", "etf_scenarios", "etf_backtest",
                            "etf_fair_price", "ibit_short_interest", "etf_short_interest")),
     ("Bitcoin price", ("btc_200dma", "ratio_200dma", "drawdowns", "recovery_time", "hacks", "strategy")),
     ("Bitcoin and macro", ("fed_tone", "nasdaq_corr", "btc_usd_corr", "nasdaq_down", "yield_curve", "ytd_returns", "ndx_12m",
+                           "btc_nasdaq_regime",
                            "hike_cycles", "fomc_dots")),
 ]
 
@@ -1588,6 +1594,69 @@ def _chart_etf_short_interest():
         st.error(f"The spot Bitcoin ETF short-interest chart could not be drawn: {type(ex).__name__}: {ex}")
 
 
+
+
+
+def _chart_etf_swarm():
+        _tab("etf_swarm")
+        try:
+            st.caption(
+                "Every session's net flow into US spot Bitcoin ETFs since 11 Jan 2024, in BTC, drawn as a beeswarm: "
+                "outflows to the left of zero, inflows to the right, and the latest month's sessions ringed. "
+                "Inspired by the 18 Dec 2026 Ecoinometrics issue on December ETF demand. Ours converts each day's "
+                "Farside US$ total to BTC at that UTC day's Deribit close; a holdings-based series differs a little. "
+                "Uses the full flow history, not the sidebar window."
+            )
+            flows = _safe(_load_etf)
+            if flows is None or px is None:
+                st.error("Needs the Farside flow table and Deribit BTC-PERP daily closes.")
+            else:
+                swarm, swstats = eco_more.flow_swarm(eco.flows_to_btc(flows, px))
+                if swstats:
+                    c = st.columns(4)
+                    c[0].metric(f"{swstats['month']:%B} to date", f"{swstats['total']:+,.0f} BTC")
+                    c[1].metric("Outflow / inflow days", f"{swstats['outflow_days']} / {swstats['inflow_days']}")
+                    c[2].metric("Two largest outflow days", f"{swstats['two_largest_outflows']:+,.0f} BTC")
+                    c[3].metric("All inflow days", f"{swstats['inflow_sum']:+,.0f} BTC")
+                show(eco_more_charts.figure_flow_swarm(swarm, swstats))
+        except Exception as ex:
+            st.error(f"The ETF flow distribution chart could not be drawn: {type(ex).__name__}: {ex}")
+
+
+def _chart_btc_nasdaq_regime():
+        _tab("btc_nasdaq_regime")
+        try:
+            from lib import btc_onchain as oc
+            st.caption(
+                "Bitcoin's 12-month return at each month-end, split by whether the Nasdaq-100's 12-month return was "
+                "below or at/above its own trailing 10-year average on that date. Inspired by the 18 Dec 2026 "
+                "Ecoinometrics issue on the Nasdaq rebound. Nasdaq-100: ^NDX daily closes (Yahoo Finance). "
+                "Bitcoin: CoinMetrics daily price (UTC). One observation per month keeps overlapping 12-month "
+                "windows from dominating the picture. Starts when the Nasdaq-100's 10-year average is available (2016)."
+            )
+            hist = _safe(_load_ndx_long)
+            live_cm = _LIVE.get("cm_btc")
+            cm = oc.merge_coinmetrics(oc.read_coinmetrics_csv(),
+                                      live_cm if isinstance(live_cm, pd.DataFrame) else None)
+            btc = cm["PriceUSD"].dropna() if cm is not None and "PriceUSD" in cm else None
+            if hist is None or btc is None or btc.empty:
+                st.error("Needs the Nasdaq-100 history and the CoinMetrics Bitcoin price.")
+            else:
+                df, rstats = eco_macro_btc.btc_returns_by_nasdaq_regime(hist.set_index("date")["close"], btc)
+                if rstats:
+                    c = st.columns(3)
+                    c[0].metric("Median BTC 12m, Nasdaq below average", f"{rstats['below']['median']:+.0f}%",
+                                help=f"{rstats['below']['n']} month-ends")
+                    c[1].metric("Median BTC 12m, Nasdaq above average", f"{rstats['above']['median']:+.0f}%",
+                                help=f"{rstats['above']['n']} month-ends")
+                    lt = rstats["latest"]
+                    c[2].metric(f"Nasdaq-100 12m ({lt['date']:%d %b %Y})", f"{lt['ndx_ret']:+.1f}%",
+                                delta=f"{lt['ndx_ret'] - lt['ndx_avg']:+.1f} pts vs 10y avg {lt['ndx_avg']:.1f}%",
+                                delta_color="off")
+                show(eco_macro_btc_charts.figure_btc_by_nasdaq_regime(df, rstats))
+        except Exception as ex:
+            st.error(f"The Bitcoin-by-Nasdaq-regime chart could not be drawn: {type(ex).__name__}: {ex}")
+
 _CHARTS = {
     "etf_streaks": (_chart_etf_streaks, "ETF flow streaks"),
     "hacks": (_chart_hacks, "Exchange hacks"),
@@ -1615,6 +1684,8 @@ _CHARTS = {
     "fomc_dots": (_chart_fomc_dots, "FOMC rate projections (dot plot)"),
     "ibit_short_interest": (_chart_ibit_short_interest, "IBIT short interest"),
     "etf_short_interest": (_chart_etf_short_interest, "Spot Bitcoin ETF short interest"),
+    "etf_swarm": (_chart_etf_swarm, "ETF flow distribution"),
+    "btc_nasdaq_regime": (_chart_btc_nasdaq_regime, "BTC 12-month returns by Nasdaq regime"),
 }
 
 

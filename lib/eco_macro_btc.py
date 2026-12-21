@@ -311,3 +311,68 @@ def btc_since_first_hike(closes: pd.Series, hikes: pd.DataFrame) -> dict[int, di
                          "end": pd.Timestamp(end), "last_ret": float(path["ret"].iloc[-1]),
                          "n_hikes": int(len(g)), "open": cyc == latest_cycle}
     return out
+
+
+# ============================ 4. BTC 12-month returns by Nasdaq regime
+def btc_returns_by_nasdaq_regime(ndx_close: pd.Series, btc_close: pd.Series,
+                                avg_years: int = ROLL_YEARS) -> tuple[pd.DataFrame, dict]:
+    """Month-end observations of Bitcoin's 12-month return, split by whether the
+    Nasdaq-100's 12-month return was at/above or below its trailing 10-year average.
+
+    Both 12-month returns and the Nasdaq average come from rolling_12m_returns.
+    One observation per calendar month: the last Nasdaq-100 session of that month
+    (Bitcoin trades every day, so its close on that date, or the latest one before
+    it, is used). Only months where the Nasdaq average exists are kept.
+
+    Returns (frame [date, ndx_ret, ndx_avg, btc_ret, regime], stats). regime is
+    "above" when ndx_ret >= ndx_avg, else "below". stats: per regime n, median,
+    max, min, n_above_200; the latest observation; first/last dates; n.
+    """
+    cols = ["date", "ndx_ret", "ndx_avg", "btc_ret", "regime"]
+    empty = pd.DataFrame(columns=cols)
+    if ndx_close is None or btc_close is None or len(ndx_close) == 0 or len(btc_close) == 0:
+        return empty, {}
+    nd = rolling_12m_returns(ndx_close, avg_years).dropna(subset=["ret", "avg"])
+    b = pd.Series(btc_close).dropna().astype(float)
+    b.index = pd.to_datetime(b.index)
+    if getattr(b.index, "tz", None) is not None:
+        b.index = b.index.tz_convert("UTC").tz_localize(None)
+    b.index = b.index.normalize()
+    b = b[~b.index.duplicated(keep="last")].sort_index()
+    b = b[b > 0]
+    if nd.empty or b.empty:
+        return empty, {}
+    bser = rolling_12m_returns(b).set_index("date")["ret"].sort_index()
+    if bser.empty:
+        return empty, {}
+    nd = nd.rename(columns={"ret": "ndx_ret", "avg": "ndx_avg"}).sort_values("date")
+    nd = nd.groupby(nd["date"].dt.to_period("M"), sort=True).tail(1).reset_index(drop=True)
+    dates = pd.DatetimeIndex(nd["date"])
+    pos = bser.index.searchsorted(dates, side="right") - 1
+    vals = np.full(len(nd), np.nan)
+    ok = pos >= 0
+    vals[ok] = bser.to_numpy()[pos[ok]]
+    if ok.any():
+        gap = dates[ok] - bser.index[pos[ok]]
+        stale_ok = np.asarray(gap > pd.Timedelta(days=7))
+        idx_ok = np.flatnonzero(ok)
+        vals[idx_ok[stale_ok]] = np.nan
+    nd["btc_ret"] = vals
+    nd = nd.dropna(subset=["btc_ret"]).reset_index(drop=True)
+    if nd.empty:
+        return empty, {}
+    nd["regime"] = np.where(nd["ndx_ret"] >= nd["ndx_avg"], "above", "below")
+    out = nd[cols].copy()
+    stats: dict = {"first_date": out["date"].iloc[0], "last_date": out["date"].iloc[-1], "n": int(len(out))}
+    for side in ("above", "below"):
+        g = out.loc[out["regime"] == side, "btc_ret"]
+        stats[side] = {"n": int(len(g)),
+                       "median": float(g.median()) if len(g) else float("nan"),
+                       "max": float(g.max()) if len(g) else float("nan"),
+                       "min": float(g.min()) if len(g) else float("nan"),
+                       "n_above_200": int((g > 200).sum())}
+    last = out.iloc[-1]
+    stats["latest"] = {"date": last["date"], "ndx_ret": float(last["ndx_ret"]),
+                       "ndx_avg": float(last["ndx_avg"]), "btc_ret": float(last["btc_ret"]),
+                       "regime": str(last["regime"])}
+    return out, stats

@@ -11,6 +11,7 @@ import pandas as pd
 import plotly.graph_objects as go
 
 from lib import eco_style as es
+from lib import eco_more
 
 GOLD = "#C9A227"
 NAVY = "#1B4F72"
@@ -244,4 +245,71 @@ def figure_flow_scenario_backtest(bt) -> go.Figure:
                                  line=dict(color=es.INK, width=3), marker=dict(size=5),
                                  hovertemplate="%{x|%d %b %Y}: %{y:,.0f} BTC<extra>Actual</extra>"))
     fig.add_vline(x=as_of, line_dash="dash", line_color=es.MUTED)
+    return fig
+
+
+
+# ------------------------------------- daily ETF flow distribution (swarm)
+def _kbtc(v: float) -> str:
+    return f"{v / 1000:+,.1f}K BTC"
+
+
+def figure_flow_swarm(swarm: pd.DataFrame | None, stats: dict | None) -> go.Figure:
+    """Every session's net spot Bitcoin ETF flow (BTC) as a dot in a beeswarm, split
+    left (outflow) / right (inflow) of zero; the latest month's sessions are ringed."""
+    fig = go.Figure()
+    notes = ("Notes: each dot is one session's net flow into US spot Bitcoin ETFs, in BTC: the Farside daily US$ "
+             "total converted at that day's Deribit close, not the change in ETF holdings. Dots are spread "
+             "vertically only to avoid overlap. Source: Farside, Deribit.")
+    if swarm is None or swarm.empty or not stats:
+        es.style(fig, "Bitcoin ETF Flows, Day By Day Distribution", "Bitcoin", "No flow data.", notes)
+        return _empty(fig, "No ETF flow data")
+    d = swarm.copy()
+    span = float(d["flow"].max() - d["flow"].min()) or 1.0
+    rx = span / 110.0
+    d["y"] = eco_more.swarm_offsets(d["flow"].to_numpy(), radius_x=rx, radius_y=1.0, step=0.5)
+    m = stats["month"]
+    rest, cur = d[~d["in_month"]], d[d["in_month"]]
+    for side, col, name in (("inflow", es.RED, "Inflow"), ("outflow", es.TEAL, "Outflow")):
+        g = rest[rest["side"] == side]
+        fig.add_trace(go.Scatter(x=g["flow"], y=g["y"], mode="markers", name=name,
+                                 marker=dict(size=7, color=col, opacity=0.8),
+                                 customdata=g["date"].dt.strftime("%d %b %Y"),
+                                 hovertemplate="%{customdata}: %{x:,.0f} BTC<extra>" + name + "</extra>"))
+    g = cur
+    fig.add_trace(go.Scatter(x=g["flow"], y=g["y"], mode="markers", name=f"{m:%B %Y} (ringed)",
+                             marker=dict(size=11, color=[es.RED if v > 0 else es.TEAL for v in g["flow"]],
+                                         line=dict(color=es.INK, width=2.2)),
+                             customdata=g["date"].dt.strftime("%d %b %Y"),
+                             hovertemplate="%{customdata}: %{x:,.0f} BTC<extra>" + f"{m:%b %Y}" + "</extra>"))
+    fig.add_vline(x=0, line_color=es.INK, line_width=1.2, line_dash="dash")
+    ymax = float(d["y"].abs().max()) if len(d) else 1.0
+    two = stats.get("two_largest_outflows", 0.0)
+    ins = stats.get("inflow_sum", 0.0)
+    if stats.get("sessions"):
+        sub = (f"{m:%B} so far: {stats['outflow_days']} outflow days against {stats['inflow_days']} inflow days, "
+               f"{_kbtc(stats['total'])} net.")
+        if two < 0:
+            sub += (f" The two largest outflow days add up to {_kbtc(two)}, against {_kbtc(ins)} "
+                    f"from all inflow days.")
+    else:
+        sub = "Daily net flow into US spot Bitcoin ETFs."
+    lo = stats.get("largest_outflow_all")
+    hi = stats.get("largest_inflow_all")
+    if lo is not None and lo["flow"] < 0:
+        row = d[d["date"] == lo["date"]]
+        if len(row):
+            es.note(fig, float(row["flow"].iloc[0]), float(row["y"].iloc[0]),
+                    f"Largest outflow<br>{lo['date']:%d %b %Y}", ax=0, ay=-40)
+    if hi is not None and hi["flow"] > 0:
+        row = d[d["date"] == hi["date"]]
+        if len(row):
+            es.note(fig, float(row["flow"].iloc[0]), float(row["y"].iloc[0]),
+                    f"Largest inflow<br>{hi['date']:%d %b %Y}", ax=0, ay=-40)
+    es.style(fig, "How Big Are This Month's Bitcoin ETF Flows?", "Bitcoin ETF",
+             sub, notes)
+    fig.update_xaxes(title_text="Daily net ETF flow (BTC)", tickformat=",.0f", showgrid=True,
+                     gridcolor=es.GRID, griddash="dash")
+    fig.update_yaxes(visible=False, range=[-ymax - 3.2, ymax + 3.2], showgrid=False, zeroline=False)
+    fig.update_layout(showlegend=True, legend=dict(orientation="h", y=1.02, x=0.62, bgcolor="rgba(0,0,0,0)"))
     return fig
