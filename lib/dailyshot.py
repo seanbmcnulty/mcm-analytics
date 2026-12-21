@@ -149,6 +149,10 @@ CHARTS: tuple[Chart, ...] = (
     C("jp_nikkei_jpy", "Japan", "Nikkei 225 and the yen", "dual",
       "Nikkei 225 (left) and USD/JPY on an inverted right axis (up = stronger yen).",
       {"left": ("^N225", "Nikkei 225"), "right": ("JPY=X", "USD/JPY"), "years": 2, "invert_right": True}),
+    C("jp_boj_policy", "Japan", "Bank of Japan policy rate (%)", "fred",
+      "The Bank of Japan's short-term policy rate (uncollateralized overnight call rate target, or the rate "
+      "applied to reserves), daily, from the BIS central bank policy rates dataset. Added 21 Dec 2026 weekly check.",
+      {"series": [("BOJ_POLICY", "BoJ policy rate")], "years": 15, "suffix": "%", "step": True}),
     # ----------------------------------------------------------------- Asia-Pacific
     C("ap_markets", "Asia-Pacific", "Korea, Taiwan, Singapore and Australia", "lines",
       "KOSPI, iShares MSCI Taiwan, Straits Times Index and AUD/USD, rebased to 100 a year ago. "
@@ -216,6 +220,9 @@ CHARTS: tuple[Chart, ...] = (
       {"num": "SPHB", "den": "SPLV", "years": 3, "ma": 200}),
     C("eq_ndx_dd", "Equities", "Nasdaq 100 drawdown from its high (%)", "drawdown",
       "Distance of the Nasdaq 100 from its running peak.", {"sym": "^NDX", "years": 5}),
+    C("eq_dow", "Equities", "Dow Jones Industrial Average", "lines",
+      "Dow Jones Industrial Average with its 50- and 200-day averages. Added 21 Dec 2026 weekly check.",
+      {"syms": [("^DJI", "Dow Jones Industrial Average")], "years": 2, "ma": [50, 200]}),
     C("eq_spx_monthly", "Equities", "S&P 500 monthly returns (%)", "monthly",
       "Price return in each calendar month from the previous month's last close; the latest month is month to "
       "date. The panel counts down months in the current calendar year. Added 14 Dec 2026 weekly check.",
@@ -339,7 +346,7 @@ def yahoo_symbols() -> list[str]:
 def fred_ids() -> list[str]:
     """FRED ids used by the fred charts (the Singapore trade columns come from SingStat, not FRED)."""
     return list(dict.fromkeys(i for c in CHARTS if c.kind == "fred" for i, _ in c.args["series"]
-                              if i not in SG_TRADE))
+                              if i not in SG_TRADE and i != BOJ_POLICY))
 
 
 # ---------------------------------------------------------------------- data
@@ -465,6 +472,56 @@ def _attach_singapore_trade(df: pd.DataFrame, src: dict, csv: pd.DataFrame, live
     return df, errors
 
 
+# Bank of Japan policy rate: BIS central bank policy rates (WS_CBPOL), Japan, daily. Stored as an extra
+# column of dailyshot_fred.csv (not a FRED id). The BIS posts with a few days' lag.
+BOJ_POLICY = "BOJ_POLICY"
+BIS_CBPOL_JP = ("https://stats.bis.org/api/v2/data/dataflow/BIS/WS_CBPOL/1.0/D.JP"
+                "?startPeriod=1995-01-01&detail=dataonly")
+
+
+def parse_bis_cbpol_csv(text: str, area: str = "JP") -> pd.Series:
+    """BIS WS_CBPOL csv -> daily policy-rate Series for one reference area."""
+    raw = pd.read_csv(io.StringIO(text))
+    raw = raw[(raw["FREQ"] == "D") & (raw["REF_AREA"] == area)]
+    s = pd.Series(pd.to_numeric(raw["OBS_VALUE"], errors="coerce").values,
+                  index=pd.to_datetime(raw["TIME_PERIOD"]), name=BOJ_POLICY).dropna()
+    s.index.name = "date"
+    return s[~s.index.duplicated(keep="last")].sort_index()
+
+
+def fetch_boj_policy(get=None, timeout=20) -> pd.Series:
+    import requests
+    r = (get or requests.get)(BIS_CBPOL_JP, headers={"Accept": "application/vnd.sdmx.data+csv"}, timeout=timeout)
+    r.raise_for_status()
+    s = parse_bis_cbpol_csv(r.text)
+    if s.empty:
+        raise ValueError("BIS CBPOL Japan: no rows")
+    return s
+
+
+def _attach_boj_policy(df: pd.DataFrame, src: dict, csv: pd.DataFrame, live: bool,
+                       get=None) -> pd.DataFrame:
+    """Return ``df`` with BOJ_POLICY added: live BIS when it answers, topped up by the committed column."""
+    old = csv[BOJ_POLICY].dropna() if BOJ_POLICY in csv else pd.Series(dtype=float)
+    new = pd.Series(dtype=float)
+    if live:
+        try:
+            new = fetch_boj_policy(get=get)
+        except Exception as ex:
+            print(f"BIS BoJ policy rate did not answer ({type(ex).__name__}); committed CSV used")
+    if len(new):
+        col = new.combine_first(old).sort_index()
+        src[BOJ_POLICY] = "live+csv" if len(col.index.difference(new.index)) else "live"
+    else:
+        col = old
+        src[BOJ_POLICY] = "csv" if len(old) else "none"
+    if len(col):
+        idx = df.index.union(col.index).sort_values()
+        df = df.reindex(idx)
+        df[BOJ_POLICY] = col.reindex(idx)
+    return df
+
+
 def load_fred(get=None, data_dir=None, live=True, timeout=FRED_TIMEOUT) -> Dataset:
     """One combined FRED request per 12 ids (lib.data_hub); if FRED does not answer
     at all (as from Streamlit Cloud), no per-id retries: the committed CSV fills in.
@@ -474,6 +531,7 @@ def load_fred(get=None, data_dir=None, live=True, timeout=FRED_TIMEOUT) -> Datas
     csv = _read_csv(FRED_CSV, data_dir)
     df, src = merge_live_csv(live_cols, csv, ids)
     df, sg_err = _attach_singapore_trade(df, src, csv, live, live_ok=bool(live_cols) or not live)
+    df = _attach_boj_policy(df, src, csv, live, get=get)
     errors = list(errors)   # Singapore notes are kept apart: they must not make the daily FRED refresh fail
     if not errors:
         err = []

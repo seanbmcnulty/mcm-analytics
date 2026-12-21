@@ -189,9 +189,12 @@ def k_fred(c, ctx):
     if a.get("suffix"):
         fig.update_yaxes(ticksuffix=a["suffix"])
     ids = [sid for sid, _ in a["series"]]
-    fred = [i for i in ids if i not in ds.SG_TRADE]
+    fred = [i for i in ids if i not in ds.SG_TRADE and i != ds.BOJ_POLICY]
     sg = [i for i in ids if i in ds.SG_TRADE]
-    src = f"FRED {', '.join(fred)} ({_how(ctx.fred, fred)})"
+    boj = [i for i in ids if i == ds.BOJ_POLICY]
+    src = f"FRED {', '.join(fred)} ({_how(ctx.fred, fred)})" if fred else ""
+    if boj:
+        src = f"BIS central bank policy rates, Japan ({_how(ctx.fred, boj)})"
     if sg:
         src += f"; Singapore: SingStat merchandise trade in S$, converted to US$ with FRED EXSIUS ({_how(ctx.fred, sg)})"
     return fig, _info(max(last), src)
