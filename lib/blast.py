@@ -325,6 +325,7 @@ GROUPS = [
             ("etf_scenarios", "ETF flow scenarios"),
             ("etf_backtest", "ETF flows vs month-start scenarios"),
             ("etf_fair_price", "ETF-flow price range"),
+            ("etf_swarm", "ETF flow distribution"),
         ])),
         ("Macro", _items("eco", False, [
             ("fed_tone", "Fed tone"),
@@ -336,6 +337,7 @@ GROUPS = [
             ("ndx_12m", "Nasdaq-100 vs its 10-year average"),
             ("hike_cycles", "Bitcoin through Fed hiking cycles"),
             ("fomc_dots", "FOMC rate projections (dot plot)"),
+            ("btc_nasdaq_regime", "BTC 12-month returns by Nasdaq regime"),
         ])),
     ]),
     ("vixdvol", "📉 TradFi vol vs DVOL", [

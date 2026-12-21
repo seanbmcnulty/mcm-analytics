@@ -12,6 +12,7 @@ import plotly.graph_objects as go
 
 from lib import eco_style as es
 from lib import eco_macro_btc as emb
+from lib import eco_more
 
 BAND_FILL = "rgba(240,150,40,0.55)"      # main band: within one residual sigma
 TAIL_FILL = "rgba(245,30,10,0.35)"       # strong deviation: one to two sigma
@@ -145,4 +146,60 @@ def figure_hike_cycles(cycles: dict | None) -> go.Figure:
     fig.update_xaxes(title_text="Days since the cycle's first hike decision")
     fig.update_layout(showlegend=True, legend=dict(x=0.99, y=0.99, xanchor="right", yanchor="top",
                                                    bgcolor="rgba(255,255,255,0.8)"))
+    return fig
+
+
+
+# ---------------------------------- BTC 12-month returns by Nasdaq regime
+def figure_btc_by_nasdaq_regime(df: pd.DataFrame | None, stats: dict | None) -> go.Figure:
+    """Strip plot: month-end Bitcoin 12-month returns in two columns, by whether the
+    Nasdaq-100's 12-month return was below or above its trailing 10-year average."""
+    fig = go.Figure()
+    notes = ("Notes: one dot per month-end. 12-month returns vs the close one year earlier. The Nasdaq-100 average is "
+             "the trailing 10-year mean of its daily 12-month returns. Black bars mark the medians. Price indices. "
+             "Source: Yahoo Finance (^NDX), CoinMetrics (Bitcoin price).")
+    if df is None or df.empty or not stats:
+        es.style(fig, "Bitcoin's 12-Month Returns By Nasdaq Regime", "Bitcoin", "No history available.", notes)
+        return _empty(fig, "No overlapping history")
+    groups = (("below", 0.0, es.TEAL, "Nasdaq-100 below its 10-year average"),
+              ("above", 1.0, es.RED, "Nasdaq-100 above its 10-year average"))
+    for side, xc, col, name in groups:
+        g = df[df["regime"] == side].sort_values("btc_ret").reset_index(drop=True)
+        if g.empty:
+            continue
+        jit = eco_more.swarm_offsets(g["btc_ret"].to_numpy(), radius_x=14.0, radius_y=1.0, step=0.5)
+        scale = 0.045
+        fig.add_trace(go.Scatter(x=xc + jit * scale, y=g["btc_ret"], mode="markers", name=name,
+                                 marker=dict(size=9, color=col, opacity=0.85),
+                                 customdata=np.stack([g["date"].dt.strftime("%b %Y"), g["ndx_ret"]], axis=-1),
+                                 hovertemplate="%{customdata[0]}: Bitcoin %{y:+.0f}%, Nasdaq-100 "
+                                               "%{customdata[1]:+.1f}%<extra>" + name + "</extra>"))
+        med = stats[side]["median"]
+        if np.isfinite(med):
+            fig.add_shape(type="line", x0=xc - 0.2, x1=xc + 0.2, y0=med, y1=med,
+                          line=dict(color=es.INK, width=5))
+            if side == "below":
+                lx, anchor = xc - 0.56, "right"
+            else:
+                lx, anchor = xc + 0.40, "left"
+            fig.add_annotation(x=lx, y=med, text=f"<b>median {med:+.0f}%</b>", showarrow=False,
+                               xanchor=anchor, yanchor="middle",
+                               font=dict(family=es.SERIF, size=13, color=es.INK))
+    fig.add_hline(y=0, line_color=es.MUTED, line_width=1.2)
+    a, b = stats["above"], stats["below"]
+    latest = stats["latest"]
+    sub = (f"Month-end readings from {stats['first_date']:%b %Y} to {stats['last_date']:%b %Y}. "
+           f"Median Bitcoin 12-month return: {b['median']:+.0f}% when the Nasdaq-100 lagged its 10-year average, "
+           f"{a['median']:+.0f}% when it beat it. ")
+    if b["n_above_200"] == 0 and a["n_above_200"] > 0:
+        sub += f"All {a['n_above_200']} readings above +200% came with the Nasdaq-100 ahead of its average. "
+    side_word = "below" if latest["regime"] == "below" else "above"
+    sub += (f"Latest ({latest['date']:%d %b %Y}): Nasdaq-100 {latest['ndx_ret']:+.1f}% against an average of "
+            f"{latest['ndx_avg']:.1f}%, {side_word} it.")
+    es.style(fig, "Bitcoin's Big Years Came When The Nasdaq Was Strong", "Bitcoin", sub, notes, height=680)
+    fig.update_yaxes(title_text="Bitcoin 12-month return", ticksuffix="%")
+    fig.update_xaxes(tickvals=[0, 1], ticktext=["Nasdaq-100 below<br>its 10-year average",
+                                                "Nasdaq-100 above<br>its 10-year average"],
+                     range=[-1.15, 1.8], showgrid=False)
+    fig.update_layout(showlegend=False)
     return fig

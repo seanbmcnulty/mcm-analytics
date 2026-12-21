@@ -530,3 +530,108 @@ def flow_scenario_backtest(flows_btc: pd.DataFrame, as_of=None, *, n_paths: int 
             gaps[name] = actual - float(band["median"].iloc[min(k, len(band) - 1)])
         closest = min(gaps, key=lambda n: abs(gaps[n]))
     return ScenarioBacktest(sc, as_of, after, gaps, closest, when)
+
+
+# ------------------------------------------- daily ETF flow distribution (swarm)
+def flow_swarm(flows_btc: pd.DataFrame, month=None) -> tuple[pd.DataFrame, dict]:
+    """``flows_to_btc`` output -> every session's net flow (BTC) flagged by sign and month.
+
+    Returns (frame [date, flow, side, in_month], stats). ``side`` is "inflow"
+    (flow > 0) or "outflow" (flow <= 0). ``month`` defaults to the calendar month
+    of the latest session. Stats describe that month: month, sessions,
+    inflow_days, outflow_days, total, inflow_sum, two_largest_outflows (sum of
+    the two most negative days, 0 if fewer), largest_outflow / largest_inflow
+    dicts (date, flow) or None, last_date; plus the largest outflow and inflow
+    over the whole tape (largest_outflow_all, largest_inflow_all).
+    """
+    cols = ["date", "flow", "side", "in_month"]
+    if flows_btc is None or len(flows_btc) == 0:
+        return pd.DataFrame(columns=cols), {}
+    d = flows_btc[["date", "flow"]].copy()
+    d["date"] = pd.to_datetime(d["date"])
+    d["flow"] = pd.to_numeric(d["flow"], errors="coerce")
+    d = d.dropna().sort_values("date").reset_index(drop=True)
+    if d.empty:
+        return pd.DataFrame(columns=cols), {}
+    last = d["date"].iloc[-1]
+    m = pd.Timestamp(month) if month is not None else last
+    m = pd.Timestamp(m.year, m.month, 1)
+    d["side"] = np.where(d["flow"] > 0, "inflow", "outflow")
+    d["in_month"] = (d["date"].dt.year == m.year) & (d["date"].dt.month == m.month)
+    cur = d[d["in_month"]]
+
+    def _pt(frame, idx):
+        if frame.empty:
+            return None
+        r = frame.loc[idx]
+        return {"date": pd.Timestamp(r["date"]), "flow": float(r["flow"])}
+
+    outs = cur[cur["flow"] < 0]["flow"].nsmallest(2)
+    stats = {
+        "month": m,
+        "sessions": int(len(cur)),
+        "inflow_days": int((cur["flow"] > 0).sum()),
+        "outflow_days": int((cur["flow"] < 0).sum()),
+        "total": float(cur["flow"].sum()),
+        "inflow_sum": float(cur.loc[cur["flow"] > 0, "flow"].sum()),
+        "two_largest_outflows": float(outs.sum()) if len(outs) else 0.0,
+        "largest_outflow": _pt(cur, cur["flow"].idxmin()) if len(cur) and cur["flow"].min() < 0 else None,
+        "largest_inflow": _pt(cur, cur["flow"].idxmax()) if len(cur) and cur["flow"].max() > 0 else None,
+        "largest_outflow_all": _pt(d, d["flow"].idxmin()),
+        "largest_inflow_all": _pt(d, d["flow"].idxmax()),
+        "last_date": last,
+        "first_date": d["date"].iloc[0],
+    }
+    return d[cols], stats
+
+
+def swarm_offsets(values, radius_x: float, radius_y: float = 1.0, step: float = 0.5) -> np.ndarray:
+    """Deterministic beeswarm layout: a vertical offset per point so that no two
+    dots overlap, given dot radii in x (data units) and y (offset units).
+
+    Points are placed from the densest x outward; each takes the candidate
+    offset (0, +/-step, +/-2step, ...) closest to zero that clears every dot
+    already placed. Offsets are symmetric in sign convention only by order.
+    """
+    x = np.asarray(values, dtype=float)
+    n = len(x)
+    out = np.zeros(n)
+    if n == 0:
+        return out
+    rx = float(radius_x) if radius_x and radius_x > 0 else 1.0
+    ry = float(radius_y) if radius_y and radius_y > 0 else 1.0
+    order = np.argsort(x, kind="stable")
+    placed: list[tuple[float, float]] = []
+    n_pos = n_neg = 0
+    for i in order:
+        xi = x[i]
+        k = 0
+        chosen = None
+        while chosen is None:
+            if k == 0:
+                cands = [0.0]
+            else:   # at equal distance, try the less crowded side first
+                cands = [k * step, -k * step] if n_pos <= n_neg else [-k * step, k * step]
+            for y in cands:
+                ok = True
+                for px_, py_ in placed:
+                    dx = (xi - px_) / rx
+                    if abs(dx) >= 2.0:
+                        continue
+                    dy = (y - py_) / ry
+                    if dx * dx + dy * dy < 4.0 * 0.98:
+                        ok = False
+                        break
+                if ok:
+                    chosen = y
+                    break
+            k += 1
+            if k > 400:
+                chosen = 0.0
+        out[i] = chosen
+        placed.append((xi, chosen))
+        if chosen > 0:
+            n_pos += 1
+        elif chosen < 0:
+            n_neg += 1
+    return out
