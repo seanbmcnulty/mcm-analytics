@@ -201,3 +201,28 @@ def test_monthly_returns():
     assert r.iloc[0] == pytest.approx(10.0) and r.iloc[1] == pytest.approx(-10.0)
     assert ds.monthly_returns(pd.Series(dtype=float)).empty
     assert any(c.key == "eq_spx_monthly" and c.kind == "monthly" for c in ds.CHARTS)
+
+
+def test_weekly_check_21_dec_2026_dow_and_boj_policy_rate():
+    """21 Dec 2026 weekly check: Dow Jones Industrial Average (Equities) and the BoJ policy rate (Japan, BIS)."""
+    from lib import dailyshot_charts as dc
+    by = {c.key: c for c in ds.CHARTS}
+    assert by["eq_dow"].section == "Equities" and by["eq_dow"].args["syms"] == [("^DJI", "Dow Jones Industrial Average")]
+    assert by["jp_boj_policy"].section == "Japan" and by["jp_boj_policy"].args["series"] == [("BOJ_POLICY", "BoJ policy rate")]
+    assert "BOJ_POLICY" not in ds.fred_ids() and "^DJI" in ds.yahoo_symbols()
+    text = ("STRUCTURE,STRUCTURE_ID,ACTION,FREQ,REF_AREA,TIME_PERIOD,OBS_VALUE\n"
+            "dataflow,x,I,D,JP,2026-09-23,1.00\ndataflow,x,I,D,JP,2026-09-24,1.25\n"
+            "dataflow,x,I,M,JP,2026-09,1.25\ndataflow,x,I,D,US,2026-09-24,4.00\n")
+    s = ds.parse_bis_cbpol_csv(text)
+    assert list(s.values) == [1.00, 1.25] and s.index[-1] == pd.Timestamp("2026-09-24")
+    fr = ds.load_fred(live=False)
+    b = fr.df["BOJ_POLICY"].dropna()
+    assert fr.source["BOJ_POLICY"] == "csv" and b.index[-1] >= pd.Timestamp("2026-12-01")
+    assert b.loc[pd.Timestamp("2026-09-23")] == pytest.approx(1.0) and b.loc[pd.Timestamp("2026-09-24")] == pytest.approx(1.25)
+    data = ds.load_all(live=False)
+    ctx = dc.Ctx(*(data[k] for k in ("prices", "fred", "yields", "dvol")))
+    for k in ("eq_dow", "jp_boj_policy"):
+        fig, info = dc.build(by[k], ctx)
+        assert len(fig.data) >= 1 and info["source"], k
+    _, info = dc.build(by["jp_boj_policy"], ctx)
+    assert info["source"].startswith("BIS")
