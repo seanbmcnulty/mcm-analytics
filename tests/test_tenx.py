@@ -411,7 +411,8 @@ def test_dec8_and_dec9_posts_recorded():
     assert tenx.has_post("2026-12-08", "Bitcoin's Long-Term Holders Are Selling, but Not the Ones You Think")
     skips = [s for s in tenx.SKIPPED if s.post_date == "2026-12-08"]
     assert len(skips) == 1 and skips[0].outcome == "not_reproducible" and "Glassnode" in skips[0].reason
-    assert tenx.REGISTRY[0].key == "btc_gold" and tenx.REGISTRY[0].post_date == "2026-12-09"
+    gold = [c for c in tenx.REGISTRY if c.key == "btc_gold"]
+    assert len(gold) == 1 and gold[0].post_date == "2026-12-09"
 
 
 def test_btc_gold_chart_is_new_and_matches_latest_closes():
@@ -446,3 +447,22 @@ def test_dec15_post_recorded_as_no_free_chart():
     assert len(skips) == 1 and skips[0].outcome == "no_free_chart"
     assert tenx.SKIPPED[0].post_date == "2026-12-15"
     assert not any(c.post_date == "2026-12-15" for c in tenx.REGISTRY)
+
+
+# ---------------------------------------------------------- 18 Dec 2026 post
+def test_dec18_etf_cumulative_flows_chart():
+    from lib import tenx_charts
+    title = "The Date Bitcoin ETF Selling Could Finally Run Out"
+    assert tenx.has_post("2026-12-18", title)
+    assert "btc_etf_cum" in tenx_charts.BUILDERS
+    flows = pd.DataFrame({"date": pd.to_datetime(["2024-01-11", "2024-01-12", "2024-01-16", "2024-01-17"]),
+                          "flow": [1000.0, 500.0, -300.0, 200.0]})
+    btc = _series([40000, 41000, 42000, 43000, 44000, 45000, 46000, 47000], start="2024-01-10")
+    df, st = tenx.etf_cum_frame(flows, btc)
+    assert list(np.round(df["cum"], 3)) == [1.0, 1.5, 1.2, 1.4]
+    assert st["peak"] == 1.5 and st["peak_date"] == pd.Timestamp("2024-01-12")
+    assert np.isclose(st["from_peak"], -0.1)
+    assert df["btc"].iloc[0] == 41000.0          # BTC close of the same day, no filling
+    fig = tenx_charts.figure_btc_etf_cum(df, st, "test")
+    assert len(fig.data) == 2
+    assert len(tenx_charts.figure_btc_etf_cum(pd.DataFrame(), {}, "x").data) == 0

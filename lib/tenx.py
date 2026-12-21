@@ -149,6 +149,17 @@ SKIP_OUTCOMES = ("no_free_chart", "not_reproducible", "already_had")
 
 REGISTRY: tuple[TenXChart, ...] = (
     TenXChart(
+        key="btc_etf_cum",
+        tab="BTC ETF flows",
+        exhibit="Bitcoin spot ETF cumulative inflows vs Bitcoin",
+        post_title="The Date Bitcoin ETF Selling Could Finally Run Out",
+        post_date="2026-12-18",
+        post_url="https://update.10xresearch.com/p/the-date-bitcoin-etf-selling-could-finally-run-out",
+        summary=("Cumulative net flows into US spot Bitcoin ETFs since Jan 2024 (bars, left axis) against "
+                 "the Bitcoin price (line, right axis): inflows have been slow to react to the price fall."),
+        series=("BTC",),
+    ),
+    TenXChart(
         key="btc_gold",
         tab="Bitcoin vs gold",
         exhibit="Bitcoin (LHS) vs. Gold (RHS)",
@@ -958,4 +969,30 @@ def crypto_frame(cg: pd.DataFrame, start: str | None = CRYPTO_START, spike_gap_d
           "from_peak": float(last["cap"] / df.loc[pk, "cap"] - 1) * 100,
           "spikes": sorted(spikes),
           "vol_median_30": float(df["vol"].iloc[-30:].median())}
+    return df, st
+
+
+def etf_cum_frame(flows: pd.DataFrame, btc: pd.Series, start: str = "2024-01-01") -> tuple[pd.DataFrame, dict]:
+    """Cumulative US spot Bitcoin ETF net flow (USD bn, from the first flow day) with BTC closes.
+
+    flows has date and flow columns (USD million per day, Farside). BTC is shown on flow
+    days only (US trading days)."""
+    if flows is None or flows.empty or btc is None or btc.empty:
+        return pd.DataFrame(), {}
+    f = flows[["date", "flow"]].dropna().copy()
+    f["date"] = pd.to_datetime(f["date"])
+    f = f.drop_duplicates("date", keep="last").set_index("date").sort_index()
+    f = f[f.index >= pd.Timestamp(start)]
+    if f.empty:
+        return pd.DataFrame(), {}
+    cum = f["flow"].astype(float).cumsum() / 1000.0
+    b = btc.copy()
+    b.index = pd.to_datetime(b.index)
+    df = pd.DataFrame({"cum": cum, "btc": b.reindex(cum.index)})
+    pk = df["cum"].idxmax()
+    last = df.iloc[-1]
+    btc_last = df["btc"].dropna()
+    st = {"date": df.index[-1], "cum": float(last["cum"]), "peak_date": pk, "peak": float(df.loc[pk, "cum"]),
+          "from_peak": float(last["cum"] - df.loc[pk, "cum"]),
+          "btc": float(btc_last.iloc[-1]) if len(btc_last) else float("nan")}
     return df, st
