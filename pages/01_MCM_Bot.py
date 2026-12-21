@@ -583,18 +583,21 @@ def _send_to_telegram(assets: list[str], only: set[str] | None = None) -> tuple[
     all_reasons: list[str] = []
     n_total = max(1, len(to_send))
     bar = st.progress(0.0, text=f"Sending 0/{len(to_send)}…")
-    for i, (a, cn, fig, df, text) in enumerate(to_send, start=1):
-        bar.progress(i / n_total, text=f"Sending {i}/{len(to_send)}…")
-        _has_tbl = df is not None and not getattr(df, "empty", True)
-        if fig is None and not _has_tbl and not text:
-            continue  # nothing to send (e.g. no block trades for this asset) — not a failure
-        ok, reasons = send_result_to_telegram(a, cn, fig, df, text)
-        if ok:
-            sent += 1
-        else:
-            failed += 1
-        all_reasons.extend(reasons)
-    bar.empty()
+    try:
+        for i, (a, cn, fig, df, text) in enumerate(to_send, start=1):
+            bar.progress(i / n_total, text=f"Sending {i}/{len(to_send)}…")
+            _has_tbl = df is not None and not getattr(df, "empty", True)
+            if fig is None and not _has_tbl and not text:
+                continue  # nothing to send (e.g. no block trades for this asset) — not a failure
+            ok, reasons = send_result_to_telegram(a, cn, fig, df, text)
+            if ok:
+                sent += 1
+            else:
+                failed += 1
+            all_reasons.extend(reasons)
+    finally:
+        blast.release_image_engine()
+        bar.empty()
     if sent:
         st.success(f"Sent {sent} report(s) to Telegram."
                    + (f" ({failed} failed to render/send — see detail below.)"
@@ -815,14 +818,20 @@ if _blast_step is not None:
     blast.banner(_blast_step, f"refreshing MCM Bot data for {', '.join(_auto_assets)} "
                               "and sending to Telegram…")
     with st.spinner(f"Refreshing MCM Bot commands for {', '.join(_auto_assets)}…"):
+        st.session_state.mcm_all_results = None
+        st.session_state.mcm_all_results_ts = None
         cache_lib.clear_all_caches()
-        _merged = dict(st.session_state.mcm_all_results or {})
+        _merged = {}
         run_reports(_auto_assets, _commands_needed(_only),
                     st.session_state.get("mcm_dte_days", 30),
                     merge_into=_merged)
         st.session_state.mcm_all_results = _merged
         st.session_state.mcm_all_results_ts = datetime.now(timezone.utc)
     _sent, _reasons = _send_to_telegram(_auto_assets, _only)
+    # Release all 68+ blast figures before switching to Stage 2 (Block Trades)
+    st.session_state.mcm_all_results = None
+    st.session_state.mcm_all_results_ts = None
+    _merged.clear()
     blast.finish(_blast_step, _sent, _reasons)
 
 # ---------------------------------------------------------------------------
@@ -1175,7 +1184,10 @@ if _view == _VIEW_SINGLE:
         # Caption with the asset/command that produced the result, not
         # whatever the selectboxes were changed to after clicking Run.
         _sa, _sc = st.session_state.mcm_single_meta or (asset, cmd_name)
-        _ok, _reasons = send_result_to_telegram(_sa, _sc, _fig, _df, _text)
+        try:
+            _ok, _reasons = send_result_to_telegram(_sa, _sc, _fig, _df, _text)
+        finally:
+            blast.release_image_engine()
         if _ok:
             st.success("Sent to Telegram."
                        + (f" ({len(_reasons)} piece(s) had trouble — see below.)"

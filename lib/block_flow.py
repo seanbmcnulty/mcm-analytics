@@ -633,7 +633,9 @@ def build_figs(data, hist_spot, dvol, spot, asset, venue):
 # ---------------------------------------------------------------------------
 def _render_png(fig):
     try:
-        return fig.to_image(format="png", width=1200, height=800), None
+        png = fig.to_image(format="png", width=1200, height=800)
+        fx_style.record_kaleido_render()
+        return png, None
     except Exception as e:  # kaleido / chromium problems surface here
         return None, str(e)
 
@@ -659,17 +661,20 @@ def _send_many(pairs, label, venue_title):
     ok_n = bad_n = 0
     reasons = []
     bar = st.progress(0.0) if len(pairs) > 1 else None
-    with st.spinner(f"Sending {label} to Telegram..."):
-        for i, (name, fig) in enumerate(pairs, 1):
-            ok, why = _send_chart(fig, f"{name} {venue_title} block trades")
-            ok_n += ok
-            bad_n += (not ok)
-            if why:
-                reasons.append(why)
-            if bar:
-                bar.progress(i / len(pairs))
-    if bar:
-        bar.empty()
+    try:
+        with st.spinner(f"Sending {label} to Telegram..."):
+            for i, (name, fig) in enumerate(pairs, 1):
+                ok, why = _send_chart(fig, f"{name} {venue_title} block trades")
+                ok_n += ok
+                bad_n += (not ok)
+                if why:
+                    reasons.append(why)
+                if bar:
+                    bar.progress(i / len(pairs))
+    finally:
+        fx_style.release_image_engine()
+        if bar:
+            bar.empty()
     if ok_n:
         st.success(f"Sent {ok_n} chart(s) to Telegram." + (f" ({bad_n} failed.)" if bad_n else ""))
     else:
@@ -687,31 +692,31 @@ def _send_many(pairs, label, venue_title):
 _VENUES: dict = {}
 
 
-@st.cache_data(ttl=TTL_SLOW, show_spinner=False)
+@st.cache_data(ttl=TTL_SLOW, show_spinner=False, max_entries=16)
 def _cached_listed(venue_key: str) -> list:
     """Every underlying with live options on the venue."""
     return list(_VENUES[venue_key].listed())
 
 
-@st.cache_data(ttl=TTL_MEDIUM, show_spinner=False)
+@st.cache_data(ttl=TTL_MEDIUM, show_spinner=False, max_entries=16)
 def _cached_all(venue_key: str, start_ms: int, assets: tuple):
     v = _VENUES[venue_key]
     end_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
     return v.fetch_all(start_ms, end_ms, list(assets))
 
 
-@st.cache_data(ttl=TTL_SHORT, show_spinner=False)
+@st.cache_data(ttl=TTL_SHORT, show_spinner=False, max_entries=16)
 def _cached_spot(venue_key: str, asset: str) -> float:
     return float(_VENUES[venue_key].fetch_spot(asset) or 0.0)
 
 
-@st.cache_data(ttl=TTL_MEDIUM, show_spinner=False)
+@st.cache_data(ttl=TTL_MEDIUM, show_spinner=False, max_entries=16)
 def _cached_hist(venue_key: str, asset: str, start_ms: int):
     end_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
     return _VENUES[venue_key].fetch_hist_spot(asset, start_ms, end_ms)
 
 
-@st.cache_data(ttl=TTL_MEDIUM, show_spinner=False)
+@st.cache_data(ttl=TTL_MEDIUM, show_spinner=False, max_entries=16)
 def _cached_dvol(asset: str, start_ms: int) -> pd.Series:
     """Deribit DVOL (BTC/ETH only) — reference vol overlay, not venue data."""
     if asset not in ("BTC", "ETH"):
@@ -725,7 +730,7 @@ def _cached_dvol(asset: str, start_ms: int) -> pd.Series:
     return out.set_index("timestamp")["close"].sort_index()
 
 
-@st.cache_data(ttl=TTL_MEDIUM, show_spinner=False)
+@st.cache_data(ttl=TTL_MEDIUM, show_spinner=False, max_entries=16)
 def _cached_own(venue_key: str, start_ms: int) -> dict:
     end_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
     return _VENUES[venue_key].fetch_own(start_ms, end_ms)

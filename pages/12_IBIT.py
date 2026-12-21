@@ -212,38 +212,38 @@ def _oi_bars(frame, title, color):
 # Data
 # ---------------------------------------------------------------------------
 
-@st.cache_data(ttl=TTL_SLOW, show_spinner=False)
+@st.cache_data(ttl=TTL_SLOW, show_spinner=False, max_entries=8)
 def load_ibit():
     return L.parse_cboe(L.fetch_raw("IBIT"), datetime.now(timezone.utc))
 
 
-@st.cache_data(ttl=TTL_LONG, show_spinner=False)
+@st.cache_data(ttl=TTL_LONG, show_spinner=False, max_entries=8)
 def load_deribit():
     return L.deribit_chain(datetime.now(timezone.utc))
 
 
-@st.cache_data(ttl=TTL_DAILY_EXTERNAL, show_spinner=False)
+@st.cache_data(ttl=TTL_DAILY_EXTERNAL, show_spinner=False, max_entries=8)
 def load_share_ratio():
     # iShares publishes the holdings file once a day.  The fallback inside
     # lib.ibit is used when that fetch fails, and is labelled with its date.
     return L.btc_per_share_ratio()
 
 
-@st.cache_data(ttl=TTL_SLOW, show_spinner=False)
+@st.cache_data(ttl=TTL_SLOW, show_spinner=False, max_entries=8)
 def load_ibit_history():
     # Daily closes.  Same 5-minute remote TTL as the vol snapshots so a close
     # recorded this evening shows up without waiting out an hour-long cache.
     return L.load_chain_history()
 
 
-@st.cache_data(ttl=TTL_MEDIUM, show_spinner=False)
+@st.cache_data(ttl=TTL_MEDIUM, show_spinner=False, max_entries=8)
 def load_btc_blocks(start_ms: int, end_ms: int):
     from lib.flow_summary import DERIBIT_MIN_SIZES, deribit_blocks
     return deribit_blocks(int(start_ms), int(end_ms),
                           min_sizes={"BTC": DERIBIT_MIN_SIZES["BTC"]})
 
 
-@st.cache_data(ttl=TTL_MEDIUM, show_spinner=False)
+@st.cache_data(ttl=TTL_MEDIUM, show_spinner=False, max_entries=8)
 def load_btc_comparison(session_start_ms: int, session_end_ms: int, now_ms: int):
     """Session blocks when the public tape still has them, else the last 24h.
 

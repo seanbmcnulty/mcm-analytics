@@ -286,6 +286,66 @@ def finalize(fig: go.Figure, note: str = None, legend_rows: int = 1,
     return fig
 
 
+# ---------------------------------------------------------------------------
+# Kaleido image-engine memory hygiene
+# ---------------------------------------------------------------------------
+# Kaleido 0.2.x spawns a headless Chromium tree (~300 MB cold) whose RSS
+# grows monotonically across consecutive to_image() calls (~420-450 MB over
+# a 68-chart MCM Bot blast). Recycling the engine every KALEIDO_RECYCLE_EVERY
+# renders caps Chromium peak RSS while adding only ~1 s per recycle.
+import threading as _threading
+
+KALEIDO_RECYCLE_EVERY = 15
+_kaleido_lock = _threading.Lock()
+_kaleido_renders = 0
+
+
+def trim_process_memory() -> None:
+    """Run Python GC and ask glibc to return freed heap arenas to the OS."""
+    import gc
+    gc.collect()
+    try:
+        import ctypes
+        ctypes.CDLL("libc.so.6").malloc_trim(0)
+    except Exception:   # noqa: BLE001
+        pass
+
+
+def release_image_engine() -> None:
+    """Shut down Kaleido's headless Chromium subprocess tree and trim heap.
+
+    Safe to call from any thread; never raises. The next to_image() call
+    starts a fresh Kaleido process automatically (~1 s).
+    """
+    global _kaleido_renders
+    with _kaleido_lock:
+        _kaleido_renders = 0
+        try:
+            import plotly.io as pio
+            scope = getattr(getattr(pio, "kaleido", None), "scope", None)
+            shutdown = getattr(scope, "_shutdown_kaleido", None)
+            if callable(shutdown):
+                shutdown()
+        except Exception:   # noqa: BLE001 - memory hygiene must never break a send
+            pass
+    trim_process_memory()
+
+
+def record_kaleido_render() -> bool:
+    """Count a completed Kaleido export and recycle the engine every
+    KALEIDO_RECYCLE_EVERY renders. Returns True when a recycle ran."""
+    global _kaleido_renders
+    should_recycle = False
+    with _kaleido_lock:
+        _kaleido_renders += 1
+        if KALEIDO_RECYCLE_EVERY > 0 and _kaleido_renders >= KALEIDO_RECYCLE_EVERY:
+            _kaleido_renders = 0
+            should_recycle = True
+    if should_recycle:
+        release_image_engine()
+    return should_recycle
+
+
 def fig_to_png(fig: go.Figure, width: int = 1200, height: int = 800) -> bytes:
     """Convert a Plotly figure into PNG image bytes for Telegram / downloads.
 
@@ -300,7 +360,10 @@ def fig_to_png(fig: go.Figure, width: int = 1200, height: int = 800) -> bytes:
     try:
         export = go.Figure(fig)
         apply_theme(export, "light")
-        return export.to_image(format="png", width=width, height=height)
+        png = export.to_image(format="png", width=width, height=height)
+        del export
+        record_kaleido_render()
+        return png
     except Exception as e:
         # Previously silent — a chart-image failure was indistinguishable
         # from "there was no chart." Printed so it shows up in Streamlit
@@ -435,7 +498,10 @@ def dataframe_to_table_image(df: pd.DataFrame, header_text: str = None, width: i
         if has_banner:
             _add_table_banner(fig, header_text, plot_h=height - top_margin - bottom_margin)
 
-        return fig.to_image(format="png", width=width, height=height)
+        png = fig.to_image(format="png", width=width, height=height)
+        del fig
+        record_kaleido_render()
+        return png
     except Exception as e:
         print(f"Error generating table image: {e}")
         return None

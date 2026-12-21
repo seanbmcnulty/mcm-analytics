@@ -45,7 +45,7 @@ def _tuples(datasets: dict) -> dict:
     return {k: (v.df, dict(v.source), list(v.errors)) for k, v in datasets.items()}
 
 
-@st.cache_data(ttl=600, show_spinner=False)
+@st.cache_data(ttl=600, show_spinner=False, max_entries=4)
 def _load_csv():
     """The committed CSVs of real earlier values: drawn at once, no network."""
     return _tuples(dailyshot.load_all(live=False))

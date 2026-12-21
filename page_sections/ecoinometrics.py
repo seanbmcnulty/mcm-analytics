@@ -212,7 +212,7 @@ def show(fig):
 _ECO_JOB = "eco_live"
 
 
-@st.cache_data(ttl=600, show_spinner=False)
+@st.cache_data(ttl=600, show_spinner=False, max_entries=4)
 def _etf_cached():
     return eco.fetch_etf_flows_result(live=False)
 
@@ -223,43 +223,43 @@ def _ohlc_with_spot_fallback(instrument, resolution, start_ms, end_ms):
     return get_tradingview_ohlc(instrument, resolution, start_ms, end_ms, fallback=True)
 
 
-@st.cache_data(ttl=600, show_spinner=False)
+@st.cache_data(ttl=600, show_spinner=False, max_entries=4)
 def _btc_cached():
     return eco.fetch_deribit_btc_daily(get_tradingview_ohlc, live=False)
 
 
-@st.cache_data(ttl=TTL_DAILY_EXTERNAL, show_spinner="Reading pre-2018 BTC closes…")
+@st.cache_data(ttl=TTL_DAILY_EXTERNAL, show_spinner="Reading pre-2018 BTC closes…", max_entries=4)
 def _bitstamp_cached(start: str = "2013-01-01"):
     # Committed data/bitstamp_btc_daily.csv (closed 2013-2018 history), else live Bitstamp.
     return eco.load_bitstamp_daily_result()
 
 
-@st.cache_data(ttl=600, show_spinner=False)
+@st.cache_data(ttl=600, show_spinner=False, max_entries=8)
 def _fred_cached(sid):
     return eco.fred_series_result(sid, live=False)
 
 
-@st.cache_data(ttl=TTL_DAILY_EXTERNAL, show_spinner=False)
+@st.cache_data(ttl=TTL_DAILY_EXTERNAL, show_spinner=False, max_entries=4)
 def _fed_cached():
     return eco.load_fed_tone_result()
 
 
-@st.cache_data(ttl=TTL_DAILY_EXTERNAL, show_spinner=False)
+@st.cache_data(ttl=TTL_DAILY_EXTERNAL, show_spinner=False, max_entries=4)
 def _hacks_cached():
     return eco.load_hacks_result()
 
 
-@st.cache_data(ttl=600, show_spinner=False)
+@st.cache_data(ttl=600, show_spinner=False, max_entries=4)
 def _strategy_cached():
     return strategy_8k.load_result(live=False)
 
 
-@st.cache_data(ttl=600, show_spinner=False)
+@st.cache_data(ttl=600, show_spinner=False, max_entries=4)
 def _ndx_long_cached():
     return eco_macro_btc.fetch_ndx_long_result(live=False)
 
 
-@st.cache_data(ttl=600, show_spinner=False)
+@st.cache_data(ttl=600, show_spinner=False, max_entries=4)
 def _yield_cached():
     return eco_more.fetch_yield_curve_result(live=False)
 
@@ -1492,7 +1492,7 @@ def _chart_recovery_time():
         st.error(f"The recovery-time chart could not be drawn: {type(ex).__name__}: {ex}")
 
 
-@st.cache_data(ttl=3600, show_spinner=False)
+@st.cache_data(ttl=3600, show_spinner=False, max_entries=4)
 def _fomc_dots_cached():
     """Live from federalreserve.gov, else the committed data/fomc_dots.csv: (dots, meeting, source, error)."""
     return fomc_dots.load_dots()

@@ -48,7 +48,7 @@ with st.expander("Refresh data", expanded=False):
         data_hub.clear_cache()
         st.rerun()
 
-@st.cache_data(ttl=600, show_spinner=False)
+@st.cache_data(ttl=600, show_spinner=False, max_entries=4)
 def _fred_csv(ids: tuple):
     """Committed data/macrovitals_fred.csv (real FRED values): drawn at once."""
     return data_hub.fred_frame(ids, mv.FRED_CSV, live=False, extra_csv_cols=mv.EXTRA_CSV_COLS)
@@ -98,7 +98,7 @@ def _live(ids: tuple):
 _ids = tuple(mv.fred_ids())
 _val, _state = data_hub.topup("macrovitals", lambda: _live(_ids), ttl=data_hub.TTL)
 _now = fx_style.local_now()
-@st.cache_data(ttl=600, show_spinner=False)
+@st.cache_data(ttl=600, show_spinner=False, max_entries=4)
 def _bls_csv():
     """Committed data/bls_ces_revisions.csv (real BLS values): drawn at once."""
     return data_hub.ces_revisions_frame(live=False)
@@ -117,7 +117,7 @@ if not isinstance(_bls, tuple):        # still loading, or the live thread faile
 rev_df, rev_source, rev_errors = _bls
 
 
-@st.cache_data(ttl=600, show_spinner=False)
+@st.cache_data(ttl=600, show_spinner=False, max_entries=4)
 def _census_csv():
     """Committed data/census_country_goods_imports.csv (real Census values): drawn at once."""
     return data_hub.census_country_imports_frame(live=False)
@@ -128,7 +128,7 @@ if not isinstance(_census, tuple):     # still loading, or the live thread faile
 census_df, census_source, census_errors = _census
 
 
-@st.cache_data(ttl=600, show_spinner=False)
+@st.cache_data(ttl=600, show_spinner=False, max_entries=4)
 def _iip_csv():
     """Committed data/bea_iip_positions.csv (real BEA values): drawn at once."""
     return data_hub.bea_iip_frame(live=False)

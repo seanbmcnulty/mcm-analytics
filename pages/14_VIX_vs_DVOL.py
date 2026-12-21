@@ -123,13 +123,13 @@ def _get(key):
     return _load(key, _mtime(key))
 
 
-@st.cache_data(ttl=900, show_spinner="Topping up daily VIX / DVOL…")
+@st.cache_data(ttl=900, show_spinner="Topping up daily VIX / DVOL…", max_entries=8)
 def _daily(bump: int):
     """Committed CSVs + live top-up (Deribit / Cboe / Yahoo / FRED). Falls back to the file."""
     return {k: vld.top_up(k) for k in vld.DATASETS}
 
 
-@st.cache_data(ttl=60, show_spinner=False)
+@st.cache_data(ttl=60, show_spinner=False, max_entries=8)
 def _live_dvol(asset: str, bump: int):
     """Latest Deribit DVOL print (1-minute candles, including the open minute)."""
     return vld.latest_dvol_print(asset)
@@ -173,7 +173,7 @@ with st.expander("🔄 Data sources and refresh", expanded=False):
         asof = f", latest {r.as_of:%d %b %Y}" if r.as_of is not None else ""
         st.markdown(f"- {tag} {r.message}{asof} ({r.source})")
 
-@st.cache_data(ttl=900, show_spinner="Topping up intraday VIX / DVOL…")
+@st.cache_data(ttl=900, show_spinner="Topping up intraday VIX / DVOL…", max_entries=8)
 def _intraday(kind: str, mtime: float, bump: int):
     """Committed CSV + live top-up (Yahoo / Deribit). Falls back to the file."""
     return vld.refresh_intraday(kind, write=True)

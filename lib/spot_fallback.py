@@ -449,6 +449,9 @@ def _ohlc_window(instrument: str, resolution, start_ms: int, end_ms: int, get=No
             record_error(f"no {res} spot candles from Bitstamp/Coinbase/Kraken")
     with _lock:
         _cache[key] = (now, bars.copy() if bars is not None else None)
+        if len(_cache) > 32:
+            for k in sorted(_cache, key=lambda k: _cache[k][0])[:len(_cache) - 24]:
+                _cache.pop(k, None)
         if source:
             _last["source"] = source
         _last["at"] = now

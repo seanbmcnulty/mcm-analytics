@@ -57,7 +57,7 @@ with st.sidebar:
 
 # Plain tuples, not tenx.Prices: the module is reloaded every run, and pickling an
 # instance of a class that was just replaced would fail.
-@st.cache_data(ttl=600, show_spinner=False)
+@st.cache_data(ttl=600, show_spinner=False, max_entries=4)
 def _prices_csv():
     """Committed data/tenx_prices.csv (real Yahoo closes): drawn at once."""
     pr = tenx.load_prices(live=False)

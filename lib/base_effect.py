@@ -639,7 +639,7 @@ try:
     from lib.constants import TTL_DAILY_EXTERNAL
 
     # Daily closes only, so the once-a-day tier; the IV load underneath has its own TTL too.
-    @st.cache_data(ttl=TTL_DAILY_EXTERNAL, show_spinner=False)
+    @st.cache_data(ttl=TTL_DAILY_EXTERNAL, show_spinner=False, max_entries=8)
     def cached_analysis(asset: str) -> dict:
         iv, spot, source = _load_inputs(asset)
         long = None
@@ -654,7 +654,7 @@ try:
         res["source"] = source
         return res
 
-    @st.cache_data(ttl=120, show_spinner=False)   # TTL_LONG tier: full option chain
+    @st.cache_data(ttl=120, show_spinner=False, max_entries=8)   # TTL_LONG tier: full option chain
     def cached_rr_inputs(asset: str) -> dict:
         """Live option vols by DTE, the raw chain for smiles, and recorded surface snapshots."""
         from lib import surface, history

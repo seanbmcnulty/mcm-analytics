@@ -216,7 +216,7 @@ if _auto_pipeline_active:
 # ---------------------------------------------------------------------------
 # API Fetching Helpers
 # ---------------------------------------------------------------------------
-@st.cache_data(ttl=TTL_SHORT, show_spinner=False)
+@st.cache_data(ttl=TTL_SHORT, show_spinner=False, max_entries=16)
 def get_current_spot(asset: str) -> float:
     """Spot via lib.deribit shared cache (not a page-local requests.get)."""
     index_map = {
@@ -255,7 +255,7 @@ _tape_lock = threading.Lock()
 _tape_used: dict = {}     # currency -> recorded_at of the tape the page is showing
 
 
-@st.cache_data(ttl=TTL_MEDIUM, show_spinner=False)
+@st.cache_data(ttl=TTL_MEDIUM, show_spinner=False, max_entries=16)
 def fetch_trades_by_currency(currency: str, start_dt_utc: datetime) -> pd.DataFrame:
     """Fetch+parse the raw trades feed for one Deribit currency (BTC/ETH/USDC).
 
@@ -355,7 +355,7 @@ def fetch_public_trades(asset: str, start_dt_utc: datetime) -> pd.DataFrame:
 
     return df.reset_index(drop=True) if not df.empty else df
 
-@st.cache_data(ttl=TTL_MEDIUM, show_spinner=False)
+@st.cache_data(ttl=TTL_MEDIUM, show_spinner=False, max_entries=16)
 def fetch_historical_spot(asset: str, start_dt_utc: datetime) -> pd.DataFrame:
     """Perp OHLC via lib.deribit.get_tradingview_ohlc (shared cache)."""
     perp_map = {
@@ -375,7 +375,7 @@ def fetch_historical_spot(asset: str, start_dt_utc: datetime) -> pd.DataFrame:
     ts = pd.to_datetime(ohlc["timestamp"], utc=True).dt.tz_convert(SGT)
     return pd.DataFrame({"timestamp": ts, "close": ohlc["close"].values})
 
-@st.cache_data(ttl=TTL_MEDIUM, show_spinner=False)
+@st.cache_data(ttl=TTL_MEDIUM, show_spinner=False, max_entries=16)
 def fetch_dvol(asset: str, start_dt_utc: datetime) -> pd.Series:
     """DVOL via lib.deribit.get_dvol (shared cache). BTC/ETH only."""
     if asset not in ["BTC", "ETH"]:
@@ -1293,7 +1293,9 @@ def _render_png_with_reason(fig):
     without leaving the app. Surfacing it directly in the failure reason
     saves that round trip."""
     try:
-        return fig.to_image(format="png", width=1200, height=800), None
+        png = fig.to_image(format="png", width=1200, height=800)
+        fx_style.record_kaleido_render()
+        return png, None
     except Exception as e:
         return None, str(e)
 
@@ -1332,19 +1334,22 @@ def _send_many_to_telegram(fig_label_pairs: list, label: str) -> tuple[int, list
     total_sent = total_failed = 0
     all_reasons: list = []
     progress = st.progress(0.0) if len(fig_label_pairs) > 1 else None
-    with st.spinner(f"Sending {label} to Telegram..."):
-        for i, (clean_name, fig) in enumerate(fig_label_pairs, start=1):
-            ok, reason = _send_chart_to_telegram(fig, f"{clean_name} block trades")
-            if ok:
-                total_sent += 1
-            else:
-                total_failed += 1
-                if reason:
-                    all_reasons.append(reason)
-            if progress:
-                progress.progress(i / len(fig_label_pairs))
-    if progress:
-        progress.empty()
+    try:
+        with st.spinner(f"Sending {label} to Telegram..."):
+            for i, (clean_name, fig) in enumerate(fig_label_pairs, start=1):
+                ok, reason = _send_chart_to_telegram(fig, f"{clean_name} block trades")
+                if ok:
+                    total_sent += 1
+                else:
+                    total_failed += 1
+                    if reason:
+                        all_reasons.append(reason)
+                if progress:
+                    progress.progress(i / len(fig_label_pairs))
+    finally:
+        blast.release_image_engine()
+        if progress:
+            progress.empty()
     if total_sent:
         st.success(f"Sent {total_sent} chart(s) to Telegram."
                    + (f" ({total_failed} failed — see detail below.)" if total_failed else ""))
@@ -1625,6 +1630,8 @@ if _auto_pipeline_active:
     _pairs = [(a.replace('_USDC', ''), fig) for a in _bt_assets
               for k, fig in zip(BLAST_CHART_KEYS, asset_figs_dict[a]) if k in _want]
     _sent, _reasons = _send_many_to_telegram(_pairs, ", ".join(a.replace('_USDC', '') for a in _bt_assets))
+    asset_figs_dict.clear()
+    _pairs.clear()
     blast.finish(_blast_step, _sent, _reasons)
 
 # ---------------------------------------------------------------------------

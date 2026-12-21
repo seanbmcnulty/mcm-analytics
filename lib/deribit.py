@@ -569,9 +569,9 @@ def _cache_set(key: str, value: Any):
     with _cache_lock:
         _cache[key] = (time.time(), value)
         # Prune if too large (simple LRU-ish: drop oldest 25%)
-        if len(_cache) > 500:
+        if len(_cache) > 200:
             sorted_keys = sorted(_cache, key=lambda k: _cache[k][0])
-            for k in sorted_keys[:125]:
+            for k in sorted_keys[:len(_cache) - 150]:
                 del _cache[k]
 
 
