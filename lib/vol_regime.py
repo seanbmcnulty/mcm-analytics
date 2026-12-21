@@ -390,22 +390,22 @@ def fetch_live_dvol(asset: str):
 try:
     import streamlit as st
 
-    @st.cache_data(ttl=DATA_CACHE_TTL, show_spinner="Topping up DVOL…")
+    @st.cache_data(ttl=DATA_CACHE_TTL, show_spinner="Topping up DVOL…", max_entries=8)
     def load_iv(asset: str) -> tuple[pd.Series, str]:
         return _load_iv(asset)
 
-    @st.cache_data(ttl=DATA_CACHE_TTL, show_spinner=False)
+    @st.cache_data(ttl=DATA_CACHE_TTL, show_spinner=False, max_entries=8)
     def load_close(asset: str, days: int) -> pd.Series | None:
         try:
             return _load_close(asset, days)
         except Exception:
             return None
 
-    @st.cache_data(ttl=LIVE_CACHE_TTL, show_spinner=False)
+    @st.cache_data(ttl=LIVE_CACHE_TTL, show_spinner=False, max_entries=8)
     def cached_live_dvol(asset: str, bump: int = 0):
         return fetch_live_dvol(asset)
 
-    @st.cache_data(ttl=DATA_CACHE_TTL, show_spinner="Fitting regime models…")
+    @st.cache_data(ttl=DATA_CACHE_TTL, show_spinner="Fitting regime models…", max_entries=8)
     def cached_analysis(asset: str, window_label: str) -> dict:
         """Fit on the topped-up daily DVOL (finished candles only). 15-min cache."""
         iv, source = load_iv(asset)
@@ -417,7 +417,7 @@ try:
         res["has_prices"] = close is not None
         return res
 
-    @st.cache_data(ttl=DATA_CACHE_TTL, show_spinner=False)
+    @st.cache_data(ttl=DATA_CACHE_TTL, show_spinner=False, max_entries=8)
     def cached_threshold_path(asset: str, window_label: str) -> pd.DataFrame:
         iv, _ = load_iv(asset)
         return threshold_path(iv, FIT_WINDOWS.get(window_label, FIT_WINDOWS[DEFAULT_WINDOW]))

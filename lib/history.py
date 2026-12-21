@@ -906,7 +906,14 @@ def dvol_fine(asset: str, hours: int = 24) -> pd.Series | None:
                 s = s * 100.0
             s = s.resample(INTRADAY_STEP).mean().dropna()
             out = s if len(s) >= 4 else None
-    _DVOL_FINE_CACHE[key] = (time.time(), out)
+    now = time.time()
+    _DVOL_FINE_CACHE[key] = (now, out)
+    if len(_DVOL_FINE_CACHE) > 16:
+        for k in [k for k, (ts, _) in _DVOL_FINE_CACHE.items() if now - ts >= _DVOL_FINE_TTL]:
+            _DVOL_FINE_CACHE.pop(k, None)
+        if len(_DVOL_FINE_CACHE) > 16:
+            for k in sorted(_DVOL_FINE_CACHE, key=lambda k: _DVOL_FINE_CACHE[k][0])[:len(_DVOL_FINE_CACHE) - 12]:
+                _DVOL_FINE_CACHE.pop(k, None)
     return out
 
 
@@ -997,7 +1004,14 @@ def level_driver(asset: str, days: int = 90) -> tuple[pd.Series | None, str]:
         return hit[1]
 
     result = _compute_level_driver(asset, days)
-    _DRIVER_CACHE[key] = (time.time(), result)
+    now = time.time()
+    _DRIVER_CACHE[key] = (now, result)
+    if len(_DRIVER_CACHE) > 16:
+        for k in [k for k, (ts, _) in _DRIVER_CACHE.items() if now - ts >= _DRIVER_TTL]:
+            _DRIVER_CACHE.pop(k, None)
+        if len(_DRIVER_CACHE) > 16:
+            for k in sorted(_DRIVER_CACHE, key=lambda k: _DRIVER_CACHE[k][0])[:len(_DRIVER_CACHE) - 12]:
+                _DRIVER_CACHE.pop(k, None)
     return result
 
 

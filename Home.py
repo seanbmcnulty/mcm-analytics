@@ -395,7 +395,7 @@ from lib import flow_summary
 from lib.constants import TTL_MEDIUM
 
 
-@st.cache_data(ttl=TTL_MEDIUM, show_spinner=False)
+@st.cache_data(ttl=TTL_MEDIUM, show_spinner=False, max_entries=4)
 def _flow_payloads(start_ms: int):
     return flow_summary.collect(start_ms)
 

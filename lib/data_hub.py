@@ -132,9 +132,21 @@ def _store_get(key, ttl: float):
     return None
 
 
+_STORE_MAX_ENTRIES = 160
+
+
 def _store_put(key, value) -> None:
+    now = time.time()
     with _STORE_LOCK:
-        _STORE[key] = (time.time(), value)
+        _STORE[key] = (now, value)
+        if len(_STORE) > _STORE_MAX_ENTRIES:
+            expired = [k for k, (ts, _) in _STORE.items() if now - ts >= TTL]
+            for k in expired:
+                _STORE.pop(k, None)
+            if len(_STORE) > _STORE_MAX_ENTRIES:
+                oldest = sorted(_STORE, key=lambda k: _STORE[k][0])
+                for k in oldest[:len(_STORE) - int(_STORE_MAX_ENTRIES * 0.75)]:
+                    _STORE.pop(k, None)
 
 
 def store_clear() -> None:
@@ -929,7 +941,7 @@ def census_country_imports_frame(live: bool = True, get=None, data_dir: Path | N
 
 
 # ------------------------------------------------------------ cached (1 h)
-@st.cache_data(ttl=TTL, show_spinner=False)
+@st.cache_data(ttl=TTL, max_entries=64, show_spinner=False)
 def fred_series(sid: str) -> pd.Series:
     """One FRED series (live only; raises on failure)."""
     got, errors = fred_many([sid])
@@ -938,7 +950,7 @@ def fred_series(sid: str) -> pd.Series:
     return got[sid]
 
 
-@st.cache_data(ttl=TTL, show_spinner=False)
+@st.cache_data(ttl=TTL, max_entries=16, show_spinner=False)
 def fred_frame(ids, fallback_csv: str | None = None, live: bool = True, extra_csv_cols: tuple = ()):
     """(DataFrame, {id: source}, [errors]) for ``ids``: live FRED (batched, shared
     store) when ``live``, with ``fallback_csv`` (a wide CSV under ``data/`` of real
@@ -967,7 +979,7 @@ def fred_series_many(ids: tuple, fallback_csv: str | None = None):
     return fred_frame(ids, fallback_csv)
 
 
-@st.cache_data(ttl=TTL, show_spinner=False)
+@st.cache_data(ttl=TTL, max_entries=64, show_spinner=False)
 def yahoo_close(symbol: str) -> pd.Series:
     got, errors = yahoo_many([symbol])
     if symbol not in got:
@@ -975,7 +987,7 @@ def yahoo_close(symbol: str) -> pd.Series:
     return got[symbol]
 
 
-@st.cache_data(ttl=TTL, show_spinner=False)
+@st.cache_data(ttl=TTL, max_entries=4, show_spinner=False)
 def kalshi_fed_events() -> list[dict]:
     return fetch_kalshi_fed_events()
 
@@ -1025,6 +1037,25 @@ FAIL_RETRY_S = 300.0      # after a failed job, wait before trying live again
 _JOBS: dict = globals().setdefault("_JOBS", {})
 _JOBS_LOCK: threading.Lock = globals().setdefault("_JOBS_LOCK", threading.Lock())
 _JOB_GEN: list = globals().setdefault("_JOB_GEN", [0])
+_JOBS_MAX_ENTRIES = 16
+
+
+def _prune_stale_jobs_locked(now: float) -> None:
+    """Drop expired finished job payloads so idle pages don't pin DataFrames forever."""
+    for jname in list(_JOBS):
+        j = _JOBS.get(jname) or {}
+        if j.get("running"):
+            continue
+        ok_at = j.get("ok_at", 0)
+        if j.get("value") is not None and now - ok_at >= 2 * TTL:
+            j["value"] = None
+    if len(_JOBS) > _JOBS_MAX_ENTRIES:
+        idle = sorted(
+            (n for n, j in _JOBS.items() if not j.get("running")),
+            key=lambda n: (_JOBS[n].get("ok_at") or _JOBS[n].get("finished") or 0),
+        )
+        for n in idle[:max(0, len(_JOBS) - _JOBS_MAX_ENTRIES)]:
+            _JOBS.pop(n, None)
 
 
 def clear_jobs(names=None) -> None:
@@ -1059,6 +1090,7 @@ def _run_job(name: str, fn, gen: int) -> None:
         job.update(running=False, finished=time.time(), seconds=time.time() - t0, error=error)
         if error is None:
             job["value"], job["ok_at"] = value, time.time()
+        _prune_stale_jobs_locked(time.time())
 
 
 def topup(name: str, fn, ttl: float = TTL, wait: bool = False):

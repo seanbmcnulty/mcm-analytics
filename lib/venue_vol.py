@@ -211,7 +211,7 @@ def render() -> None:
     import streamlit as st
     from lib.constants import TTL_LONG
 
-    @st.cache_data(ttl=TTL_LONG, show_spinner=False)
+    @st.cache_data(ttl=TTL_LONG, show_spinner=False, max_entries=16)
     def _load(asset: str):
         now = datetime.now(UTC)
         o, ometa = okx_chain(asset, now)

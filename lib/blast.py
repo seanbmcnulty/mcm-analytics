@@ -490,6 +490,7 @@ def start(items, assets) -> str | None:
         "log": [],
         "started": _now().isoformat(),
     }
+    reclaim_memory_for_blast()
     st.session_state[FLAG] = steps[0]
     st.session_state[STARTED] = _now()
     return PAGES[steps[0].split(":")[0]].path
@@ -574,27 +575,23 @@ def banner(step: Step, what: str = "") -> None:
 
 
 def release_image_engine() -> None:
-    """Shut down Kaleido's headless Chromium once a blast step has sent its charts.
+    """Shut down Kaleido's headless Chromium once a blast step has sent its charts."""
+    from lib import fx_style
+    fx_style.release_image_engine()
 
-    Kaleido keeps its Chromium subprocess (several processes, ~170-300 MB) alive
-    for the life of the app after the first fig.to_image() call. Left running
-    after the Home chart blast, that pushed the app over Streamlit Community
-    Cloud's memory limit when MCM Macro Charts was opened afterwards (17 Dec
-    2026). The next export starts it again (about a second). Never raises.
-    """
-    import gc
+
+def reclaim_memory_for_blast() -> None:
+    """Drop idle macro/page caches and trim heap before a chart blast spawns
+    Kaleido's Chromium (~300 MB). CSV-backed pages reload cheaply on next visit."""
     try:
-        import plotly.io as pio
-        scope = getattr(getattr(pio, "kaleido", None), "scope", None)
-        shutdown = getattr(scope, "_shutdown_kaleido", None)
-        if callable(shutdown):
-            shutdown()
-    except Exception:   # noqa: BLE001 - memory hygiene must never break a blast
+        from lib import data_hub
+        data_hub.store_clear()
+        data_hub.clear_jobs()
+    except Exception:   # noqa: BLE001
         pass
-    gc.collect()
-    try:                # hand freed heap back to the OS (Linux / glibc)
-        import ctypes
-        ctypes.CDLL("libc.so.6").malloc_trim(0)
+    try:
+        from lib import fx_style
+        fx_style.trim_process_memory()
     except Exception:   # noqa: BLE001
         pass
 
@@ -733,18 +730,25 @@ def send_figs(pairs, light_theme: bool = True) -> tuple[int, list[str]]:
     styled (Ecoinometrics charts carry their own look)."""
     from lib import fx_style, telegram
     sent, failed = 0, []
-    for fig, caption in pairs:
-        if fig is None:
-            continue
-        png = None
-        try:
-            png = fx_style.fig_to_png(fig) if light_theme else fig.to_image(format="png", width=1200, height=800)
-        except Exception:
+    try:
+        for fig, caption in pairs:
+            if fig is None:
+                continue
             png = None
-        if png is None:
-            failed.append(f"{caption} (render)")
-        elif telegram.send_photo(png, caption[:1024]):
-            sent += 1
-        else:
-            failed.append(f"{caption} (send)")
+            try:
+                if light_theme:
+                    png = fx_style.fig_to_png(fig)
+                else:
+                    png = fig.to_image(format="png", width=1200, height=800)
+                    fx_style.record_kaleido_render()
+            except Exception:
+                png = None
+            if png is None:
+                failed.append(f"{caption} (render)")
+            elif telegram.send_photo(png, caption[:1024]):
+                sent += 1
+            else:
+                failed.append(f"{caption} (send)")
+    finally:
+        release_image_engine()
     return sent, failed

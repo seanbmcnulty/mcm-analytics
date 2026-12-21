@@ -166,12 +166,12 @@ if not horizons:
 # Data fetching
 # ---------------------------------------------------------------------------
 
-@st.cache_data(show_spinner="Fetching Fear & Greed Index history...", ttl=TTL_DAILY_EXTERNAL)
+@st.cache_data(show_spinner="Fetching Fear & Greed Index history...", ttl=TTL_DAILY_EXTERNAL, max_entries=4)
 def fetch_fng() -> pd.DataFrame | None:
     return fng.get_fng_history(limit=0)
 
 
-@st.cache_data(show_spinner="Fetching perpetual OHLC...", ttl=TTL_SLOW)
+@st.cache_data(show_spinner="Fetching perpetual OHLC...", ttl=TTL_SLOW, max_entries=8)
 def fetch_price(asset: str, days: int) -> tuple[pd.DataFrame | None, str | None, str | None]:
     """``(daily closes, fallback source note or None, error)``.
 

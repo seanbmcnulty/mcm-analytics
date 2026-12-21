@@ -323,6 +323,19 @@ class FetchResult:
     resolved_symbol: str
 
 
+_SESSION_CACHE_MAX_ENTRIES = 16
+
+
+def _prune_session_dict(d: Dict[str, Any], max_entries: int = _SESSION_CACHE_MAX_ENTRIES) -> None:
+    """Keep session-state kline caches bounded across asset/lookback switches."""
+    while len(d) > max_entries:
+        oldest_key = min(
+            d,
+            key=lambda k: (d[k].get("ts") or getattr(d[k].get("fetched_at"), "timestamp", lambda: 0.0)()),
+        )
+        d.pop(oldest_key, None)
+
+
 def _snapshots() -> Dict[str, Any]:
     if _SNAP_KEY not in st.session_state:
         st.session_state[_SNAP_KEY] = {}
@@ -427,6 +440,8 @@ def load_klines_for_intervals(
                 "df": df.copy(), "ts": time.time(), "from_cache_fallback": False,
                 "error_message": None, "fetched_at_utc": now_utc,
             }
+            _prune_session_dict(snaps)
+            _prune_session_dict(ui_cache)
         except Exception as e:
             prev = snaps.get(key)
             if prev and isinstance(prev.get("df"), pd.DataFrame) and not prev["df"].empty:

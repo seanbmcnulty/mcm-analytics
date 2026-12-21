@@ -73,6 +73,11 @@ def clear_all_caches() -> None:
         data_hub.clear_cache()
     except Exception:
         pass
+    try:
+        from lib import fx_style
+        fx_style.trim_process_memory()
+    except Exception:
+        pass
 
 
 

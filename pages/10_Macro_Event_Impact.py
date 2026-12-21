@@ -500,7 +500,7 @@ def chart_event_timeline_candles(daily_ohlc: pd.DataFrame | None, events: pd.Dat
 # DATA ORCHESTRATION
 # ============================================================================
 
-@st.cache_data(ttl=900, show_spinner="Topping up macro event calendar…")
+@st.cache_data(ttl=900, show_spinner="Topping up macro event calendar…", max_entries=4)
 def _load_calendar_bundle():
     """Bundled CSV plus a 15-minute live top-up of actuals and consensus.
 
@@ -533,7 +533,7 @@ def _event_key(date_str: str, event: str) -> str:
 
 
 
-@st.cache_data(ttl=3600, show_spinner=False)
+@st.cache_data(ttl=3600, show_spinner=False, max_entries=8)
 def _scored_calendar() -> pd.DataFrame:
     """Full calendar + surprise z-scores, computed once and reused by every
     selection/caching layer below (so a change in which events are *picked*
@@ -567,7 +567,7 @@ def _events_by_keys(event_keys: tuple[str, ...]) -> pd.DataFrame:
     return scored[scored["_key"].isin(event_keys)].sort_values("date")
 
 
-@st.cache_data(ttl=300, show_spinner=False)
+@st.cache_data(ttl=300, show_spinner=False, max_entries=16)
 def build_impact_table_cached(asset: str, event_keys: tuple[str, ...], timeframe: str,
                                window_minutes: int, window_before_h: int, window_after_h: int) -> pd.DataFrame:
     events = _events_by_keys(event_keys)
@@ -576,7 +576,7 @@ def build_impact_table_cached(asset: str, event_keys: tuple[str, ...], timeframe
     return macro.build_impact_table(events, asset, timeframe, window_minutes, window_before_h, window_after_h)
 
 
-@st.cache_data(ttl=1800, show_spinner=False)
+@st.cache_data(ttl=1800, show_spinner=False, max_entries=16)
 def scenario_impact_cached(asset: str, event_type: str, timeframe: str,
                             window_minutes: int, window_before_h: int, window_after_h: int) -> pd.DataFrame:
     """Impact table for EVERY past event of a single type -- deliberately
@@ -589,7 +589,7 @@ def scenario_impact_cached(asset: str, event_type: str, timeframe: str,
     return macro.build_impact_table(events, asset, timeframe, window_minutes, window_before_h, window_after_h)
 
 
-@st.cache_data(ttl=300, show_spinner=False)
+@st.cache_data(ttl=300, show_spinner=False, max_entries=16)
 def fetch_ohlc_by_event_cached(asset: str, event_keys: tuple[str, ...], window_before_h: int, window_after_h: int) -> dict:
     """Per-event OHLC for the spider/Bloomberg-reaction charts, keyed by
     release_time_utc. Reuses macro.fetch_event_ohlc's own cache — calling
