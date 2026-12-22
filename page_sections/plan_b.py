@@ -11,7 +11,6 @@ Data: CoinMetrics Community from the committed data/btc_onchain_coinmetrics.csv 
 the Bitcoin On-Chain page, partial days dropped) and Yahoo weekly closes from the committed
 data/plan_b_cross_asset.csv, topped up live in the background. A cold load draws every chart at once.
 """
-import importlib
 import sys
 from pathlib import Path
 
@@ -20,7 +19,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import pandas as pd
 import streamlit as st
 
-from lib import module_guard
+from lib import freshness, module_guard
 from lib import data_hub
 from lib import btc_onchain as oc
 from lib import plan_b as pb
@@ -28,9 +27,7 @@ from lib import plan_b_charts as pbc
 from lib.constants import TTL_DAILY_EXTERNAL
 
 module_guard.ensure(module_guard.hub_spec())   # shared fetch layer first (stale-module guard)
-importlib.reload(oc)
-importlib.reload(pb)
-importlib.reload(pbc)
+freshness.reload_if_changed(oc, pb, pbc)
 
 st.caption("Our own versions of the Bitcoin charts PlanB (@100trillionUSD) posts on X, rebuilt from free public data: "
            "CoinMetrics Community (price, supply, market cap, realized price; saved in the app and topped up live) and "

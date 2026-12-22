@@ -57,6 +57,8 @@ network. Call ``clear_cache()`` (the "Refresh data" button) to drop all of them.
 from __future__ import annotations
 
 import concurrent.futures as cf
+import ctypes
+import gc
 import io
 import os
 import re
@@ -132,7 +134,7 @@ def _store_get(key, ttl: float):
     return None
 
 
-_STORE_MAX_ENTRIES = 160
+_STORE_MAX_ENTRIES = 80
 
 
 def _store_put(key, value) -> None:
@@ -1038,10 +1040,31 @@ _JOBS: dict = globals().setdefault("_JOBS", {})
 _JOBS_LOCK: threading.Lock = globals().setdefault("_JOBS_LOCK", threading.Lock())
 _JOB_GEN: list = globals().setdefault("_JOB_GEN", [0])
 _JOBS_MAX_ENTRIES = 16
+_JOBS_MAX_LIVE_PAYLOADS = 4
+_LIBC_TRIM: list = globals().setdefault("_LIBC_TRIM", [])
+
+
+def reclaim_memory() -> bool:
+    """Collect cyclic garbage and return freed Linux glibc heap arenas to the OS.
+
+    Multi-threaded background top-ups and Plotly chart renders leave fragmented
+    glibc per-thread malloc arenas in RSS on Linux containers (~1 GB Streamlit
+    Cloud limit). Best-effort and safe to call on any platform.
+    """
+    gc.collect()
+    try:
+        if not _LIBC_TRIM:
+            libc = ctypes.CDLL("libc.so.6")
+            libc.malloc_trim.argtypes = [ctypes.c_size_t]
+            libc.malloc_trim.restype = ctypes.c_int
+            _LIBC_TRIM.append(libc.malloc_trim)
+        return bool(_LIBC_TRIM[0](0))
+    except Exception:
+        return False
 
 
 def _prune_stale_jobs_locked(now: float) -> None:
-    """Drop expired finished job payloads so idle pages don't pin DataFrames forever."""
+    """Drop expired and least-recently-used idle job payloads so pages don't pin DataFrames forever."""
     for jname in list(_JOBS):
         j = _JOBS.get(jname) or {}
         if j.get("running"):
@@ -1049,10 +1072,17 @@ def _prune_stale_jobs_locked(now: float) -> None:
         ok_at = j.get("ok_at", 0)
         if j.get("value") is not None and now - ok_at >= 2 * TTL:
             j["value"] = None
+    # Keep at most _JOBS_MAX_LIVE_PAYLOADS idle jobs holding live DataFrame payloads (LRU).
+    live_idle = sorted(
+        (n for n, j in _JOBS.items() if not j.get("running") and j.get("value") is not None),
+        key=lambda n: (_JOBS[n].get("last_used") or _JOBS[n].get("ok_at") or _JOBS[n].get("finished") or 0),
+    )
+    for n in live_idle[:max(0, len(live_idle) - _JOBS_MAX_LIVE_PAYLOADS)]:
+        _JOBS[n]["value"] = None
     if len(_JOBS) > _JOBS_MAX_ENTRIES:
         idle = sorted(
             (n for n, j in _JOBS.items() if not j.get("running")),
-            key=lambda n: (_JOBS[n].get("ok_at") or _JOBS[n].get("finished") or 0),
+            key=lambda n: (_JOBS[n].get("last_used") or _JOBS[n].get("ok_at") or _JOBS[n].get("finished") or 0),
         )
         for n in idle[:max(0, len(_JOBS) - _JOBS_MAX_ENTRIES)]:
             _JOBS.pop(n, None)
@@ -1089,8 +1119,10 @@ def _run_job(name: str, fn, gen: int) -> None:
         job = _JOBS.setdefault(name, {})
         job.update(running=False, finished=time.time(), seconds=time.time() - t0, error=error)
         if error is None:
-            job["value"], job["ok_at"] = value, time.time()
+            now_done = time.time()
+            job["value"], job["ok_at"], job["last_used"] = value, now_done, now_done
         _prune_stale_jobs_locked(time.time())
+    reclaim_memory()
 
 
 def topup(name: str, fn, ttl: float = TTL, wait: bool = False):
@@ -1107,6 +1139,7 @@ def topup(name: str, fn, ttl: float = TTL, wait: bool = False):
         job = _JOBS.get(name) or {}
         value = job.get("value")
         if value is not None and now - job.get("ok_at", 0) < ttl:
+            job["last_used"] = now
             return value, "fresh"
         if job.get("running") and not wait:
             return value, "running"

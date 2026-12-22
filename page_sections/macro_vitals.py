@@ -9,7 +9,6 @@ public FOMC markets), through the shared client in lib/data_hub.py, with the
 committed data/macrovitals_fred.csv (real FRED values) for when FRED is not
 reachable. Chart list and maths: lib/macro_vitals.py; figures: lib/macro_vitals_charts.py.
 """
-import importlib
 import sys
 import threading
 from pathlib import Path
@@ -27,10 +26,9 @@ from lib import macro_vitals_charts as mvc
 # Streamlit Cloud keeps lib modules in sys.modules across commits; reload so a
 # chart-list change shows up without a reboot (chart list first). lib.data_hub
 # is not reloaded here: it holds the app-wide fetch store and top-up jobs.
-from lib import module_guard
+from lib import freshness, module_guard
 module_guard.ensure(module_guard.hub_spec())   # data_hub reloads only when stale (keeps its store)
-for _m in (mv, mvc):
-    importlib.reload(_m)
+freshness.reload_if_changed(mv, mvc)
 
 # Section script run by its own sidebar page (17 Dec 2026 split; before that a part of
 # the combined MCM Macro Charts page). The page sets the page config and draws the heading.
@@ -48,7 +46,7 @@ with st.expander("Refresh data", expanded=False):
         data_hub.clear_cache()
         st.rerun()
 
-@st.cache_data(ttl=600, show_spinner=False, max_entries=4)
+@st.cache_data(ttl=300, show_spinner=False, max_entries=1)
 def _fred_csv(ids: tuple):
     """Committed data/macrovitals_fred.csv (real FRED values): drawn at once."""
     return data_hub.fred_frame(ids, mv.FRED_CSV, live=False, extra_csv_cols=mv.EXTRA_CSV_COLS)
@@ -98,7 +96,7 @@ def _live(ids: tuple):
 _ids = tuple(mv.fred_ids())
 _val, _state = data_hub.topup("macrovitals", lambda: _live(_ids), ttl=data_hub.TTL)
 _now = fx_style.local_now()
-@st.cache_data(ttl=600, show_spinner=False, max_entries=4)
+@st.cache_data(ttl=300, show_spinner=False, max_entries=1)
 def _bls_csv():
     """Committed data/bls_ces_revisions.csv (real BLS values): drawn at once."""
     return data_hub.ces_revisions_frame(live=False)
@@ -107,6 +105,7 @@ def _bls_csv():
 _bls = None
 _census = None
 if _val is not None:
+    _fred_csv.clear()
     (df, source, fred_errors), kalshi_got, _fetched, *_rest = _val
     _bls = _rest[0] if _rest else None
     _census = _rest[1] if len(_rest) > 1 else None
@@ -117,7 +116,7 @@ if not isinstance(_bls, tuple):        # still loading, or the live thread faile
 rev_df, rev_source, rev_errors = _bls
 
 
-@st.cache_data(ttl=600, show_spinner=False, max_entries=4)
+@st.cache_data(ttl=300, show_spinner=False, max_entries=1)
 def _census_csv():
     """Committed data/census_country_goods_imports.csv (real Census values): drawn at once."""
     return data_hub.census_country_imports_frame(live=False)
@@ -128,7 +127,7 @@ if not isinstance(_census, tuple):     # still loading, or the live thread faile
 census_df, census_source, census_errors = _census
 
 
-@st.cache_data(ttl=600, show_spinner=False, max_entries=4)
+@st.cache_data(ttl=300, show_spinner=False, max_entries=1)
 def _iip_csv():
     """Committed data/bea_iip_positions.csv (real BEA values): drawn at once."""
     return data_hub.bea_iip_frame(live=False)

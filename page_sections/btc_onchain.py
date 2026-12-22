@@ -18,7 +18,6 @@ cohort series, 9 requests) come from ONE shared job refreshed at most once every
 the free tier's 10 requests an hour and 15 a day per IP. If BGeometrics is rate-limited the charts
 still draw whatever is available and say what is missing.
 """
-import importlib
 import sys
 from pathlib import Path
 
@@ -26,15 +25,14 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import streamlit as st
 
-from lib import module_guard
+from lib import freshness, module_guard
 from lib import data_hub
 from lib import btc_onchain as oc
 from lib import btc_onchain_charts as occ
 from lib.constants import TTL_DAILY_EXTERNAL
 
 module_guard.ensure(module_guard.hub_spec())   # shared fetch layer first (stale-module guard)
-importlib.reload(oc)
-importlib.reload(occ)
+freshness.reload_if_changed(oc, occ)
 
 st.caption("Our own Bitcoin on-chain charts from free public data: CoinMetrics Community (price, MVRV, market cap, "
            "supply, issuance, exchange balances and flows, hashrate; saved in the app and topped up live), "

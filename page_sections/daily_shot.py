@@ -15,7 +15,6 @@ Ecoinometrics chart are gone (lib/dailyshot.DUPLICATES names each and the copy
 kept). Chart list, loaders and maths: lib/dailyshot.py; figures:
 lib/dailyshot_charts.py.
 """
-import importlib
 import sys
 import time
 from pathlib import Path
@@ -31,10 +30,9 @@ from lib import dailyshot_charts
 
 # Streamlit Cloud keeps lib modules in sys.modules across commits; reload so
 # chart-list changes in lib/ show up without a reboot (dailyshot first).
-from lib import module_guard
+from lib import freshness, module_guard
 module_guard.ensure(module_guard.hub_spec())   # shared fetch layer first (stale-module guard)
-importlib.reload(dailyshot)
-importlib.reload(dailyshot_charts)
+freshness.reload_if_changed(dailyshot, dailyshot_charts)
 
 KEYS = ("prices", "fred", "yields", "dvol")
 
@@ -45,7 +43,7 @@ def _tuples(datasets: dict) -> dict:
     return {k: (v.df, dict(v.source), list(v.errors)) for k, v in datasets.items()}
 
 
-@st.cache_data(ttl=600, show_spinner=False, max_entries=4)
+@st.cache_data(ttl=300, show_spinner=False, max_entries=1)
 def _load_csv():
     """The committed CSVs of real earlier values: drawn at once, no network."""
     return _tuples(dailyshot.load_all(live=False))
@@ -76,6 +74,7 @@ with st.expander("Refresh data", expanded=False):
 
 live, state = data_hub.topup("dailyshot", _load_live, ttl=data_hub.TTL)
 if live is not None:
+    _load_csv.clear()
     data, loaded_at, secs = live
     st.caption(f"Live data as of **{loaded_at:%d %b %Y %H:%M} SGT** (fetch {secs:.1f}s).")
 else:
