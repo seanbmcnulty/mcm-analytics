@@ -114,3 +114,56 @@ def test_fig_to_png_preserves_input_figure_and_returns_valid_png():
     assert png is not None and png.startswith(b"\x89PNG\r\n\x1a\n")
     assert list(fig.data[0].y) == orig_y
     assert fig.layout.paper_bgcolor == orig_bg
+
+
+def test_data_hub_reclaim_memory_safe():
+    """reclaim_memory runs GC + best-effort malloc_trim without raising."""
+    res = data_hub.reclaim_memory()
+    assert isinstance(res, bool)
+
+
+def test_data_hub_jobs_lru_live_payload_cap():
+    """Idle job payloads are capped at _JOBS_MAX_LIVE_PAYLOADS by last_used."""
+    data_hub.clear_jobs()
+    now = time.time()
+    cap = data_hub._JOBS_MAX_LIVE_PAYLOADS
+    with data_hub._JOBS_LOCK:
+        for i in range(cap + 2):
+            data_hub._JOBS[f"lru_job_{i}"] = {
+                "running": False,
+                "value": {"idx": i},
+                "ok_at": now - (100 - i * 10),
+                "last_used": now - (100 - i * 10),
+            }
+        # Touch the oldest job via last_used so job_0 stays hot and job_1/job_2 evict.
+        data_hub._JOBS["lru_job_0"]["last_used"] = now + 5
+        data_hub._prune_stale_jobs_locked(now)
+        kept = [k for k, v in data_hub._JOBS.items() if v.get("value") is not None]
+        assert len(kept) == cap
+        assert "lru_job_0" in kept
+        assert "lru_job_1" not in kept
+        assert "lru_job_2" not in kept
+    data_hub.clear_jobs()
+
+
+def test_page_sections_avoid_unconditional_importlib_reload():
+    """Split page_sections scripts must not call top-level unconditional importlib.reload."""
+    for name in ("tenx.py", "daily_shot.py", "macro_vitals.py", "btc_onchain.py", "plan_b.py"):
+        src = (REPO_ROOT / "page_sections" / name).read_text(errors="replace")
+        assert "importlib.reload(" not in src, f"Unconditional importlib.reload in page_sections/{name}"
+        assert "freshness.reload_if_changed(" in src, f"Missing freshness.reload_if_changed in page_sections/{name}"
+
+
+def test_split_page_wrappers_reclaim_memory_in_finally():
+    """All 6 split macro/crypto page wrappers must call data_hub.reclaim_memory() in finally."""
+    wrappers = (
+        "13_Macro_Vitals.py",
+        "16_Daily_Shot.py",
+        "17_Ecoinometrics.py",
+        "18_Bitcoin_On_Chain.py",
+        "19_10x_Research.py",
+        "20_Plan_B.py",
+    )
+    for name in wrappers:
+        src = (REPO_ROOT / "pages" / name).read_text(errors="replace")
+        assert "finally:" in src and "data_hub.reclaim_memory()" in src, f"Missing reclaim_memory in pages/{name}"

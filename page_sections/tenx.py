@@ -19,7 +19,6 @@ Deribit's public option trade history (extra columns of the same CSV).
 Posts checked with nothing to rebuild (tenx.SKIPPED) are listed in a
 collapsed note at the end.
 """
-import importlib
 import sys
 from pathlib import Path
 
@@ -39,10 +38,9 @@ from lib import tenx_charts
 # 27 Nov 2026 (the RSI tick fix in #29 stayed invisible). Both modules are small
 # and new charts land in them every time a 10x email comes in, so reload them on
 # every run. tenx first: tenx_charts imports it.
-from lib import module_guard
+from lib import freshness, module_guard
 module_guard.ensure(module_guard.hub_spec())   # shared fetch layer first (stale-module guard)
-importlib.reload(tenx)
-importlib.reload(tenx_charts)
+freshness.reload_if_changed(tenx, tenx_charts)
 
 # Section script run by its own sidebar page (17 Dec 2026 split; before that a part of
 # the combined MCM Macro Charts page). The page sets the page config and draws the heading.
@@ -57,7 +55,7 @@ with st.sidebar:
 
 # Plain tuples, not tenx.Prices: the module is reloaded every run, and pickling an
 # instance of a class that was just replaced would fail.
-@st.cache_data(ttl=600, show_spinner=False, max_entries=4)
+@st.cache_data(ttl=300, show_spinner=False, max_entries=1)
 def _prices_csv():
     """Committed data/tenx_prices.csv (real Yahoo closes): drawn at once."""
     pr = tenx.load_prices(live=False)
@@ -79,6 +77,7 @@ _live, _state = data_hub.topup("tenx", _prices_live, ttl=TTL_DAILY_EXTERNAL)
 groups = tenx.charts_by_post()
 st.sidebar.caption(f"{len(tenx.REGISTRY)} charts in {len(groups)} posts.")
 if _live is not None:
+    _prices_csv.clear()
     prices = tenx.Prices(*_live[0])
     st.caption(f"Live data as of **{_live[1]:%d %b %Y %H:%M} SGT**.")
 else:

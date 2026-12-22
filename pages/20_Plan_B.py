@@ -18,6 +18,8 @@ sys.path.insert(0, str(ROOT))
 
 import streamlit as st
 
+from lib import data_hub
+
 st.set_page_config(page_title="Plan B", page_icon="🅱️", layout="wide",
                    initial_sidebar_state="expanded")
 
@@ -26,3 +28,5 @@ try:
     runpy.run_path(str(ROOT / "page_sections" / "plan_b.py"), run_name="mcm_plan_b")
 except Exception as ex:   # st.rerun / st.stop are BaseException and pass through
     st.error(f"This page could not be drawn: {type(ex).__name__}: {ex}")
+finally:
+    data_hub.reclaim_memory()
