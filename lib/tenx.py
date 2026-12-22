@@ -149,6 +149,17 @@ SKIP_OUTCOMES = ("no_free_chart", "not_reproducible", "already_had")
 
 REGISTRY: tuple[TenXChart, ...] = (
     TenXChart(
+        key="btc_channel",
+        tab="BTC channel",
+        exhibit="Bitcoin downward channel with 13 / 21-day averages",
+        post_title="10x Weekly Crypto Kickoff – Something Changed Beneath the Surface. Is It Enough for Bitcoin Bulls?",
+        post_date="2026-12-21",
+        post_url="https://update.10xresearch.com/p/10x-weekly-crypto-kickoff-something-changed-beneath-the-surface-is-it-enough-for-bitcoin-bulls",
+        summary=("Bitcoin daily closes since Jul 2024 with 13 and 21-day averages and our own fitted "
+                 "downward channel from the Oct 2025 high, showing price pressing the channel's lower edge."),
+        series=("BTC",),
+    ),
+    TenXChart(
         key="btc_etf_cum",
         tab="BTC ETF flows",
         exhibit="Bitcoin spot ETF cumulative inflows vs Bitcoin",
@@ -845,6 +856,33 @@ def fit_channel(close: pd.Series, start=None, lookback_days: int = 400) -> Chann
     resid = seg.to_numpy() - (icpt + slope * t)
     return Channel(seg.index[0], seg.index[-1], float(slope), float(icpt),
                    float(resid.max()), float(resid.min()))
+
+
+
+def channel_frame(close: pd.Series, fast: int = 13, slow: int = 21, start=None,
+                  channel_start="2025-10-01") -> tuple[pd.DataFrame, dict]:
+    """Close with fast / slow simple averages and our least-squares down-channel.
+
+    The channel is fitted from the highest close on or after channel_start (our own fit,
+    not a copy of anyone's hand-drawn lines)."""
+    c = pd.Series(close, dtype="float64").dropna().sort_index()
+    df = pd.DataFrame({"close": c})
+    df["fast"] = c.rolling(fast, min_periods=fast).mean()
+    df["slow"] = c.rolling(slow, min_periods=slow).mean()
+    seg = c[c.index >= pd.Timestamp(channel_start)]
+    ch = fit_channel(c, start=seg.idxmax()) if len(seg) else None
+    if start is not None:
+        df = df[df.index >= pd.Timestamp(start)]
+    if df.empty:
+        return df, {}
+    last = df.iloc[-1]
+    st = {"date": df.index[-1], "close": float(last["close"]), "fast": float(last["fast"]),
+          "slow": float(last["slow"]), "fast_n": fast, "slow_n": slow, "channel": ch}
+    if ch is not None:
+        st["chan_lower"] = ch.at(df.index[-1], "lower")
+        st["chan_upper"] = ch.at(df.index[-1], "upper")
+        st["chan_pos"] = ch.position(df.index[-1], st["close"])
+    return df, st
 
 
 def gold_frame(gold: pd.Series, btc: pd.Series, start=None, rel_days: int = 365,
