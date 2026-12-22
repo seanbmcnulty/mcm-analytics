@@ -466,3 +466,19 @@ def test_dec18_etf_cumulative_flows_chart():
     fig = tenx_charts.figure_btc_etf_cum(df, st, "test")
     assert len(fig.data) == 2
     assert len(tenx_charts.figure_btc_etf_cum(pd.DataFrame(), {}, "x").data) == 0
+
+
+def test_channel_frame_ma_and_channel():
+    idx = pd.date_range("2025-09-01", periods=200, freq="D")
+    s = pd.Series(range(200, 0, -1), index=idx, dtype="float64") + 100
+    df, st = tenx.channel_frame(s, fast=3, slow=5, start="2025-10-01", channel_start="2025-09-01")
+    assert df.index[0] == pd.Timestamp("2025-10-01")
+    assert abs(st["fast"] - s.iloc[-3:].mean()) < 1e-9 and abs(st["slow"] - s.iloc[-5:].mean()) < 1e-9
+    assert st["channel"] is not None and st["channel"].slope_per_day < 0
+    assert st["chan_lower"] <= st["close"] <= st["chan_upper"]
+
+
+def test_btc_channel_registered():
+    from lib import tenx_charts
+    assert tenx.has_post("2026-12-21", "10x Weekly Crypto Kickoff – Something Changed Beneath the Surface. Is It Enough for Bitcoin Bulls?")
+    assert "btc_channel" in tenx_charts.BUILDERS

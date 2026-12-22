@@ -124,6 +124,37 @@ def figure_gold_channel(df: pd.DataFrame, stats: dict, source: str) -> go.Figure
     return fig
 
 
+def figure_btc_channel(df: pd.DataFrame, stats: dict, source: str) -> go.Figure:
+    title = "Bitcoin downward channel"
+    if df is None or df.empty:
+        return _empty(title, "No Bitcoin closes available")
+    fig = go.Figure()
+    fig.add_trace(go.Scatter(x=df.index, y=df["close"], name="Bitcoin", line=dict(color=INK, width=1.8),
+                             hovertemplate="$%{y:,.0f}"))
+    fig.add_trace(go.Scatter(x=df.index, y=df["fast"], name=f"{stats['fast_n']} MA",
+                             line=dict(color=LILAC, width=2), hovertemplate="$%{y:,.0f}"))
+    fig.add_trace(go.Scatter(x=df.index, y=df["slow"], name=f"{stats['slow_n']} MA",
+                             line=dict(color=VIOLET, width=2), hovertemplate="$%{y:,.0f}"))
+    ch = stats.get("channel")
+    if ch is not None:
+        x0 = max(ch.start, df.index[0])
+        x1 = df.index[-1] + pd.Timedelta(days=10)
+        for which in ("upper", "lower"):
+            fig.add_trace(go.Scatter(x=[x0, x1], y=[ch.at(x0, which), ch.at(x1, which)], mode="lines",
+                                     name="Channel" if which == "upper" else None, showlegend=which == "upper",
+                                     line=dict(color=GREY, width=1.6), hoverinfo="skip"))
+    st = stats
+    sub = f"Bitcoin {st['close']:,.0f} · {st['fast_n']} MA {st['fast']:,.0f} · {st['slow_n']} MA {st['slow']:,.0f}"
+    if ch is not None:
+        sub += (f" · channel {st['chan_lower']:,.0f}–{st['chan_upper']:,.0f} "
+                f"({st['chan_pos'] * 100:.0f}% up from the lower line)")
+    notes = ("Channel: least-squares trend of the daily close from the highest close since Oct 2025, with "
+             f"parallel lines through the largest move above and below it. Source: {source}.")
+    style(fig, title, sub, notes)
+    fig.update_yaxes(tickformat=",.0f", showgrid=True, gridcolor=GRID, tickfont=dict(color=INK))
+    return fig
+
+
 def figure_btc_coin(df: pd.DataFrame, stats: dict, source: str) -> go.Figure:
     title = "Bitcoin vs. Coinbase"
     if df is None or df.empty:
@@ -346,6 +377,11 @@ def build_btc_coin(prices):
     return figure_btc_coin(df, st, _source(prices, ["BTC", "COIN"])), st
 
 
+def build_btc_channel(prices):
+    df, st = tenx.channel_frame(prices.df["BTC"], start="2024-07-01")
+    return figure_btc_channel(df, st, _source(prices, ["BTC"])), st
+
+
 def build_btc_gold(prices):
     df, st = tenx.pair_frame(prices.df["BTC"], prices.df["GOLD"], start="2023-01-01")
     return figure_btc_gold(df, st, _source(prices, ["BTC", "GOLD"])), st
@@ -381,4 +417,4 @@ def build_btc_etf_cum(prices):
     return figure_btc_etf_cum(df, st, f"{src}; " + _source(prices, ["BTC"])), st
 
 
-BUILDERS = {"btc_etf_cum": build_btc_etf_cum, "btc_gold": build_btc_gold, "crypto_cap_volume": build_crypto_cap_volume, "btc_slide_candles": build_btc_slide, "btc_iv1w": build_btc_iv1w, "btc_triangle": build_btc_triangle, "btc_rsi": build_btc_rsi, "gold_channel": build_gold_channel, "btc_coin": build_btc_coin}
+BUILDERS = {"btc_channel": build_btc_channel, "btc_etf_cum": build_btc_etf_cum, "btc_gold": build_btc_gold, "crypto_cap_volume": build_crypto_cap_volume, "btc_slide_candles": build_btc_slide, "btc_iv1w": build_btc_iv1w, "btc_triangle": build_btc_triangle, "btc_rsi": build_btc_rsi, "gold_channel": build_gold_channel, "btc_coin": build_btc_coin}
