@@ -143,7 +143,8 @@ module_guard.ensure(module_guard.hub_spec() + [
     (eco_more, ("fetch_yield_curve_result",)),
     (eco_refresh, ("build_deribit_btc", "DISPATCH_DATASETS")),
 ])
-_RELOADED = _fresh_lib_modules() + freshness.reload_if_changed(blast)
+_RELOADED = (_fresh_lib_modules() + freshness.reload_if_changed(etf_si, etf_si_charts)
+             + freshness.reload_if_changed(blast))
 
 # Section script run by its own sidebar page (17 Dec 2026 split; before that a part of
 # the combined MCM Macro Charts page). The page sets the page config and draws the heading.

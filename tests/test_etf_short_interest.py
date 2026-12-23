@@ -349,3 +349,40 @@ def test_page_reloads_stale_short_interest_modules_after_a_deploy():
     # a reload keeps the module object and its API, so the page's existing references stay valid
     assert importlib.reload(si) is si and callable(si.read_float_inputs)
     assert importlib.reload(sic) is sic and callable(sic.ibit_summary_fields)
+
+
+def test_ibit_layout_cards_notes_and_watermark_do_not_overlap():
+    fig, _ = sic.figure_ibit_short_interest(si.read_csv(), si.read_float_inputs())
+    h = fig.layout.height
+    plot_h = h - fig.layout.margin.t - fig.layout.margin.b
+
+    def px(y):        # paper y -> pixels below the top of the figure
+        return fig.layout.margin.t + (1 - y) * plot_h
+    anns = {a.text: a for a in fig.layout.annotations}
+    mark = anns["MCM Analytics"]
+    notes = next(a for a in fig.layout.annotations if (a.text or "").startswith("Short interest: FINRA"))
+    n_lines = notes.text.count("<br>") + 1
+    assert mark.xanchor == "right" and mark.x == 1.0
+    assert px(mark.y) >= px(notes.y) + 12 * n_lines + 8                 # watermark starts below the last source line
+    assert px(mark.y) + 24 <= h                                           # and still inside the figure
+    assert max(len(line) for line in notes.text.replace("<br>", "\n").splitlines()) <= 62
+    # four cards in a 2 x 2 grid, no overlap, every one inside the plot width
+    rects = sorted((s for s in fig.layout.shapes if s.type == "rect"), key=lambda s: (-s.y1, s.x0))
+    assert len(rects) == 4
+    for r in rects:
+        assert 0 <= r.x0 < r.x1 <= 1
+    assert rects[0].x1 < rects[1].x0 and rects[2].x1 < rects[3].x0         # gap between columns
+    assert px(rects[0].y0) < px(rects[2].y1)                               # gap between rows
+    assert px(rects[2].y0) < fig.layout.margin.t - 5                       # cards end above the plot
+    assert all(len(l) <= 26 for l in sic._wrap_detail("float 1.376B, as of 30 Nov 2026").split("<br>"))
+    # the text of every card is still the verified summary
+    texts = " ".join(a.text or "" for a in fig.layout.annotations)
+    for lab, val, det in sic.ibit_summary_fields(si.ibit_snapshot(si.read_csv(), si.read_float_inputs())):
+        assert lab in texts and val in texts
+    assert "30 Nov 2026" in texts and "51.3M" in texts and "3.73%" in texts and "0.78 days" in texts
+    assert "not an ETF squeeze trigger" in texts.replace("<br>", " ")
+
+
+def test_page_reloads_short_interest_modules_only_when_their_files_changed():
+    src = (ROOT / "page_sections" / "ecoinometrics.py").read_text(encoding="utf-8")
+    assert "freshness.reload_if_changed(etf_si, etf_si_charts)" in src
