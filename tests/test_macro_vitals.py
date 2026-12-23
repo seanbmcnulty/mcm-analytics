@@ -150,7 +150,7 @@ def test_run_parallel_returns_results_and_exceptions():
 # ------------------------------------------------------------ macro_vitals
 def test_chart_list_shape():
     keys = [c.key for c in mv.CHARTS]
-    assert len(keys) == len(set(keys)) and 20 <= len(keys) <= 80   # 73 after the 18 Dec 2026 external-balance charts
+    assert len(keys) == len(set(keys)) and 20 <= len(keys) <= 90   # 81 after the 23 Dec 2026 durable goods charts
     for c in mv.CHARTS:
         assert c.section in mv.SECTIONS and c.kind in mvc.KINDS and c.title and c.caption, c.key
         if not c.kind.startswith("kalshi") and c.kind not in ("country_change", "epop_compare", "grocery_scanner", "umich_components",
