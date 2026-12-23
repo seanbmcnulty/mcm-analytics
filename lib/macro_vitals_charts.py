@@ -1078,3 +1078,32 @@ KINDS.update({"umich_components": k_umich_components, "household_infl_exp": k_ho
 
 def build(chart: mv.Chart, ctx: Ctx):
     return KINDS[chart.kind](chart, ctx)
+
+
+# ------------------------- contributions to PCE inflation (23 Dec 2026)
+PCE_CONTRIB_COLORS = {"H": PALETTE[0], "S": PALETTE[1], "G": PALETTE[2], "F": PALETTE[3]}
+
+
+def k_pce_contributions(c, ctx):
+    t = mv.pce_contributions(ctx.fred)
+    if t.empty:
+        raise NoData("PCE contributions: no data")
+    t = mv.window(t, c.args.get("years", 4))
+    fig = go.Figure()
+    for k, lab in mv.PCE_CONTRIB_PARTS:
+        fig.add_bar(x=t.index, y=t[k], name=lab, marker_color=PCE_CONTRIB_COLORS[k],
+                    hovertemplate="%{y:+.2f} pp<extra>" + lab + "</extra>")
+    fig.add_scatter(x=t.index, y=t["headline"], name="Headline PCE, monthly change annualised",
+                    mode="lines+markers", line=dict(color=INK, width=2), marker=dict(size=4))
+    fig.update_layout(barmode="relative", bargap=0.2)
+    fig.add_hline(y=0, line=dict(color=MUTED, width=1))
+    style(fig, c.title)
+    fig.update_yaxes(ticksuffix=" pp", title_text="Percentage points, annual rate")
+    last = t.iloc[-1]
+    txt = f"headline PCE {last['headline']:.1f}% annualised; " + "; ".join(
+        f"{lab.lower()} {last[k]:+.1f} pp" for k, lab in mv.PCE_CONTRIB_PARTS)
+    return fig, _info(t.index[-1], _fred_src(ctx, c.ids) + "; BEA",
+                      txt + f" ({_dstr(t.index[-1], True)})")
+
+
+KINDS.update({"pce_contributions": k_pce_contributions})

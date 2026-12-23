@@ -91,6 +91,33 @@ CHARTS: tuple[Chart, ...] = (
       "Added 5 Dec 2026 after the October PCE release.",
       ("PCEPILFE",),
       dict(series="PCEPILFE", mode="pct_ann", ma=3, years=4, unit="%", scale=1.0)),
+    C("mkt_core_pce_ann", "Inflation",
+      "Market-based core PCE momentum: monthly and 3-month annualised rates", "bars",
+      "Month-on-month change in the market-based core PCE price index (excluding food and energy, and leaving out "
+      "most prices that are imputed rather than observed in market transactions), annualised (bars), against the "
+      "3-month annualised change (line). Added 23 Dec 2026 after the November PCE release.",
+      ("DPCXRG3M086SBEA",),
+      dict(series="DPCXRG3M086SBEA", mode="pct_ann", ma=3, years=4, unit="%", scale=1.0)),
+    C("core_cpi_vs_core_pce", "Inflation", "Core inflation by the two indexes: core CPI vs core PCE (% y/y)", "yoy",
+      "Twelve-month change in core consumer prices on the two main indexes: the CPI less food and energy and the "
+      "PCE price index excluding food and energy. The two weight and measure items differently (housing and "
+      "health care weigh differently), so their levels can drift apart while usually moving in the same direction. "
+      "Added 23 Dec 2026 after the November PCE release.",
+      ("CPILFESL", "PCEPILFE"),
+      dict(series=[("CPILFESL", "Core CPI"), ("PCEPILFE", "Core PCE")], years=4, target=2.0)),
+    C("pce_contributions", "Inflation",
+      "What added to PCE inflation: housing, other core services, core goods, and food and energy",
+      "pce_contributions",
+      "Each month's change in the PCE price index, annualised (line), split into the contributions of housing, "
+      "core services excluding housing and energy, core goods (excluding food and energy) and food and energy "
+      "(stacked bars, percentage points at an annual rate). Contributions use BEA's formula for chained indexes, "
+      "scaled so the parts add up to the published headline change. Housing, core goods and food and energy prices "
+      "are backed out of BEA's published aggregates (PCE, core PCE, PCE excluding food, energy and housing, and "
+      "core services excluding housing and energy) with the Fisher index formula. "
+      "Added 23 Dec 2026 after the November PCE release.",
+      ("PCE", "PCEPI", "PCEC96", "DPCCRC1M027SBEA", "DPCCRX1M020SBEA", "LA001176M", "LB001176M",
+       "LA001260M", "LB001260M"),
+      dict(years=4)),
     C("core_cpi_ann", "Inflation", "Core CPI momentum: monthly and 3-month annualised rates", "bars",
       "Month-on-month change in the CPI excluding food and energy, annualised (bars), against the 3-month "
       "annualised change (line). Shows the recent pace that the year-on-year rate lags. "
@@ -311,6 +338,16 @@ CHARTS: tuple[Chart, ...] = (
     C("indpro", "Growth", "Factory and mining output: industrial production (% y/y)", "yoy",
       "Year-on-year change in the Fed's industrial production index.",
       ("INDPRO",), dict(series=[("INDPRO", "Industrial production")], years=8, target=None)),
+    C("real_pce_ann", "Growth", "Real consumer spending momentum: monthly and 3-month annualised rates", "bars",
+      "Month-on-month change in real (inflation-adjusted) personal consumption expenditures, annualised (bars), "
+      "against the 3-month annualised change (line). Added 23 Dec 2026 after the November PCE release.",
+      ("PCEC96",),
+      dict(series="PCEC96", mode="pct_ann", ma=3, years=4, unit="%", scale=1.0)),
+    C("saving_rate", "Growth", "Household saving: personal saving as a share of disposable income", "lines",
+      "Personal saving as a percentage of disposable personal income (BEA, monthly, seasonally adjusted). "
+      "Added 23 Dec 2026 after the November PCE release.",
+      ("PSAVERT",),
+      dict(series=[("PSAVERT", "Personal saving rate")], years=6, unit="%")),
     C("retail", "Growth", "Consumer demand: retail and food services sales (% y/y)", "yoy",
       "Year-on-year change in nominal retail and food services sales (Census).",
       ("RSAFS",), dict(series=[("RSAFS", "Retail sales")], years=8, target=None)),
@@ -953,3 +990,98 @@ def scanner_macro_table(reset: pd.DataFrame, bls: pd.DataFrame, fred: pd.DataFra
     out.attrs.update(end=end, start=start, adj=adj, weight=w, grocery_cpi=float(f["cpi"]),
                      grocery_scanner=float(f["scanner"]), gdp_end=g_end)
     return out
+
+
+# ------------------------------------- contributions to PCE inflation (23 Dec 2026)
+# BEA publishes monthly PCE prices for housing, core goods and food and energy only in its
+# underlying-detail tables, which FRED does not carry for those groups. The four groups below
+# partition PCE, and each published aggregate is a Fisher index of its parts, so the missing
+# group prices can be recovered from the aggregates FRED does carry:
+#   PCE ex food, energy and housing = core goods + core services ex housing and energy
+#   core PCE                        = housing + core goods + core services ex housing and energy
+#   PCE                             = food and energy + core PCE
+PCE_CONTRIB_IDS = ("PCE", "PCEPI", "PCEC96", "DPCCRC1M027SBEA", "DPCCRX1M020SBEA", "LA001176M", "LB001176M",
+                   "LA001260M", "LB001260M")
+PCE_CONTRIB_PARTS = (("H", "Housing"), ("S", "Core services ex housing"), ("G", "Core goods"),
+                     ("F", "Food and energy"))
+
+
+def _solve_fisher(known, unk_n, target: float) -> float:
+    """Price ratio of the one unknown part of a Fisher aggregate.
+
+    known: [(nominal previous, nominal current, price ratio)] of the known parts; unk_n: (nominal previous,
+    nominal current) of the unknown part; target: the aggregate's price ratio. Bisection.
+    """
+    def f(u):
+        lp = (sum(r * n0 for n0, _, r in known) + u * unk_n[0]) / (sum(n0 for n0, _, _ in known) + unk_n[0])
+        pp = (sum(n1 for _, n1, _ in known) + unk_n[1]) / (sum(n1 / r for _, n1, r in known) + unk_n[1] / u)
+        return float(np.sqrt(lp * pp)) - target
+    lo, hi = 0.5, 1.5
+    if f(lo) > 0 or f(hi) < 0:
+        return float("nan")
+    for _ in range(80):
+        mid = 0.5 * (lo + hi)
+        if f(mid) < 0:
+            lo = mid
+        else:
+            hi = mid
+    return 0.5 * (lo + hi)
+
+
+def pce_contributions(fred: pd.DataFrame) -> pd.DataFrame:
+    """Monthly contributions to PCE inflation, percentage points at an annual rate.
+
+    Columns: H housing, S core services ex housing, G core goods, F food and energy, headline (published PCE
+    price index, monthly change annualised). The parts are scaled to add up to the headline. A month whose
+    previous month is missing is left out (nothing is filled in).
+    """
+    miss = [i for i in PCE_CONTRIB_IDS if i not in fred.columns]
+    if miss:
+        return pd.DataFrame()
+    f = fred[list(PCE_CONTRIB_IDS)].apply(pd.to_numeric, errors="coerce")
+    d = pd.DataFrame(index=f.index)
+    # Implied prices (nominal / real chained dollars) carry more decimals than the rounded published indexes.
+    d["A_n"], d["A_p"] = f["PCE"] * 1000.0, f["PCE"] / f["PCEC96"]
+    d["C_p"] = f["DPCCRC1M027SBEA"] / f["DPCCRX1M020SBEA"]
+    d["X_p"] = f["LA001176M"] / f["LB001176M"]
+    d["S_p"] = f["LA001260M"] / f["LB001260M"]
+    d["H_n"] = f["DPCCRC1M027SBEA"] * 1000.0 - f["LA001176M"]
+    d["G_n"] = f["LA001176M"] - f["LA001260M"]
+    d["S_n"] = f["LA001260M"]
+    d["F_n"] = (f["PCE"] - f["DPCCRC1M027SBEA"]) * 1000.0
+    d["pub"] = f["PCEPI"]
+    d = d.dropna()
+    rows = []
+    for t in d.index:
+        t0 = t - pd.DateOffset(months=1)
+        if t0 not in d.index:
+            continue
+        a, b = d.loc[t0], d.loc[t]
+        rr = lambda k: float(b[k + "_p"] / a[k + "_p"])
+        S = (a["S_n"], b["S_n"], rr("S"))
+        uG = _solve_fisher([S], (a["G_n"], b["G_n"]), rr("X"))
+        G = (a["G_n"], b["G_n"], uG)
+        uH = _solve_fisher([G, S], (a["H_n"], b["H_n"]), rr("C"))
+        H = (a["H_n"], b["H_n"], uH)
+        uF = _solve_fisher([H, G, S], (a["F_n"], b["F_n"]), rr("A"))
+        parts = {"H": H, "G": G, "S": S, "F": (a["F_n"], b["F_n"], uF)}
+        if any(not np.isfinite(v[2]) for v in parts.values()):
+            continue
+        # Fisher decomposition: average of the Laspeyres-weighted and Paasche-weighted price changes.
+        p = {k: (1.0, v[2]) for k, v in parts.items()}          # previous price = 1, current = ratio
+        q = {k: (v[0], v[1] / v[2]) for k, v in parts.items()}   # quantities = nominal / price
+        lp = sum(p[k][1] * q[k][0] for k in parts) / sum(p[k][0] * q[k][0] for k in parts)
+        pp = sum(p[k][1] * q[k][1] for k in parts) / sum(p[k][0] * q[k][1] for k in parts)
+        cs = {}
+        for k in parts:
+            cl = (p[k][1] - p[k][0]) * q[k][0] / sum(p[j][0] * q[j][0] for j in parts)
+            cp = (p[k][1] - p[k][0]) * q[k][1] / sum(p[j][0] * q[j][1] for j in parts)
+            cs[k] = (cl * np.sqrt(pp / lp) + cp * np.sqrt(lp / pp)) / 2.0 * 100.0
+        m = float(b["pub"] / a["pub"] - 1.0) * 100.0
+        head = ((1.0 + m / 100.0) ** 12 - 1.0) * 100.0
+        tot = sum(cs.values())
+        scale = head / tot if abs(tot) > 1e-9 else 12.0
+        rows.append({"date": t, **{k: cs[k] * scale for k in parts}, "headline": head})
+    if not rows:
+        return pd.DataFrame()
+    return pd.DataFrame(rows).set_index("date")
