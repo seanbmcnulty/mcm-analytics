@@ -232,7 +232,8 @@ def _ctx(meetings=None, drop=()):
     rng = np.random.default_rng(0)
     cols = {}
     for sid in mv.fred_ids():
-        if sid in ("A191RL1Q225SBEA", "GDPNOW", "OPHNFB", "GDP", "GSAVE", "GPDI", "A782RC1Q027SBEA") \
+        if sid in ("A191RL1Q225SBEA", "GDPNOW", "OPHNFB", "GDP", "GSAVE", "GPDI", "A782RC1Q027SBEA",
+                "PB0000031Q225SBEA", "PE0000031Q156NBEA", "A006RL1Q225SBEA", "B006RO1Q156NBEA") \
                 or sid.startswith(("PRS850", "IEA")):   # IEA*: BEA international transactions, quarterly
             idx = idx_q
         elif sid in ("ICSA", "CCSA", "WALCL", "NFCI"):
@@ -1215,3 +1216,49 @@ def test_consumer_survey_cache_parsers():
     assert got.index[-1] == pd.Timestamp("2026-12-01") and got.iloc[-1].tolist() == [52.9, 58.7]
     with pytest.raises(ValueError):
         mod.parse_umich_table("Month,YYYY,ICC\nDecember,2026,52.9\n", {"ICE": "UMICH_ICE"})
+
+
+# ------------------------- 23 Dec 2026: BEA GDP third estimate, Q3 2026 (EconVitals GDP briefing)
+GDP_Q3_NEW = ("final_sales_private_q", "gpdi_q")
+
+
+def test_gdp_q3_private_demand_and_investment_charts_registered_once_and_build():
+    by = {c.key: c for c in mv.CHARTS}
+    assert [by[k].section for k in GDP_Q3_NEW] == ["Growth", "Growth"]
+    assert by["final_sales_private_q"].ids == ("PB0000031Q225SBEA", "PE0000031Q156NBEA")
+    assert by["gpdi_q"].ids == ("A006RL1Q225SBEA", "B006RO1Q156NBEA")
+    assert len({c.key for c in mv.CHARTS}) == len(mv.CHARTS) and len({c.title for c in mv.CHARTS}) == len(mv.CHARTS)
+    # no other Macro Vitals or Daily Shot chart reads these series (page-wide de-duplication)
+    from lib import dailyshot as ds
+    for k in GDP_Q3_NEW:
+        for sid in by[k].ids:
+            assert [c.key for c in mv.CHARTS if sid in c.ids] == [k]
+            assert not [c.key for c in ds.CHARTS if sid in repr(c.args)]
+    keys = [c.key for c in mv.CHARTS]
+    assert keys.index("gdpnow") < keys.index("final_sales_private_q") < keys.index("gpdi_q") < keys.index("indpro")
+    for k in GDP_Q3_NEW:
+        fig, info = mvc.build(by[k], _ctx())
+        assert len(fig.data) >= 2 and [t.type for t in fig.data].count("bar") == 1 and info["latest"], k
+        assert any(getattr(t, "name", "") == "4-quarter change" for t in fig.data), k
+
+
+def test_real_csv_gdp_q3_private_demand_and_investment_build_from_committed_data():
+    """Committed FRED values (second estimate vintage until FRED posts the 23 Dec 2026 third estimate):
+    Q3 2026 final sales to private domestic purchasers and gross private domestic investment, quarterly
+    annualised (bars) with the change from a year earlier (line)."""
+    df = dh.read_csv(mv.FRED_CSV)
+    for sid in ("PB0000031Q225SBEA", "PE0000031Q156NBEA", "A006RL1Q225SBEA", "B006RO1Q156NBEA"):
+        assert sid in df.columns and df[sid].dropna().index[-1] >= pd.Timestamp("2026-07-01"), sid
+    import dataclasses
+    real = dataclasses.replace(_ctx(), fred=df, source={i: "csv" for i in df.columns})
+    by = {c.key: c for c in mv.CHARTS}
+    for k in GDP_Q3_NEW:
+        fig, info = mvc.build(by[k], real)
+        bars = [t for t in fig.data if t.type == "bar"][0]
+        assert pd.Timestamp(bars.x[0]) >= pd.Timestamp("2023-06-01")          # about three years shown
+        assert "Q3 2026" in info["latest"] and "4-quarter change" in info["latest"], info["latest"]
+    # latest committed readings are the pre-23-Dec vintage (second estimate): final sales +5.8% (3.5% over
+    # four quarters), gross private domestic investment +22.4% (8.5%); loose bounds allow later revisions
+    last = lambda sid: float(df[sid].dropna().iloc[-1])  # noqa: E731
+    assert abs(last("PB0000031Q225SBEA") - 5.8) < 1.0 and abs(last("PE0000031Q156NBEA") - 3.5) < 0.6
+    assert abs(last("A006RL1Q225SBEA") - 22.4) < 3.0 and abs(last("B006RO1Q156NBEA") - 8.5) < 1.5
