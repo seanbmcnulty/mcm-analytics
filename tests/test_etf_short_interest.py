@@ -340,3 +340,12 @@ def test_float_inputs_file_is_dated_and_sourced():
     f = si.read_float_inputs()
     assert f is not None and f["source"].str.len().gt(10).all() and f["as_of_date"].notna().all()
     assert f["public_float_shares"].gt(0).all()
+
+
+def test_page_reloads_stale_short_interest_modules_after_a_deploy():
+    src = (ROOT / "page_sections" / "ecoinometrics.py").read_text(encoding="utf-8")
+    assert 'hasattr(etf_si, "read_float_inputs")' in src and "importlib.reload(etf_si_charts)" in src
+    import importlib
+    # a reload keeps the module object and its API, so the page's existing references stay valid
+    assert importlib.reload(si) is si and callable(si.read_float_inputs)
+    assert importlib.reload(sic) is sic and callable(sic.ibit_summary_fields)
