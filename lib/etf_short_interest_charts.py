@@ -3,6 +3,8 @@
 Page look from lib.eco_style (white card, serif headline); titles and captions are our own words."""
 from __future__ import annotations
 
+import textwrap
+
 import pandas as pd
 import plotly.graph_objects as go
 from plotly.subplots import make_subplots
@@ -47,52 +49,139 @@ def _usd(v: float) -> str:
 
 
 # ------------------------------------------------------------------ 1. IBIT
-def figure_ibit_short_interest(df: pd.DataFrame | None) -> tuple[go.Figure, str]:
-    title = "Short Interest in IBIT, the Largest Spot Bitcoin ETF"
-    if df is None or df.empty or si.ibit_view(df).empty:
-        return _empty(title, "IBIT")
-    d = si.ibit_view(df).dropna(subset=["usd_short"])
-    last = d.iloc[-1]
-    peak_day = d["usd_short"].idxmax()
-    fig = make_subplots(rows=2, cols=1, shared_xaxes=True, row_heights=[0.68, 0.32], vertical_spacing=0.07,
-                        specs=[[{"secondary_y": True}], [{"secondary_y": True}]])
-    fig.add_trace(go.Bar(
-        x=d.index, y=d["usd_short"] / 1e9, name="IBIT short interest (US$)",
-        marker=dict(color=es.ORANGE, line=dict(width=0)),
-        customdata=d[["shares_short", "days_to_cover"]].to_numpy(),
-        hovertemplate="%{x|%d %b %Y}: %{y:,.2f}B US$<br>%{customdata[0]:,.0f} shares, "
-                      "%{customdata[1]:.2f} days to cover<extra></extra>"), row=1, col=1, secondary_y=False)
-    fig.add_trace(go.Scatter(
-        x=d.index, y=d["close"], name="IBIT close (right)", mode="lines",
-        line=dict(color=es.INK, width=2),
-        hovertemplate="%{x|%d %b %Y}: IBIT $%{y:,.2f}<extra></extra>"), row=1, col=1, secondary_y=True)
-    fig.add_trace(go.Scatter(
-        x=d.index, y=d["shares_short"] / 1e6, name="Shares short (millions)", mode="lines+markers",
-        line=dict(color=es.TEAL, width=2), marker=dict(size=5),
-        hovertemplate="%{x|%d %b %Y}: %{y:,.1f}M shares short<extra></extra>"), row=2, col=1)
-    fig.add_trace(go.Scatter(
-        x=d.index, y=d["days_to_cover"], name="Days to cover (right)", mode="lines",
-        line=dict(color=es.MUTED, width=1.5, dash="dot"),
-        hovertemplate="%{x|%d %b %Y}: %{y:.2f} days to cover<extra></extra>"), row=2, col=1, secondary_y=True)
+TEAL_DEEP, SAGE, CARD_BG = "#23766A", "#B9D5CE", "#EEF4F2"
+FLOAT_NA = "no float input within " + str(si.FLOAT_MAX_GAP_DAYS) + " days of the settlement"
 
-    chg = (last["shares_short"] / last["prev_shares_short"] - 1) if last["prev_shares_short"] else float("nan")
-    chg_txt = f", {'up' if chg >= 0 else 'down'} {abs(chg):.0%} from the prior settlement" if chg == chg else ""
-    sub = (f"As of the {d.index[-1]:%d %b %Y} settlement, {last['shares_short'] / 1e6:,.1f} million IBIT shares were "
-           f"sold short, worth {_usd(last['usd_short'])} at the {last['close']:,.2f} USD close{chg_txt}. "
-           f"The dollar peak was {_usd(d['usd_short'].max())} on {peak_day:%d %b %Y}.")
-    notes = ("Notes: bars = FINRA short interest (open short positions, not daily short-sale volume) on each settlement "
-             "date, times that day's IBIT close. " + CADENCE + " Lower panel: shares short and days to cover "
-             "(shares short / average daily volume). Source: FINRA Equity Short Interest; Yahoo Finance closes.")
-    es.style(fig, title, "IBIT", "", notes, height=760)
-    _panel_axes(fig)
-    fig.update_yaxes(title_text="Short interest (billion US$)", rangemode="tozero", row=1, col=1, secondary_y=False)
-    fig.update_yaxes(title_text="IBIT close (US$)", showgrid=False, rangemode="tozero", row=1, col=1, secondary_y=True)
-    fig.update_yaxes(title_text="Shares short (millions)", rangemode="tozero", row=2, col=1)
-    fig.update_yaxes(title_text="Days to cover", showgrid=False, rangemode="tozero", row=2, col=1, secondary_y=True,
-                     tickfont=dict(size=13, color=es.MUTED, family=es.SERIF))
-    _legend(fig)
-    fig.update_layout(bargap=0.25, margin=dict(r=80, b=170))
-    return fig, sub
+
+def _fmt_m(v: float) -> str:
+    return f"{v / 1e6:,.1f}M"
+
+
+def _fmt_float(v: float) -> str:
+    return f"{v / 1e9:,.3f}B" if v >= 1e9 else f"{v / 1e6:,.1f}M"
+
+
+def _day(ts, year: bool = False) -> str:
+    return f"{ts:%d %b %Y}" if year else f"{ts:%d %b}"
+
+
+def _verb(chg: float | None) -> str:
+    if chg is None:
+        return ""
+    if chg >= 0.15:
+        return "jumped"
+    if chg > 0:
+        return "rose"
+    if chg <= -0.15:
+        return "dropped"
+    return "slipped"
+
+
+def ibit_summary_fields(snap: dict | None) -> list[tuple[str, str, str]]:
+    """(label, value, detail) for the four summary cards; "N/A" and a reason wherever an input is missing."""
+    if not snap:
+        return []
+    ch, fl, adv, dtc = snap["change"], snap["float_shares"], snap["avg_volume"], snap["days_to_cover"]
+    if ch is None:
+        change_txt = "no prior settlement to compare"
+    else:
+        change_txt = f"{ch:+.1%} vs {_day(snap['prior_date'])} ({_fmt_m(snap['prior_shares'])})"
+    return [
+        ("SETTLEMENT DATE", f"{snap['settlement']:%d %b %Y}",
+         f"prior: {_day(snap['prior_date'], True)}" if snap["prior_date"] is not None else "first settlement shown"),
+        ("SHARES SOLD SHORT", _fmt_m(snap["shares"]), change_txt),
+        ("PERCENT OF PUBLIC FLOAT", f"{snap['pct_float']:.2%}" if snap["pct_float"] is not None else "N/A",
+         f"float {_fmt_float(fl)}, as of {snap['float_as_of']:%d %b %Y}" if fl else FLOAT_NA),
+        ("DAYS TO COVER", f"{dtc:.2f} days" if dtc is not None else "N/A",
+         f"at {adv / 1e6:,.2f}M average daily volume" if adv else "no average volume reported"),
+    ]
+
+
+def ibit_source_lines(snap: dict | None) -> list[str]:
+    """Separate source and date labels for the short-interest series, the float and the average volume."""
+    if not snap:
+        return []
+    when = f"{snap['settlement']:%d %b %Y}"
+    fl_src = (f"Public float: {snap['float_source']}. As of {snap['float_as_of']:%d %b %Y}."
+              if snap["float_shares"] else f"Public float: unavailable ({FLOAT_NA}), so the float percentage is N/A.")
+    adv_src = (f"Average volume: FINRA average daily volume reported with the {when} settlement "
+               f"({snap['avg_volume']:,.0f} shares). Days to cover = shares short / this volume"
+               + (f"; FINRA itself publishes {snap['finra_days_to_cover']:.2f} (it does not go below 1)."
+                  if snap["finra_days_to_cover"] else ".")
+               if snap["avg_volume"] else
+               "Average volume: not reported with this settlement, so days to cover is N/A.")
+    return [
+        f"Short interest: FINRA consolidated equity short interest, open short positions at each settlement date "
+        f"(twice a month, published about 7 business days later; latest {when}). Not daily short-sale volume.",
+        fl_src, adv_src,
+        "Equity-market context, not an ETF squeeze trigger: for stocks, 10% of float is elevated and 20% with 5+ days "
+        "to cover are stricter squeeze screens. IBIT shares can be created and redeemed, so these do not apply directly.",
+    ]
+
+
+def figure_ibit_short_interest(df: pd.DataFrame | None, floats: pd.DataFrame | None = None) -> tuple[go.Figure, str]:
+    title = "IBIT Short Interest by Settlement Date"
+    d = si.ibit_recent(df)
+    snap = si.ibit_snapshot(df, floats)
+    if d.empty or not snap:
+        return _empty(title, "IBIT")
+    ch = snap["change"]
+    if ch is not None:
+        title = f"IBIT short interest {_verb(ch)} {abs(ch):.0%} at the {_day(snap['settlement'])} settlement"
+    n = len(d)
+    height, top, bot = 760, 235, 245
+    plot_h = height - top - bot
+
+    def yp(px: float) -> float:          # pixels below the top of the figure -> paper y
+        return 1 + (top - px) / plot_h
+
+    colours = [SAGE] * (n - 1) + [TEAL_DEEP]
+    vals = d["shares_short"] / 1e6
+    labels = [f"{v:,.1f}" for v in vals]
+    labels[-1] = f"<b>{labels[-1]}</b>"
+    xs = [f"{x:%b %d}" for x in d.index]
+    ticks = xs[:-1] + [f"<b>{xs[-1]}</b>"]
+    fig = go.Figure(go.Bar(
+        x=xs, y=vals, marker=dict(color=colours, line=dict(width=0)), name="IBIT shares sold short",
+        text=labels, textposition="outside", cliponaxis=False,
+        textfont=dict(family=es.SERIF, size=14, color=[es.MUTED] * (n - 1) + [TEAL_DEEP]),
+        customdata=list(zip([f"{x:%d %b %Y}" for x in d.index], d["shares_short"])),
+        hovertemplate="%{customdata[0]}: %{customdata[1]:,.0f} shares sold short<extra></extra>"))
+    sub = (f"Open short positions by settlement date, {_day(d.index[0], True)} to {_day(d.index[-1], True)} "
+           f"(latest {n} settlements)")
+    es.style(fig, title, "IBIT", "", "", height=height)
+    fig.update_layout(bargap=0.3, margin=dict(l=75, r=30, t=top, b=bot))
+    fig.update_xaxes(type="category", categoryorder="array", categoryarray=xs, tickmode="array", tickvals=xs,
+                     ticktext=ticks, tickfont=dict(size=14, color=es.INK, family=es.SERIF))
+    fig.update_yaxes(title_text="Shares short (millions)", rangemode="tozero", range=[0, float(vals.max()) * 1.18],
+                     title_font=dict(size=14, color=es.INK, family=es.SERIF))
+    fig.add_annotation(text=sub, xref="paper", yref="paper", x=0, y=yp(78), xanchor="left", yanchor="top",
+                       showarrow=False, font=dict(family=es.SERIF, size=17, color=es.MUTED))
+    cards = ibit_summary_fields(snap)
+    gap, cw = 0.015, (1 - 0.015 * 3) / 4
+    for i, (lab, val, det) in enumerate(cards):
+        x0 = i * (cw + gap)
+        fig.add_shape(type="rect", xref="paper", yref="paper", x0=x0, x1=x0 + cw, y0=yp(208), y1=yp(112),
+                      fillcolor=CARD_BG, line=dict(width=0), layer="below")
+        for txt, px, size, col in ((lab, 122, 11, es.MUTED), (f"<b>{val}</b>", 142, 28, TEAL_DEEP), (det, 186, 12, es.MUTED)):
+            fig.add_annotation(text=txt, xref="paper", yref="paper", x=x0 + 0.012, y=yp(px), xanchor="left",
+                               yanchor="top", showarrow=False, align="left",
+                               font=dict(family=es.SERIF, size=size, color=col))
+    notes = "<br>".join("<br>".join(textwrap.wrap(s, 135)) for s in ibit_source_lines(snap))
+    fig.add_annotation(text=notes, xref="paper", yref="paper", x=0, y=yp(top + plot_h + 52), xanchor="left",
+                       yanchor="top", showarrow=False, align="left", font=dict(size=11, color=es.MUTED))
+    for a in fig.layout.annotations:     # es.style's own footer sits where our notes are; keep only the brand
+        if a.text == "MCM Analytics":
+            a.y = yp(top + plot_h + 52)
+    fig.layout.annotations = tuple(a for a in fig.layout.annotations if (a.text or "").strip())
+    parts = [f"As of the {snap['settlement']:%d %b %Y} settlement, {snap['shares']:,.0f} IBIT shares were sold short"]
+    if ch is not None:
+        parts.append(f"{'up' if ch >= 0 else 'down'} {abs(ch):.1%} from {_day(snap['prior_date'], True)}")
+    if snap["pct_float"] is not None:
+        parts.append(f"{snap['pct_float']:.2%} of the public float")
+    if snap["days_to_cover"] is not None:
+        parts.append(f"{snap['days_to_cover']:.2f} days to cover at average volume")
+    return fig, parts[0] + (" (" + "; ".join(parts[1:]) + ")" if len(parts) > 1 else "") + "."
 
 
 # ------------------------------------------------------------------ 2. all spot BTC ETFs
