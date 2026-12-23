@@ -77,6 +77,12 @@ def _verb(chg: float | None) -> str:
     return "slipped"
 
 
+def _wrap_detail(det: str, width: int = 26) -> str:
+    """Card detail line broken after commas first, then at word boundaries, so it fits a narrow card."""
+    parts = det.replace(", ", ",|").split("|")
+    return "<br>".join(w for part in parts for w in textwrap.wrap(part, width))
+
+
 def ibit_summary_fields(snap: dict | None) -> list[tuple[str, str, str]]:
     """(label, value, detail) for the four summary cards; "N/A" and a reason wherever an input is missing."""
     if not snap:
@@ -129,8 +135,9 @@ def figure_ibit_short_interest(df: pd.DataFrame | None, floats: pd.DataFrame | N
     if ch is not None:
         title = f"IBIT short interest {_verb(ch)} {abs(ch):.0%} at the {_day(snap['settlement'])} settlement"
     n = len(d)
-    height, top, bot = 760, 235, 245
+    height, top, bot = 980, 350, 330
     plot_h = height - top - bot
+    notes_px = top + plot_h + 50
 
     def yp(px: float) -> float:          # pixels below the top of the figure -> paper y
         return 1 + (top - px) / plot_h
@@ -149,30 +156,39 @@ def figure_ibit_short_interest(df: pd.DataFrame | None, floats: pd.DataFrame | N
         hovertemplate="%{customdata[0]}: %{customdata[1]:,.0f} shares sold short<extra></extra>"))
     sub = (f"Open short positions by settlement date, {_day(d.index[0], True)} to {_day(d.index[-1], True)} "
            f"(latest {n} settlements)")
-    es.style(fig, title, "IBIT", "", "", height=height)
-    fig.update_layout(bargap=0.3, margin=dict(l=75, r=30, t=top, b=bot))
+    # Layout is pixel-planned for a Streamlit column from about 440px up: wrapped title, subtitle, details and notes,
+    # a 2 x 2 card grid (roomy even when narrow), and the watermark on its own row below the last source line.
+    es.style(fig, "<br>".join(textwrap.wrap(title, 34)), "IBIT", "", "", height=height)
+    fig.update_layout(bargap=0.3, margin=dict(l=65, r=20, t=top, b=bot),
+                      title=dict(font=dict(family=es.SERIF, size=22, color=es.INK), y=1, yanchor="top", pad=dict(t=30)))
     fig.update_xaxes(type="category", categoryorder="array", categoryarray=xs, tickmode="array", tickvals=xs,
                      ticktext=ticks, tickfont=dict(size=14, color=es.INK, family=es.SERIF))
     fig.update_yaxes(title_text="Shares short (millions)", rangemode="tozero", range=[0, float(vals.max()) * 1.18],
                      title_font=dict(size=14, color=es.INK, family=es.SERIF))
-    fig.add_annotation(text=sub, xref="paper", yref="paper", x=0, y=yp(78), xanchor="left", yanchor="top",
-                       showarrow=False, font=dict(family=es.SERIF, size=17, color=es.MUTED))
+    fig.add_annotation(text="<br>".join(textwrap.wrap(sub, 50)), xref="paper", yref="paper", x=0, y=yp(84),
+                       xanchor="left", yanchor="top", showarrow=False, align="left",
+                       font=dict(family=es.SERIF, size=14, color=es.MUTED))
     cards = ibit_summary_fields(snap)
-    gap, cw = 0.015, (1 - 0.015 * 3) / 4
+    gap, cw, ch_px, row_px = 0.02, 0.49, 94, 132
     for i, (lab, val, det) in enumerate(cards):
-        x0 = i * (cw + gap)
-        fig.add_shape(type="rect", xref="paper", yref="paper", x0=x0, x1=x0 + cw, y0=yp(208), y1=yp(112),
+        x0 = (i % 2) * (cw + gap)
+        y_top = row_px + (i // 2) * (ch_px + 10)
+        fig.add_shape(type="rect", xref="paper", yref="paper", x0=x0, x1=x0 + cw, y0=yp(y_top + ch_px), y1=yp(y_top),
                       fillcolor=CARD_BG, line=dict(width=0), layer="below")
-        for txt, px, size, col in ((lab, 122, 11, es.MUTED), (f"<b>{val}</b>", 142, 28, TEAL_DEEP), (det, 186, 12, es.MUTED)):
-            fig.add_annotation(text=txt, xref="paper", yref="paper", x=x0 + 0.012, y=yp(px), xanchor="left",
-                               yanchor="top", showarrow=False, align="left",
+        for txt, off, size, col in ((lab, 9, 10, es.MUTED), (f"<b>{val}</b>", 24, 24, TEAL_DEEP),
+                                    (_wrap_detail(det), 58, 11, es.MUTED)):
+            fig.add_annotation(text=txt, xref="paper", yref="paper", x=x0, xshift=12, y=yp(y_top + off),
+                               xanchor="left", yanchor="top", showarrow=False, align="left",
                                font=dict(family=es.SERIF, size=size, color=col))
-    notes = "<br>".join("<br>".join(textwrap.wrap(s, 135)) for s in ibit_source_lines(snap))
-    fig.add_annotation(text=notes, xref="paper", yref="paper", x=0, y=yp(top + plot_h + 52), xanchor="left",
+    notes = "<br>".join("<br>".join(textwrap.wrap(s, 62)) for s in ibit_source_lines(snap))
+    n_lines = notes.count("<br>") + 1
+    fig.add_annotation(text=notes, xref="paper", yref="paper", x=0, y=yp(notes_px), xanchor="left",
                        yanchor="top", showarrow=False, align="left", font=dict(size=11, color=es.MUTED))
     for a in fig.layout.annotations:     # es.style's own footer sits where our notes are; keep only the brand
-        if a.text == "MCM Analytics":
-            a.y = yp(top + plot_h + 52)
+        if a.text == "MCM Analytics":    # watermark: own row below the last source line, right-aligned
+            a.y = yp(notes_px + 14 * n_lines + 16)
+            a.yanchor = "top"
+            a.font = dict(family=es.SERIF, size=18, color=es.MUTED)
     fig.layout.annotations = tuple(a for a in fig.layout.annotations if (a.text or "").strip())
     parts = [f"As of the {snap['settlement']:%d %b %Y} settlement, {snap['shares']:,.0f} IBIT shares were sold short"]
     if ch is not None:
