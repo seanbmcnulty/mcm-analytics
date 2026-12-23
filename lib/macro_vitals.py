@@ -288,6 +288,26 @@ CHARTS: tuple[Chart, ...] = (
       "Atlanta Fed GDPNow's latest estimate for each quarter (dots) against BEA's reported growth (bars). "
       "The last dot is the current-quarter estimate.",
       ("GDPNOW", "A191RL1Q225SBEA"), dict(now="GDPNOW", actual="A191RL1Q225SBEA", years=5)),
+    # ------------------------------------- 23 Dec 2026: BEA GDP third estimate, Q3 2026
+    C("final_sales_private_q", "Growth",
+      "Private demand: final sales to private domestic purchasers, quarterly (annualised) and over four quarters",
+      "bars",
+      "Real final sales to private domestic purchasers (consumer spending plus private fixed investment, leaving out "
+      "inventories, trade and government): growth in each quarter at an annual rate (bars) and the change from the same "
+      "quarter a year earlier (line). A steadier read on private spending than GDP itself. BEA via FRED. "
+      "Added 23 Dec 2026 after the Q3 2026 GDP third estimate.",
+      ("PB0000031Q225SBEA", "PE0000031Q156NBEA"),
+      dict(series="PB0000031Q225SBEA", mode="level", line="PE0000031Q156NBEA", line_name="4-quarter change",
+           years=3, unit="%", scale=1.0)),
+    C("gpdi_q", "Growth", "Private investment: gross private domestic investment, quarterly (annualised) and over four quarters",
+      "bars",
+      "Real gross private domestic investment (business fixed investment, homebuilding and the change in inventories): "
+      "growth in each quarter at an annual rate (bars) and the change from the same quarter a year earlier (line). "
+      "Inventories make this the most volatile part of GDP. BEA via FRED. "
+      "Added 23 Dec 2026 after the Q3 2026 GDP third estimate.",
+      ("A006RL1Q225SBEA", "B006RO1Q156NBEA"),
+      dict(series="A006RL1Q225SBEA", mode="level", line="B006RO1Q156NBEA", line_name="4-quarter change",
+           years=3, unit="%", scale=1.0)),
     C("indpro", "Growth", "Factory and mining output: industrial production (% y/y)", "yoy",
       "Year-on-year change in the Fed's industrial production index.",
       ("INDPRO",), dict(series=[("INDPRO", "Industrial production")], years=8, target=None)),
