@@ -59,6 +59,14 @@ from lib import eco_recovery_charts
 from lib import fomc_dots
 from lib import etf_short_interest as etf_si
 from lib import etf_short_interest_charts as etf_si_charts
+
+# A deploy that adds functions to these two lib modules reaches a running Streamlit Cloud process whose
+# sys.modules still holds the old copies (the page file reloads, imported lib modules may not). Reload them once
+# if the new IBIT short-interest API is missing, so the chart appears without a manual app reboot.
+if not hasattr(etf_si, "read_float_inputs") or not hasattr(etf_si_charts, "ibit_summary_fields"):
+    import importlib
+    importlib.reload(etf_si)
+    importlib.reload(etf_si_charts)
 from lib import fx_style
 from lib import strategy_8k
 from lib import blast, freshness
