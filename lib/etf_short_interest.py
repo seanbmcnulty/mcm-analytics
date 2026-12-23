@@ -26,6 +26,7 @@ in the background (lib.data_hub.topup). Nothing is written to disk at runtime.
 """
 from __future__ import annotations
 
+import math
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -57,6 +58,9 @@ ETFS: dict[str, tuple[str, str, str, str]] = {
 }
 TICKERS = tuple(ETFS)
 PRICE_START = "2024-01-01"
+FLOAT_CSV = "ibit_float_inputs.csv"
+FLOAT_MAX_GAP_DAYS = 45     # a float input further than this from the settlement is not used (shown as N/A)
+IBIT_BARS = 7               # settlements drawn on the IBIT bar chart
 COLUMNS = ["settlement_date", "ticker", "shares_short", "prev_shares_short", "avg_daily_volume",
            "days_to_cover", "close", "close_date", "usd_short"]
 
@@ -266,3 +270,82 @@ def usd_panel(df: pd.DataFrame) -> pd.DataFrame:
 def ibit_view(df: pd.DataFrame) -> pd.DataFrame:
     d = df[df["ticker"] == "IBIT"].sort_values("settlement_date").set_index("settlement_date")
     return d[["shares_short", "prev_shares_short", "avg_daily_volume", "days_to_cover", "close", "usd_short"]]
+
+
+# ------------------------------------------------------------------ IBIT snapshot (ratios for the summary strip)
+def _pos(x) -> float | None:
+    """x as a finite float > 0, else None (missing, NaN, zero or negative)."""
+    try:
+        v = float(x)
+    except (TypeError, ValueError):
+        return None
+    return v if math.isfinite(v) and v > 0 else None
+
+
+def read_float_inputs(data_dir: Path | None = None) -> pd.DataFrame | None:
+    """Dated public-float inputs (as_of_date, public_float_shares, source) or None if the file is missing/empty."""
+    path = Path(data_dir or DATA_DIR) / FLOAT_CSV
+    try:
+        df = pd.read_csv(path, parse_dates=["as_of_date"])
+        df["public_float_shares"] = pd.to_numeric(df["public_float_shares"], errors="coerce")
+    except Exception:
+        return None
+    df = df.dropna(subset=["as_of_date", "public_float_shares"])
+    df = df[df["public_float_shares"] > 0]
+    return df[["as_of_date", "public_float_shares", "source"]].sort_values("as_of_date").reset_index(drop=True) \
+        if len(df) else None
+
+
+def pick_float(floats: pd.DataFrame | None, settlement: pd.Timestamp, max_gap_days: int = FLOAT_MAX_GAP_DAYS):
+    """The float input closest in time to the settlement (an earlier one wins a tie) within max_gap_days.
+
+    Returns (shares, as_of_date, source) or None. Never falls back to a stale or invented number."""
+    if floats is None or len(floats) == 0 or pd.isna(settlement):
+        return None
+    gap = (floats["as_of_date"] - settlement).abs().dt.days
+    ok = floats[gap <= max_gap_days]
+    if ok.empty:
+        return None
+    g = (ok["as_of_date"] - settlement).dt.days
+    order = pd.DataFrame({"abs": g.abs(), "later": (g > 0).astype(int)}, index=ok.index).sort_values(["abs", "later"])
+    row = ok.loc[order.index[0]]
+    return float(row["public_float_shares"]), row["as_of_date"], str(row.get("source", "") or "")
+
+
+def ibit_snapshot(df: pd.DataFrame | None, floats: pd.DataFrame | None = None) -> dict | None:
+    """Latest verified IBIT settlement and its ratios, all computed from the inputs (no stored labels).
+
+    Keys: settlement, shares, prior_date, prior_shares, change (fraction), float_shares, float_as_of, float_source,
+    pct_float (fraction), avg_volume, days_to_cover (shares / avg volume), finra_days_to_cover. Anything that cannot be
+    computed is None. Returns None when there is no IBIT settlement at all."""
+    if df is None or len(df) == 0:
+        return None
+    d = df[df["ticker"] == "IBIT"].dropna(subset=["shares_short"]).sort_values("settlement_date")
+    d = d[d["shares_short"] > 0]
+    if d.empty:
+        return None
+    last = d.iloc[-1]
+    shares = float(last["shares_short"])
+    prior_date = prior_shares = change = None
+    if len(d) > 1:
+        p = d.iloc[-2]
+        prior_date, prior_shares = p["settlement_date"], _pos(p["shares_short"])
+        if prior_shares:
+            change = shares / prior_shares - 1
+    fl = pick_float(floats, last["settlement_date"])
+    pct_float = (shares / fl[0]) if fl else None
+    adv = _pos(last.get("avg_daily_volume"))
+    return {"settlement": last["settlement_date"], "shares": shares, "prior_date": prior_date,
+            "prior_shares": prior_shares, "change": change,
+            "float_shares": fl[0] if fl else None, "float_as_of": fl[1] if fl else None,
+            "float_source": fl[2] if fl else None, "pct_float": pct_float,
+            "avg_volume": adv, "days_to_cover": (shares / adv) if adv else None,
+            "finra_days_to_cover": _pos(last.get("days_to_cover"))}
+
+
+def ibit_recent(df: pd.DataFrame | None, n: int = IBIT_BARS) -> pd.DataFrame:
+    """The last n IBIT settlements (shares_short > 0), oldest first, indexed by settlement date."""
+    if df is None or len(df) == 0:
+        return pd.DataFrame(columns=["shares_short"])
+    d = df[df["ticker"] == "IBIT"].dropna(subset=["shares_short"]).sort_values("settlement_date")
+    return d[d["shares_short"] > 0].set_index("settlement_date").tail(n)

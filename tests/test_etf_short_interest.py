@@ -150,11 +150,10 @@ def test_usd_panel_total_and_ibit_share():
 
 def test_figures_build_in_eco_style_with_latest_values():
     df = si.read_csv()
-    fig, sub = sic.figure_ibit_short_interest(df)
-    assert "Short Interest in" in fig.layout.title.text and "IBIT" in fig.layout.title.text
-    assert "30 Nov 2026" in sub and "51.3 million IBIT shares" in sub
-    names = [t.name for t in fig.data]
-    assert "IBIT short interest (US$)" in names and "Days to cover (right)" in names
+    fig, sub = sic.figure_ibit_short_interest(df, si.read_float_inputs())
+    assert "IBIT" in fig.layout.title.text and "short interest" in fig.layout.title.text
+    assert "30 Nov 2026" in sub and "51,303,332 IBIT shares" in sub
+    assert [t.name for t in fig.data] == ["IBIT shares sold short"]
     fig2, sub2 = sic.figure_all_etf_short_interest(df)
     assert "Short Interest Across" in fig2.layout.title.text
     assert "IBIT alone held" in sub2 and "11 US spot Bitcoin ETFs" in sub2
@@ -196,5 +195,148 @@ def test_no_duplicate_chart_titles_across_the_six_chart_pages():
             assert t not in seen, (t, page, seen.get(t))
             seen[t] = page
     eco_titles = [t for t, p in seen.items() if p == "17_Ecoinometrics.py"]
-    assert sum("short interest" in t for t in eco_titles) == 2
+    assert sum("short interest" in t for t in eco_titles) == 2   # IBIT bars + all-ETF stack
     assert not any("short interest" in t for t, p in seen.items() if p != "17_Ecoinometrics.py")
+
+
+# ------------------------------------------------------------------ IBIT reference chart (23 Dec 2026)
+def _ibit_df(rows, base=pd.Timestamp("2026-08-31")):
+    """rows: [(settlement date, shares_short, avg_daily_volume)] -> frame in the committed CSV layout."""
+    out = []
+    for d, sh, adv in rows:
+        out.append({"settlement_date": pd.Timestamp(d), "ticker": "IBIT", "shares_short": sh, "prev_shares_short": 0,
+                    "avg_daily_volume": adv, "days_to_cover": 1.0, "close": 30.0, "close_date": pd.Timestamp(d),
+                    "usd_short": sh * 30.0})
+    return pd.DataFrame(out, columns=si.COLUMNS)
+
+
+REF_FLOAT = pd.DataFrame({"as_of_date": [pd.Timestamp("2026-11-30")], "public_float_shares": [1376360000.0],
+                          "source": ["Test float source"]})
+
+
+def test_nov_30_reference_matches_the_committed_finra_series_and_inputs():
+    df = si.read_csv()
+    d = df[df["ticker"] == "IBIT"].set_index("settlement_date")
+    assert d.loc["2026-11-30", "shares_short"] == 51303332
+    assert d.loc["2026-11-13", "shares_short"] == 35376662
+    assert d.loc["2026-11-30", "avg_daily_volume"] == 65639466           # FINRA averageDailyVolumeQuantity
+    snap = si.ibit_snapshot(df, si.read_float_inputs())
+    assert snap["settlement"] == pd.Timestamp("2026-11-30") and snap["prior_date"] == pd.Timestamp("2026-11-13")
+    assert snap["change"] * 100 == pytest.approx(45.02, abs=0.005)
+    assert snap["float_shares"] == 1376360000 and snap["float_as_of"] == pd.Timestamp("2026-11-30")
+    assert round(snap["pct_float"] * 100, 2) == 3.73
+    assert round(snap["avg_volume"] / 1e6, 2) == 65.64
+    assert round(snap["days_to_cover"], 2) == 0.78 and round(snap["days_to_cover"]) == 1
+    assert snap["finra_days_to_cover"] == 1.0
+    cards = {lab: (val, det) for lab, val, det in sic.ibit_summary_fields(snap)}
+    assert cards["SETTLEMENT DATE"][0] == "30 Nov 2026"
+    assert cards["SHARES SOLD SHORT"] == ("51.3M", "+45.0% vs 13 Nov (35.4M)")
+    assert cards["PERCENT OF PUBLIC FLOAT"][0] == "3.73%" and "1.376B" in cards["PERCENT OF PUBLIC FLOAT"][1]
+    assert cards["DAYS TO COVER"] == ("0.78 days", "at 65.64M average daily volume")
+
+
+def test_latest_values_recalculate_when_a_newer_settlement_is_appended():
+    base = si.read_csv()
+    new = _ibit_df([("2026-12-15", 40000000, 50000000)])
+    floats = pd.concat([si.read_float_inputs(), pd.DataFrame({
+        "as_of_date": [pd.Timestamp("2026-12-15")], "public_float_shares": [1250000000.0], "source": ["Newer float"]})],
+        ignore_index=True)
+    snap = si.ibit_snapshot(pd.concat([base, new], ignore_index=True), floats)
+    assert snap["settlement"] == pd.Timestamp("2026-12-15") and snap["prior_date"] == pd.Timestamp("2026-11-30")
+    assert snap["change"] == pytest.approx(40000000 / 51303332 - 1)
+    assert snap["pct_float"] == pytest.approx(40000000 / 1250000000) and snap["float_source"] == "Newer float"
+    assert snap["days_to_cover"] == pytest.approx(0.8)
+    fig, sub = sic.figure_ibit_short_interest(pd.concat([base, new], ignore_index=True), floats)
+    assert "dropped" in fig.layout.title.text and "15 Dec" in fig.layout.title.text
+    assert "15 Dec 2026" in sub and "3.20% of the public float" in sub and "0.80 days" in sub
+    assert "45%" not in fig.layout.title.text and "Nov 30" in list(fig.data[0].x)
+    # without the Dec float input the Nov 30 one is 15 days away: still used, and labelled with its own date
+    old_float = si.ibit_snapshot(pd.concat([base, new], ignore_index=True), si.read_float_inputs())
+    assert old_float["float_as_of"] == pd.Timestamp("2026-11-30") and old_float["pct_float"] == pytest.approx(
+        40000000 / 1376360000)
+
+
+def test_float_input_too_far_from_the_settlement_is_not_used():
+    df = _ibit_df([("2026-10-15", 30000000, 40000000), ("2027-02-15", 45000000, 50000000)])
+    snap = si.ibit_snapshot(df, REF_FLOAT)
+    assert snap["float_shares"] is None and snap["pct_float"] is None
+    assert snap["days_to_cover"] == pytest.approx(0.9) and snap["change"] == pytest.approx(0.5)
+    fields = {lab: (v, det) for lab, v, det in sic.ibit_summary_fields(snap)}
+    assert fields["PERCENT OF PUBLIC FLOAT"][0] == "N/A" and "no float input within 45 days" in fields[
+        "PERCENT OF PUBLIC FLOAT"][1]
+    assert any("float percentage is N/A" in s for s in sic.ibit_source_lines(snap))
+
+
+@pytest.mark.parametrize("floats", [None, pd.DataFrame(), "bad"])
+def test_missing_float_gives_na_not_a_crash_or_a_hardcoded_number(floats, tmp_path):
+    if isinstance(floats, str):
+        (tmp_path / si.FLOAT_CSV).write_text("not,a,float,file\n1,2,3,4\n")
+        floats = si.read_float_inputs(tmp_path)
+        assert floats is None
+    df = si.read_csv()
+    snap = si.ibit_snapshot(df, floats)
+    assert snap["pct_float"] is None and snap["float_shares"] is None
+    fig, sub = sic.figure_ibit_short_interest(df, floats)
+    assert len(fig.data) == 1 and "public float" not in sub
+    assert dict((l, v) for l, v, _ in sic.ibit_summary_fields(snap))["PERCENT OF PUBLIC FLOAT"] == "N/A"
+    assert "3.73" not in " ".join(a.text or "" for a in fig.layout.annotations)
+
+
+@pytest.mark.parametrize("adv", [0, float("nan"), None, -5])
+def test_zero_or_missing_average_volume_gives_na_days_to_cover(adv):
+    df = _ibit_df([("2026-10-30", 30000000, 40000000), ("2026-11-13", 33000000, adv)])
+    snap = si.ibit_snapshot(df, REF_FLOAT)
+    assert snap["avg_volume"] is None and snap["days_to_cover"] is None
+    fig, sub = sic.figure_ibit_short_interest(df, REF_FLOAT)
+    cards = {lab: (v, det) for lab, v, det in sic.ibit_summary_fields(snap)}
+    assert cards["DAYS TO COVER"][0] == "N/A" and "days to cover" not in sub
+    assert any("days to cover is N/A" in s for s in sic.ibit_source_lines(snap))
+
+
+def test_single_settlement_has_no_change_and_no_crash():
+    df = _ibit_df([("2026-11-30", 51303332, 65639466)])
+    snap = si.ibit_snapshot(df, si.read_float_inputs())
+    assert snap["prior_date"] is None and snap["change"] is None
+    fig, sub = sic.figure_ibit_short_interest(df, si.read_float_inputs())
+    assert fig.layout.title.text.count("jumped") == 0 and "short interest" in fig.layout.title.text.lower()
+    assert "up " not in sub and "down " not in sub and "3.73%" in sub
+    cards = {lab: (v, det) for lab, v, det in sic.ibit_summary_fields(snap)}
+    assert cards["SHARES SOLD SHORT"] == ("51.3M", "no prior settlement to compare")
+    # zero / NaN prior is also "no change", never a division by zero
+    for bad in (0, float("nan")):
+        d2 = _ibit_df([("2026-11-13", 1, 1), ("2026-11-30", 51303332, 65639466)])
+        d2.loc[0, "shares_short"] = bad
+        assert si.ibit_snapshot(d2, REF_FLOAT)["change"] is None
+
+
+def test_ibit_chart_has_one_bar_per_settlement_with_the_latest_highlighted():
+    df = si.read_csv()
+    fig, _ = sic.figure_ibit_short_interest(df, si.read_float_inputs())
+    bar = fig.data[0]
+    assert bar.type == "bar" and len(bar.x) == si.IBIT_BARS == 7
+    assert list(bar.x) == ["Aug 31", "Sep 15", "Sep 30", "Oct 15", "Oct 30", "Nov 13", "Nov 30"]
+    assert list(bar.text)[:-1] == ["45.9", "38.4", "33.1", "37.0", "23.0", "35.4"] and bar.text[-1] == "<b>51.3</b>"
+    colours = list(bar.marker.color)
+    assert len(set(colours[:-1])) == 1 and colours[-1] != colours[0] and colours[-1] == sic.TEAL_DEEP
+    assert fig.layout.yaxis.title.text == "Shares short (millions)"
+    assert "<b>Nov 30</b>" in fig.layout.xaxis.ticktext
+    text = " ".join(a.text or "" for a in fig.layout.annotations)
+    assert "not an ETF squeeze trigger" in text and "FINRA" in text and "ChartExchange" in text
+    assert "daily short-sale volume" in text and "average daily volume" in text
+    assert "$" not in text
+    # fewer settlements than the window: draws what exists
+    short = sic.figure_ibit_short_interest(_ibit_df([("2026-10-30", 3, 9), ("2026-11-13", 4, 9)]), REF_FLOAT)[0]
+    assert len(short.data[0].x) == 2
+
+
+def test_ibit_chart_with_no_data_is_the_empty_figure():
+    for bad in (None, pd.DataFrame(columns=si.COLUMNS), _ibit_df([("2026-11-30", 0, 5)])):
+        fig, sub = sic.figure_ibit_short_interest(bad, REF_FLOAT)
+        assert sub == "No short-interest data." and len(fig.data) == 0
+    assert si.ibit_snapshot(None) is None
+
+
+def test_float_inputs_file_is_dated_and_sourced():
+    f = si.read_float_inputs()
+    assert f is not None and f["source"].str.len().gt(10).all() and f["as_of_date"].notna().all()
+    assert f["public_float_shares"].gt(0).all()

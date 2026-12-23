@@ -1560,12 +1560,11 @@ _SI = etf_si.merge(_SI_CSV, _SI_LIVE if isinstance(_SI_LIVE, pd.DataFrame) else 
 def _chart_ibit_short_interest():
     _tab("ibit_short_interest")
     try:
-        fig, summary = etf_si_charts.figure_ibit_short_interest(_SI)
+        fig, summary = etf_si_charts.figure_ibit_short_interest(_SI, etf_si.read_float_inputs())
         st.caption(
             summary + " Short interest is the number of IBIT shares sold short and not yet covered, as reported to "
-            "FINRA for each semi-monthly settlement date (around the 15th and the last business day), published about "
-            "7 business days later. It is not daily short-sale volume. Dollar short interest = shares short x the IBIT "
-            "close on the settlement date. Source: FINRA Equity Short Interest (consolidated), Yahoo Finance closes."
+            "FINRA for each semi-monthly settlement date, published about 7 business days later. It is not daily "
+            "short-sale volume. Float and average-volume inputs, with their sources and dates, are listed under the chart."
         )
         if _SI is None:
             st.error("No short-interest data (FINRA unavailable and no saved copy).")
