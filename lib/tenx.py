@@ -268,6 +268,18 @@ REGISTRY: tuple[TenXChart, ...] = (
 
 SKIPPED: tuple[TenXSkip, ...] = (
     TenXSkip(
+        post_title="After the Quantum Panic, One Coin Has Already Turned Bullish",
+        post_date="2026-12-23",
+        post_url=("https://update.10xresearch.com/p/"
+                  "after-the-quantum-panic-one-coin-has-already-turned-bullish"),
+        outcome="already_had",
+        exhibit="Bitcoin (LHS) vs. daily RSI (RHS)",
+        reason=("The only free chart is Bitcoin against its daily RSI, with the RSI's moving average, "
+                "30 / 70 bands and buy-reversal arrows, the same series and layout as our 27 Nov "
+                "'Bitcoin daily RSI' chart, which already runs from Jul 2024 to the latest close; "
+                "the rest of the post is for paying subscribers."),
+    ),
+    TenXSkip(
         post_title="The Force Behind Bitcoin's Collapse, and Why Its Turn Could Spark the Next Rally",
         post_date="2026-12-15",
         post_url=("https://update.10xresearch.com/p/"

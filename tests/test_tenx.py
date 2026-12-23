@@ -445,7 +445,7 @@ def test_dec15_post_recorded_as_no_free_chart():
     assert tenx.has_post("2026-12-15", title)
     skips = tenx.skipped_by_post()[tenx.post_id("2026-12-15", title)]
     assert len(skips) == 1 and skips[0].outcome == "no_free_chart"
-    assert tenx.SKIPPED[0].post_date == "2026-12-15"
+    assert any(x.post_date == "2026-12-15" for x in tenx.SKIPPED)
     assert not any(c.post_date == "2026-12-15" for c in tenx.REGISTRY)
 
 
@@ -482,3 +482,16 @@ def test_btc_channel_registered():
     from lib import tenx_charts
     assert tenx.has_post("2026-12-21", "10x Weekly Crypto Kickoff – Something Changed Beneath the Surface. Is It Enough for Bitcoin Bulls?")
     assert "btc_channel" in tenx_charts.BUILDERS
+
+
+# ---------------------------------------------------------- 23 Dec 2026 post
+def test_dec23_post_recorded_as_already_had():
+    title = "After the Quantum Panic, One Coin Has Already Turned Bullish"
+    assert tenx.has_post("2026-12-23", title)
+    skips = tenx.skipped_by_post()[tenx.post_id("2026-12-23", title)]
+    assert len(skips) == 1 and skips[0].outcome == "already_had"
+    assert skips[0].post_url.endswith("after-the-quantum-panic-one-coin-has-already-turned-bullish")
+    assert tenx.SKIPPED[0].post_date == "2026-12-23"
+    assert any(c.key == "btc_rsi" for c in tenx.REGISTRY)   # the chart it duplicates is on the page
+    assert not any(c.post_date == "2026-12-23" for c in tenx.REGISTRY)
+
