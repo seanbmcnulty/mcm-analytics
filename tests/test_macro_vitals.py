@@ -239,7 +239,9 @@ def _ctx(meetings=None, drop=()):
         elif sid in ("ICSA", "CCSA", "WALCL", "NFCI"):
             idx = idx_w
         elif sid in ("PAYEMS", "CPIAUCSL", "CPILFESL", "PCEPI", "PCEPILFE", "INDPRO", "RSAFS", "UNRATE", "JTSJOL",
-                     "JTSQUR", "JTSJOR", "BOPGSTB", "BOPTEXP", "BOPTIMP", "JTS1000HIR", "JTS1000TSR", "UNEMPLOY", "LNS12300060", "JTSHIR", "MICH", "EXPINF1YR", "TRMMEANCPIM158SFRBCLE", "MEDCPIM158SFRBCLE", "CUSR0000SAH1", "CUSR0000SETA02", "PPIFIS", "PPIFES", "WPSFD49116", "PPIFDG", "PPIFDS", "RSXFS", "RSNSR", "RSFSDP", "RSMVPD", "RSGASS", "NEWORDER", "ANXAVS", "ADXTNO", "HOUST1F", "HOUST5F", "PERMIT1", "PERMIT5", "COMPUTSA") or sid.startswith("IRLT"):
+                     "JTSQUR", "JTSJOR", "BOPGSTB", "BOPTEXP", "BOPTIMP", "JTS1000HIR", "JTS1000TSR", "UNEMPLOY", "LNS12300060", "JTSHIR", "MICH", "EXPINF1YR", "TRMMEANCPIM158SFRBCLE", "MEDCPIM158SFRBCLE", "CUSR0000SAH1", "CUSR0000SETA02", "PPIFIS", "PPIFES", "WPSFD49116", "PPIFDG", "PPIFDS", "RSXFS", "RSNSR", "RSFSDP", "RSMVPD", "RSGASS", "NEWORDER", "ANXAVS", "ADXTNO", "HOUST1F", "HOUST5F", "PERMIT1", "PERMIT5", "COMPUTSA",
+                     "DPCXRG3M086SBEA", "PCE", "PCEC96", "DPCCRC1M027SBEA", "DPCCRX1M020SBEA", "LA001176M",
+                     "LB001176M", "LA001260M", "LB001260M", "PSAVERT") or sid.startswith("IRLT"):
             idx = idx_m
         else:
             idx = idx_d
@@ -382,10 +384,12 @@ def test_core_pce_momentum_and_gdp_trend_line():
 
 
 def test_real_csv_core_pce_and_gdp_latest():
-    """Committed real FRED values: Oct 2026 core PCE annualised ~3.6% (1m and 3m), Q3 2026 GDP 4-quarter avg ~2.3%."""
+    """Committed real FRED values: Nov 2026 core PCE annualised ~3.0% (1m) and ~3.7% (3m) after the 23 Dec 2026
+    release (October, before that release: ~3.6%), Q3 2026 GDP 4-quarter avg ~2.3%."""
     df = dh.read_csv(mv.FRED_CSV)
     p = df["PCEPILFE"].dropna()
-    assert 3.4 < mv.pct_annualised(p, 1).iloc[-1] < 3.8 and 3.4 < mv.pct_annualised(p, 3).iloc[-1] < 3.8
+    assert p.index[-1] >= pd.Timestamp("2026-11-01")
+    assert 2.8 < mv.pct_annualised(p, 1).iloc[-1] < 3.2 and 3.5 < mv.pct_annualised(p, 3).iloc[-1] < 3.9
     g = df["A191RL1Q225SBEA"].dropna()
     assert 2.0 < g.tail(4).mean() < 2.6
 
@@ -723,7 +727,7 @@ def test_trade_deficit_and_saving_investment_share_of_gdp_charts_build():
     real = mvc.Ctx(fred=dh.read_csv(mv.FRED_CSV), source={})
     for key, section, texts in (
             ("trade_deficit_gdp", "Dollar & global", ("Trade deficit 3.6% of GDP",)),
-            ("saving_investment_gdp", "Growth", ("Gross saving 18.3% of GDP", "Gross domestic investment 22.2% of GDP"))):
+            ("saving_investment_gdp", "Growth", ("Gross saving 18.4% of GDP", "Gross domestic investment 22.2% of GDP"))):
         c = next(c for c in mv.CHARTS if c.key == key)
         assert c.section == section and all(i in real.fred.columns for i in c.ids)
         fig, info = mvc.build(c, _ctx())
@@ -1021,7 +1025,7 @@ def test_grocery_scanner_committed_values_match_november_2026():
     r2 = lambda x: round(float(x), 2)  # noqa: E731
     assert (r2(m.at["Core CPI", "official"]), r2(m.at["Core CPI", "scanner"])) == (2.76, 2.76)
     assert (r2(m.at["Headline CPI", "official"]), r2(m.at["Headline CPI", "scanner"])) == (3.20, 3.10)
-    assert (r2(m.at["Real GDP", "official"]), r2(m.at["Real GDP", "scanner"])) == (2.45, 2.55)
+    assert (r2(m.at["Real GDP", "official"]), r2(m.at["Real GDP", "scanner"])) == (2.44, 2.54)
     assert m.attrs["gdp_end"] == pd.Timestamp("2026-07-01")
     by = {c.key: c for c in mv.CHARTS}
     ctx = mvc.Ctx(df, {i: "csv" for i in df.columns})
@@ -1029,7 +1033,7 @@ def test_grocery_scanner_committed_values_match_november_2026():
     assert "CPI 2.5% a year vs scanner 1.2%" in info["latest"], info["latest"]
     _, info = mvc.build(by["scanner_adjusted_macro"], ctx)
     assert "Headline CPI 3.20% published vs 3.10%" in info["latest"], info["latest"]
-    assert "Real GDP 2.45% published vs 2.55%" in info["latest"], info["latest"]
+    assert "Real GDP 2.44% published vs 2.54%" in info["latest"], info["latest"]
 
 
 def test_grocery_scanner_charts_skip_cleanly_without_data():
@@ -1316,3 +1320,65 @@ def test_real_csv_gdp_q3_private_demand_and_investment_build_from_committed_data
     last = lambda sid: float(df[sid].dropna().iloc[-1])  # noqa: E731
     assert abs(last("PB0000031Q225SBEA") - 5.8) < 1.0 and abs(last("PE0000031Q156NBEA") - 3.5) < 0.6
     assert abs(last("A006RL1Q225SBEA") - 22.4) < 3.0 and abs(last("B006RO1Q156NBEA") - 8.5) < 1.5
+
+
+# ------------------------- November 2026 PCE release (23 Dec 2026 EconVitals briefing)
+PCE_DEC23_NEW = (("mkt_core_pce_ann", "Inflation", "bars"), ("core_cpi_vs_core_pce", "Inflation", "yoy"),
+                 ("pce_contributions", "Inflation", "pce_contributions"), ("real_pce_ann", "Growth", "bars"),
+                 ("saving_rate", "Growth", "lines"))
+
+
+def test_pce_dec23_charts_registered_once_and_build():
+    by = {c.key: c for c in mv.CHARTS}
+    ctx = _ctx()
+    for key, section, kind in PCE_DEC23_NEW:
+        c = by[key]
+        assert c.section == section and c.kind == kind and c.kind in mvc.KINDS, key
+        assert c.ids and all(i in ctx.fred.columns for i in c.ids), key
+        assert sum(x.key == key for x in mv.CHARTS) == 1, key
+        fig, info = mvc.build(c, ctx)
+        assert len(fig.data) >= 1 and info["latest"], key
+    assert len({c.key for c in mv.CHARTS}) == len(mv.CHARTS) and len({c.title for c in mv.CHARTS}) == len(mv.CHARTS)
+    # the core PCE momentum chart (bars + 3-month line) was already on the page: not drawn a second time
+    assert sum(c.kind == "bars" and c.args.get("series") == "PCEPILFE" for c in mv.CHARTS) == 1
+
+
+def test_pce_dec23_committed_values_match_november_2026_release():
+    """Committed real FRED values, November 2026 PCE release (23 Dec 2026): core PCE 3.0% monthly and 3.7%
+    3-month annualised; market-based core 3.4% and 3.6%; core CPI 2.9% y/y, core PCE 3.4% y/y; headline PCE
+    0.7% annualised, with food and energy -1.9 pp and core services ex housing +2.2 pp; real PCE 4.1% monthly
+    and 1.4% 3-month annualised; saving rate 4.2% (4.9% a year earlier)."""
+    df = dh.read_csv(mv.FRED_CSV)
+    nov = pd.Timestamp("2026-11-01")
+
+    def a(sid, m):
+        s = mv.pct_annualised(df[sid].dropna(), m)
+        assert s.index[-1] == nov, sid
+        return s.iloc[-1]
+    assert round(a("PCEPILFE", 1), 1) == 3.0 and round(a("PCEPILFE", 3), 1) == 3.7
+    assert round(a("DPCXRG3M086SBEA", 1), 1) == 3.4 and round(a("DPCXRG3M086SBEA", 3), 1) == 3.6
+    assert round(a("PCEC96", 1), 1) == 4.1 and round(a("PCEC96", 3), 1) == 1.4
+    cpi, pce = mv.yoy(df["CPILFESL"].dropna()), mv.yoy(df["PCEPILFE"].dropna())
+    assert round(cpi.loc[nov], 1) == 2.9 and round(pce.loc[nov], 1) == 3.4
+    sv = df["PSAVERT"].dropna()
+    assert sv.index[-1] == nov and sv.loc[nov] == 4.2 and sv.loc[nov - pd.DateOffset(years=1)] == 4.9
+    t = mv.pce_contributions(df)
+    assert t.index[-1] == nov
+    last = t.loc[nov]
+    assert round(last["headline"], 1) == 0.7 and round(last["F"], 1) == -1.9 and round(last["S"], 1) == 2.2
+    assert abs(t[["H", "S", "G", "F"]].sum(axis=1) - t["headline"]).max() < 1e-9
+    by = {c.key: c for c in mv.CHARTS}
+    ctx = mvc.Ctx(df, {})
+    _, info = mvc.build(by["pce_contributions"], ctx)
+    assert "food and energy -1.9 pp" in info["latest"] and "core services ex housing +2.2 pp" in info["latest"]
+    fig, _ = mvc.build(by["pce_contributions"], ctx)
+    assert [tr.name for tr in fig.data][:4] == ["Housing", "Core services ex housing", "Core goods", "Food and energy"]
+
+
+def test_pce_contributions_skip_cleanly_without_data():
+    ctx = _ctx()
+    ctx.fred = ctx.fred.drop(columns=["LB001176M"], errors="ignore")
+    by = {c.key: c for c in mv.CHARTS}
+    with pytest.raises(mvc.NoData):
+        mvc.build(by["pce_contributions"], ctx)
+    assert mv.pce_contributions(pd.DataFrame()).empty
