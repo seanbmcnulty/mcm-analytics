@@ -238,7 +238,7 @@ def _ctx(meetings=None, drop=()):
         elif sid in ("ICSA", "CCSA", "WALCL", "NFCI"):
             idx = idx_w
         elif sid in ("PAYEMS", "CPIAUCSL", "CPILFESL", "PCEPI", "PCEPILFE", "INDPRO", "RSAFS", "UNRATE", "JTSJOL",
-                     "JTSQUR", "JTSJOR", "BOPGSTB", "BOPTEXP", "BOPTIMP", "JTS1000HIR", "JTS1000TSR", "UNEMPLOY", "LNS12300060", "JTSHIR", "MICH", "EXPINF1YR", "TRMMEANCPIM158SFRBCLE", "MEDCPIM158SFRBCLE", "CUSR0000SAH1", "CUSR0000SETA02", "PPIFIS", "PPIFES", "WPSFD49116", "PPIFDG", "PPIFDS", "RSXFS", "RSNSR", "RSFSDP", "RSMVPD", "RSGASS", "HOUST1F", "HOUST5F", "PERMIT1", "PERMIT5", "COMPUTSA") or sid.startswith("IRLT"):
+                     "JTSQUR", "JTSJOR", "BOPGSTB", "BOPTEXP", "BOPTIMP", "JTS1000HIR", "JTS1000TSR", "UNEMPLOY", "LNS12300060", "JTSHIR", "MICH", "EXPINF1YR", "TRMMEANCPIM158SFRBCLE", "MEDCPIM158SFRBCLE", "CUSR0000SAH1", "CUSR0000SETA02", "PPIFIS", "PPIFES", "WPSFD49116", "PPIFDG", "PPIFDS", "RSXFS", "RSNSR", "RSFSDP", "RSMVPD", "RSGASS", "NEWORDER", "ANXAVS", "ADXTNO", "HOUST1F", "HOUST5F", "PERMIT1", "PERMIT5", "COMPUTSA") or sid.startswith("IRLT"):
             idx = idx_m
         else:
             idx = idx_d
@@ -1215,3 +1215,57 @@ def test_consumer_survey_cache_parsers():
     assert got.index[-1] == pd.Timestamp("2026-12-01") and got.iloc[-1].tolist() == [52.9, 58.7]
     with pytest.raises(ValueError):
         mod.parse_umich_table("Month,YYYY,ICC\nDecember,2026,52.9\n", {"ICE": "UMICH_ICE"})
+
+
+# ------------------------------------- 23 Dec 2026: EconVitals durable goods orders release charts
+DURABLES_NEW = (("core_capgoods_orders_ann", "bars", ("NEWORDER",)),
+                ("core_capgoods_shipments_ann", "bars", ("ANXAVS",)),
+                ("core_capgoods_yoy", "yoy", ("NEWORDER", "ANXAVS")),
+                ("durables_ex_transport_ann", "bars", ("ADXTNO",)))
+
+
+def test_durable_goods_charts_registered_once_and_build():
+    by = {c.key: c for c in mv.CHARTS}
+    for key, kind, ids in DURABLES_NEW:
+        c = by[key]
+        assert c.section == "Growth" and c.kind == kind and c.ids == ids
+        fig, info = mvc.build(c, _ctx())
+        assert info["latest"] and info["source"], key
+    for key in ("core_capgoods_orders_ann", "core_capgoods_shipments_ann", "durables_ex_transport_ann"):
+        assert [tr.type for tr in mvc.build(by[key], _ctx())[0].data] == ["bar", "scatter"], key
+    assert sum(tr.name in {"New orders", "Shipments"}
+               for tr in mvc.build(by["core_capgoods_yoy"], _ctx())[0].data) == 2
+    assert len({c.key for c in mv.CHARTS}) == len(mv.CHARTS) and len({c.title for c in mv.CHARTS}) == len(mv.CHARTS)
+    # page-wide de-duplication: each durable goods series is drawn only by these charts
+    assert sorted(c.key for c in mv.CHARTS if "NEWORDER" in c.ids) == ["core_capgoods_orders_ann", "core_capgoods_yoy"]
+    assert sorted(c.key for c in mv.CHARTS if "ANXAVS" in c.ids) == ["core_capgoods_shipments_ann", "core_capgoods_yoy"]
+    assert sum("ADXTNO" in c.ids for c in mv.CHARTS) == 1
+
+
+def test_durable_goods_committed_values_match_november_release():
+    """Committed real FRED values, November 2026: core capital goods orders 1-month annualised -17.0% (plain m/m
+    -1.5%), 3-month annualised 1.8% (9.8% a year earlier), 11.9% y/y (5.8% a year earlier); shipments 1-month
+    annualised 0.1%, 3-month 7.6% (19.3% in August, 9.3% a year earlier), 11.1% y/y (4.9% a year earlier);
+    durable goods ex transportation 1-month annualised -2.9%, 3-month 3.1% (5.3% a year earlier)."""
+    df = dh.read_csv(mv.FRED_CSV)
+    nov, ago, aug = pd.Timestamp("2026-11-01"), pd.Timestamp("2025-11-01"), pd.Timestamp("2026-08-01")
+    for sid in ("NEWORDER", "ANXAVS", "ADXTNO"):
+        assert df[sid].dropna().index[-1] == nov, sid
+    r = lambda x: round(float(x), 1)  # noqa: E731
+    a1 = lambda sid: mv.pct_annualised(df[sid], 1)  # noqa: E731
+    a3 = lambda sid: mv.pct_annualised(df[sid], 3)  # noqa: E731
+    yy = lambda sid: mv.yoy(df[sid])  # noqa: E731
+    assert r(a1("NEWORDER").loc[nov]) == -17.0
+    assert r((df["NEWORDER"].dropna().pct_change() * 100).loc[nov]) == -1.5
+    assert (r(a3("NEWORDER").loc[nov]), r(a3("NEWORDER").loc[ago])) == (1.8, 9.8)
+    assert (r(yy("NEWORDER").loc[nov]), r(yy("NEWORDER").loc[ago])) == (11.9, 5.8)
+    assert r(a1("ANXAVS").loc[nov]) == 0.1
+    assert (r(a3("ANXAVS").loc[nov]), r(a3("ANXAVS").loc[aug]), r(a3("ANXAVS").loc[ago])) == (7.6, 19.3, 9.3)
+    assert (r(yy("ANXAVS").loc[nov]), r(yy("ANXAVS").loc[ago])) == (11.1, 4.9)
+    assert (r(a1("ADXTNO").loc[nov]), r(a3("ADXTNO").loc[nov]), r(a3("ADXTNO").loc[ago])) == (-2.9, 3.1, 5.3)
+    by = {c.key: c for c in mv.CHARTS}
+    real = mvc.Ctx(df, {i: "csv" for i in df.columns})
+    _, info = mvc.build(by["core_capgoods_orders_ann"], real)
+    assert "-17.03%" in info["latest"] and "Nov 2026" in info["latest"], info["latest"]
+    _, info = mvc.build(by["core_capgoods_yoy"], real)
+    assert "New orders 11.9%" in info["latest"] and "Shipments 11.1%" in info["latest"], info["latest"]

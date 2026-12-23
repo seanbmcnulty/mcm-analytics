@@ -314,6 +314,36 @@ CHARTS: tuple[Chart, ...] = (
       ("RSNSR", "RSFSDP", "RSMVPD", "RSGASS"),
       dict(series=[("RSNSR", "Nonstore (online)"), ("RSFSDP", "Food services and drinking places"),
                    ("RSMVPD", "Motor vehicles and parts"), ("RSGASS", "Gasoline stations")], years=8, target=None)),
+    C("core_capgoods_orders_ann", "Growth",
+      "Business equipment demand: core capital goods orders, monthly and 3-month annualised rates", "bars",
+      "Census new orders for nondefense capital goods excluding aircraft (nominal, seasonally adjusted), a proxy for "
+      "business equipment investment plans. Month-on-month change at an annual rate (bars), against the 3-month "
+      "annualised change (line). The 1-month bars are annualised, not the plain monthly percent change in the "
+      "Census release. Added 23 Dec 2026 after the November durable goods orders release.",
+      ("NEWORDER",),
+      dict(series="NEWORDER", mode="pct_ann", ma=3, years=3, unit="%", scale=1.0)),
+    C("core_capgoods_shipments_ann", "Growth",
+      "Business equipment delivered: core capital goods shipments, monthly and 3-month annualised rates", "bars",
+      "Census shipments of nondefense capital goods excluding aircraft (nominal, seasonally adjusted), the equipment "
+      "actually delivered rather than ordered. Month-on-month change at an annual rate (bars), against the 3-month "
+      "annualised change (line). Added 23 Dec 2026 after the November durable goods orders release.",
+      ("ANXAVS",),
+      dict(series="ANXAVS", mode="pct_ann", ma=3, years=3, unit="%", scale=1.0)),
+    C("core_capgoods_yoy", "Growth", "Business equipment orders and shipments: core capital goods (% y/y)", "yoy",
+      "Change from a year earlier in new orders and in shipments of nondefense capital goods excluding aircraft "
+      "(Census, nominal, seasonally adjusted). The yearly comparison smooths monthly swings and shows whether "
+      "equipment demand is still above last year's level. Added 23 Dec 2026 after the November durable goods "
+      "orders release.",
+      ("NEWORDER", "ANXAVS"),
+      dict(series=[("NEWORDER", "New orders"), ("ANXAVS", "Shipments")], years=3, target=None)),
+    C("durables_ex_transport_ann", "Growth",
+      "Durable goods orders excluding transportation: monthly and 3-month annualised rates", "bars",
+      "Census new orders for durable goods excluding transportation equipment (nominal, seasonally adjusted), which "
+      "leaves out the large, irregular aircraft and vehicle orders. Month-on-month change at an annual rate (bars), "
+      "against the 3-month annualised change (line). Added 23 Dec 2026 after the November durable goods orders "
+      "release.",
+      ("ADXTNO",),
+      dict(series="ADXTNO", mode="pct_ann", ma=3, years=3, unit="%", scale=1.0)),
     C("productivity_q", "Growth", "Output per hour: US productivity growth, quarterly (annualised) and over four quarters",
       "bars",
       "Nonfarm business output per hour (BLS): growth in each quarter at an annual rate (bars) and the change from "
