@@ -528,9 +528,66 @@ def _smile_history(asset: str) -> tuple[dict[str, pd.DataFrame], bool]:
     return hist_maps, estimated
 
 
+# The shaded High-Low band on the vol surface covers only the past week.
+SMILE_BAND_DAYS = 7
+
+
+def _band_cutoff(index: pd.Index, now: datetime) -> pd.Timestamp:
+    """``now - SMILE_BAND_DAYS``, matched to the timezone of ``index``."""
+    cutoff = pd.Timestamp(now) - pd.Timedelta(days=SMILE_BAND_DAYS)
+    tz = getattr(index, "tz", None)
+    if tz is None:
+        return cutoff.tz_convert("UTC").tz_localize(None) if cutoff.tzinfo is not None else cutoff
+    return cutoff.tz_localize("UTC").tz_convert(tz) if cutoff.tzinfo is None else cutoff.tz_convert(tz)
+
+
+def _smile_band(hist_maps: dict[str, pd.DataFrame], dte: int,
+                now: datetime) -> tuple[dict[int, tuple[float, float]], int]:
+    """High/low IV (vol points) per delta bucket over the past week only.
+
+    Returns ``(cloud, band_days)``. ``band_days`` is ``SMILE_BAND_DAYS`` when
+    the history reaches back at least a week; when it is shorter (e.g. a
+    newly listed expiry or a short snapshot record) it is the actual span in
+    days, so the ``(Nd)`` labels stay honest.
+    """
+    cloud: dict[int, tuple[float, float]] = {}
+    starts: list[pd.Timestamp] = []
+    ends: list[pd.Timestamp] = []
+    covers_week = False
+    for key, frame in hist_maps.items():
+        if frame is None or len(frame) == 0:
+            continue
+        x = surface.DELTA_X_MAP[key]
+        arr = np.asarray(surface.interp_frame_at_dte(frame, float(dte)), dtype=float)
+        valid = np.isfinite(arr) & (arr > 0)
+        if not valid.any():
+            continue
+        idx = pd.DatetimeIndex(frame.index)
+        cutoff = _band_cutoff(idx, now)
+        v_idx = idx[valid]
+        starts.append(v_idx[0])
+        ends.append(v_idx[-1])
+        if v_idx[0] <= cutoff:
+            covers_week = True
+        in_window = valid & np.asarray(idx >= cutoff)
+        vals = [_pct(v) for v in arr[in_window]]
+        if len(vals) >= 2:
+            cloud[x] = (float(np.min(vals)), float(np.max(vals)))
+    if not starts:
+        return cloud, 0
+    if covers_week:
+        return cloud, SMILE_BAND_DAYS
+    span = max(ends) - min(starts)
+    return cloud, max(int(span.days), 0)
+
+
 def build_vol_surface_figure(asset: str, dte: int,
                              smile_hist: tuple[dict, bool] | None = None) -> go.Figure | None:
     """Smile for one expiry: current + lagged snapshots + high/low cloud.
+
+    The high/low cloud (and the ``ATM range`` stat taken from it) covers only
+    the past ``SMILE_BAND_DAYS`` days; the lagged comparison curves still use
+    the full ~35-day history.
 
     ``smile_hist`` is ``_smile_history(asset)``; /vol_run builds ~11 of these
     figures and passes it in once instead of each one re-deriving the same
@@ -580,19 +637,8 @@ def build_vol_surface_figure(asset: str, dte: int,
                 snaps[disp_label] = pts
                 snap_style_key[disp_label] = label
                 seen_ts.append(pd.Timestamp(ref_ts))
-        # High/low band across the whole window.
-        for key, frame in hist_maps.items():
-            x = surface.DELTA_X_MAP[key]
-            arr = surface.interp_frame_at_dte(frame, float(dte))
-            arr = arr[np.isfinite(arr) & (arr > 0)]
-            vals = [_pct(v) for v in arr]
-            if len(vals) >= 2:
-                cloud[x] = (float(np.min(vals)), float(np.max(vals)))
-            any_frame = frame
-        try:
-            cloud_days = int((any_frame.index[-1] - any_frame.index[0]).days)
-        except Exception:
-            cloud_days = 35
+        # High/low band across the past week only (not the whole history).
+        cloud, cloud_days = _smile_band(hist_maps, int(dte), now)
 
     if len(cloud) >= 3:
         cxs = sorted(cloud)
