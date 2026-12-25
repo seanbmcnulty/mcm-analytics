@@ -966,7 +966,7 @@ try:
 
     def _show_calendar_status(cal: pd.DataFrame, meta: dict) -> None:
         """Short caption: as-of time, sources, reference vs release date, next NFP."""
-        as_of = _fmt_sgt(meta.get("as_of")) or datetime.now().strftime("%Y-%m-%d %H:%M")
+        as_of = _fmt_sgt(meta.get("as_of")) or f"{fx_style.local_now():%d %b %Y %H:%M} {fx_style.DISPLAY_TZ_LABEL}"
         bits = [f"Live calendar as of {as_of}."]
         src = meta.get("actuals_source") or "bundled CSV"
         bits.append(f"Actuals: {src} (first prints already in the CSV are kept).")
@@ -1104,7 +1104,7 @@ try:
             with s3:
                 bloomberg_span = st.selectbox("Bloomberg reaction span", list(BLOOMBERG_SPAN_MINUTES.keys()), index=3)
 
-        st.caption(f"📅 Last updated: {datetime.now():%Y-%m-%d %H:%M:%S} — {len(picked)} event(s) selected")
+        st.caption(f"📅 Last updated: {fx_style.local_now():%d %b %Y %H:%M:%S} {fx_style.DISPLAY_TZ_LABEL} — {len(picked)} event(s) selected")
         st.markdown("---")
 
         if _blast_step is not None:

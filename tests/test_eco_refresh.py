@@ -572,7 +572,7 @@ def test_scroll_page_layout_and_anchors():
     src = (ROOT / "page_sections" / "ecoinometrics.py").read_text(encoding="utf-8")
     assert "st.tabs(" not in src
     assert 'with st.expander("Refresh data", expanded=False):' in src
-    assert "#### Contents" in src
+    assert "#### Sections" in src
     assert "ECO_SECTIONS" in src
     keys = (
         "etf_streaks", "etf_regime", "etf_30d", "etf_dots", "btc_gold_flows", "etf_scenarios",

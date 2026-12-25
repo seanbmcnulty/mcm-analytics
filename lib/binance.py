@@ -55,7 +55,24 @@ DEFAULT_MIN_SIZES: Dict[str, float] = {b: 0.01 for b in
 _session = requests.Session()
 
 
-def _base(kind: str) -> str:
+def _relay_cfg() -> tuple[str, str]:
+    """Optional Singapore-region relay (CRYPTO_RELAY_URL + token) for geo-blocked hosts."""
+    url = os.environ.get("CRYPTO_RELAY_URL", "").strip().rstrip("/")
+    tok = (os.environ.get("CRYPTO_RELAY_TOKEN") or os.environ.get("DERIBIT_RELAY_TOKEN")
+           or os.environ.get("RELAY_TOKEN") or "").strip()
+    if not url or not tok:
+        try:
+            import streamlit as st
+            sec = st.secrets.get("crypto_relay", {}) or {}
+            url = url or str(sec.get("url") or st.secrets.get("CRYPTO_RELAY_URL") or "").strip().rstrip("/")
+            tok = tok or str(sec.get("token") or st.secrets.get("CRYPTO_RELAY_TOKEN")
+                             or st.secrets.get("DERIBIT_RELAY_TOKEN") or "").strip()
+        except Exception:
+            pass
+    return url, tok
+
+
+def _base(kind: str) -> tuple[str, dict]:
     env, sec, default = (("BINANCE_EAPI_BASE", "eapi_base", DEFAULT_EAPI) if kind == "eapi"
                          else ("BINANCE_FAPI_BASE", "fapi_base", DEFAULT_FAPI))
     base = os.environ.get(env, "")
@@ -65,14 +82,21 @@ def _base(kind: str) -> str:
             base = st.secrets.get("binance", {}).get(sec, "")
         except Exception:
             base = ""
-    return (base or default).rstrip("/")
+    if base:
+        return base.rstrip("/"), {}
+    r_url, r_tok = _relay_cfg()
+    if r_url:
+        sub = "binance_eapi" if kind == "eapi" else "binance_fapi"
+        return f"{r_url}/relay/{sub}", ({"X-Relay-Token": r_tok} if r_tok else {})
+    return default.rstrip("/"), {}
 
 
 def _get(kind: str, path: str, params: Dict, timeout: int = 30, retries: int = 3):
     last: Optional[Exception] = None
     for attempt in range(retries):
         try:
-            r = _session.get(f"{_base(kind)}{path}", params=params, timeout=timeout)
+            base_url, hdrs = _base(kind)
+            r = _session.get(f"{base_url}{path}", params=params, headers=hdrs or None, timeout=timeout)
             if r.status_code in (403, 451) or "restricted location" in r.text[:300]:
                 raise PermissionError(
                     "Binance blocks requests from this server's region (restricted location). Set BINANCE_EAPI_BASE / "
@@ -233,7 +257,7 @@ class _Venue:
     has_iv = False
     perp_label = "Index"
     notice = ("Binance blocks US servers, so on the deployed Streamlit Cloud app this page will show a fetch error. "
-              "It works when the app is run locally from Singapore. Fix still to be decided (local recorder or a "
+              "It works when run locally from Singapore or via a Singapore-region relay (set CRYPTO_RELAY_URL + "
               "Singapore relay via `BINANCE_EAPI_BASE` / `BINANCE_FAPI_BASE`).")
     definition = ("**Block definition:** every print on Binance Options' public block-trade tape "
                   "(`GET /eapi/v1/blockTrades`, the latest 500 across all markets). USDT-settled linear options; "

@@ -1179,11 +1179,25 @@ def autorefresh_when_ready(name: str, every: float = 2.0,
     _watch()
 
 
-def as_of_text(df_or_series) -> str | None:
-    """Latest date with data in a frame / series, as '28 Nov 2026', for captions."""
+def as_of_text(df_or_series, *, exclude_cols=(), max_date=None) -> str | None:
+    """Latest date with data in a frame / series, as '28 Nov 2026', for captions.
+
+    exclude_cols drops forward-carried schedule series (e.g. FRED IORB) and max_date
+    avoids reporting future calendar dates.
+    """
     try:
-        idx = df_or_series.dropna(how="all").index if isinstance(df_or_series, pd.DataFrame) \
-            else df_or_series.dropna().index
+        obj = df_or_series
+        if isinstance(obj, pd.DataFrame):
+            if exclude_cols:
+                obj = obj.drop(columns=list(exclude_cols), errors="ignore")
+            idx = obj.dropna(how="all").index
+        else:
+            idx = obj.dropna().index
+        if max_date is not None and len(idx):
+            cap = pd.Timestamp(max_date)
+            if cap.tzinfo is not None:
+                cap = cap.tz_localize(None)
+            idx = idx[pd.DatetimeIndex(idx) <= cap]
         return f"{pd.Timestamp(idx.max()):%d %b %Y}" if len(idx) else None
     except Exception:
         return None

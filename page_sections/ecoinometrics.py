@@ -1372,9 +1372,10 @@ def _chart_etf_fair_price():
                 st.error("Needs the Farside flow table and Deribit BTC-PERP daily closes.")
             else:
                 model = eco_macro_btc.etf_flow_price_model(eco.flows_to_btc(flows, px), eco.daily_closes(px))
-                c = st.columns(4)
+                c = st.columns([1.0, 1.35, 1.15, 1.15])
                 c[0].metric("Expected price", f"${model.expected:,.0f}")
-                c[1].metric("1σ range", f"${model.lo1:,.0f} – {model.hi1:,.0f}")
+                c[1].metric("1σ range", f"${model.lo1 / 1000:.1f}k – ${model.hi1 / 1000:.1f}k",
+                            help=f"Exact 1σ band: ${model.lo1:,.0f} – ${model.hi1:,.0f}")
                 c[2].metric(f"Latest close ({model.actual_date:%d %b})", f"${model.actual:,.0f}", f"{model.z:+.1f}σ vs model")
                 c[3].metric("30-session net flow", f"{model.roll_flow:,.0f} BTC",
                             help=f"To the {model.flow_date:%d %b %Y} session. Anchor: close on {model.anchor_date:%d %b %Y}, ${model.anchor_price:,.0f}.")
@@ -1700,13 +1701,42 @@ _CHARTS = {
 # ------------------------------------------------------------------ page body
 px = _load_btc()
 
-_contents = []
-for _sec, _keys in ECO_SECTIONS:
-    _bits = " · ".join(f"[{_CHARTS[k][1]}](#{eco.anchor(_sec, _CHARTS[k][1])})" for k in _keys)
-    _contents.append(f"**[{_sec}](#{eco.anchor(_sec)})** — {_bits}")
-st.markdown("#### Contents\n" + "\n\n".join(_contents))
+# One section per render (26 Dec 2026, memory): draw only the chosen section instead of all 29 charts
+# on every rerun (except during a Home chart blast, which needs all selected charts).
+# Links: ?section=<section anchor> opens that section.
+_ECO_SEC_KEY, _ECO_SEC_QP, _ECO_SEC_SEEN = "eco_section", "section", "eco_section_qp_seen"
+_eco_names = [sec for sec, _ in ECO_SECTIONS]
+_eco_by_anchor = {eco.anchor(sec): sec for sec in _eco_names}
+_eco_qp = st.query_params.get(_ECO_SEC_QP)
+if isinstance(_eco_qp, list):
+    _eco_qp = _eco_qp[0] if _eco_qp else None
+_eco_qp_sec = _eco_by_anchor.get(str(_eco_qp).strip().lower()) if _eco_qp else None
+if _eco_qp_sec and st.session_state.get(_ECO_SEC_SEEN) != _eco_qp:
+    st.session_state[_ECO_SEC_KEY] = _eco_qp_sec
+    st.session_state[_ECO_SEC_SEEN] = _eco_qp
+if st.session_state.get(_ECO_SEC_KEY) not in _eco_names:
+    st.session_state[_ECO_SEC_KEY] = _eco_names[0]
 
-for _sec, _keys in ECO_SECTIONS:
+
+def _eco_section_links(current: str) -> str:
+    return " · ".join(f"**{sec}**" if sec == current else f"[{sec}](?{_ECO_SEC_QP}={eco.anchor(sec)})"
+                      for sec in _eco_names)
+
+
+_eco_picked = st.segmented_control("Section", _eco_names, key=_ECO_SEC_KEY, label_visibility="collapsed")
+_eco_current = _eco_picked if _eco_picked in _eco_names else st.session_state.get(_ECO_SEC_KEY, _eco_names[0])
+if _eco_current not in _eco_names:
+    _eco_current = _eco_names[0]
+if _eco_qp and _eco_by_anchor.get(str(_eco_qp).strip().lower()) != _eco_current:
+    st.query_params[_ECO_SEC_QP] = eco.anchor(_eco_current)
+_eco_keys_now = dict(ECO_SECTIONS)[_eco_current]
+
+st.markdown("#### Sections\n" + _eco_section_links(_eco_current))
+_eco_bits = " · ".join(f"[{_CHARTS[k][1]}](#{eco.anchor(_eco_current, _CHARTS[k][1])})" for k in _eco_keys_now)
+st.caption(f"**{_eco_current}** — {len(_eco_keys_now)} charts: {_eco_bits}")
+
+_eco_render_groups = ECO_SECTIONS if _blast_step is not None else [(s, ks) for s, ks in ECO_SECTIONS if s == _eco_current]
+for _sec, _keys in _eco_render_groups:
     st.divider()
     st.header(_sec, anchor=eco.anchor(_sec))
     for _k in _keys:

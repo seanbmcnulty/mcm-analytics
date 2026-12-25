@@ -103,13 +103,19 @@ def to_local_ts(ts):
 # ---------------------------------------------------------------------------
 
 def add_watermark(fig: go.Figure, text: str = "MCM Analytics") -> None:
-    """Faint branding mark, pinned to the top-right of the header block."""
+    """Faint branding mark, pinned above the top-right edge so it clears right-hand axes & colorbars."""
     if fig is None:
         return
     try:
+        # Ensure enough top margin for the shifted watermark without crowding titles/legends.
+        cur_m = fig.layout.margin
+        cur_t = getattr(cur_m, "t", None)
+        if cur_t is not None and cur_t < 48:
+            fig.update_layout(margin=dict(t=48))
         fig.add_annotation(
             x=1.0, y=1.0, xref="paper", yref="paper",
-            xanchor="right", yanchor="bottom", text=text, showarrow=False,
+            xanchor="right", yanchor="bottom", yshift=22,
+            text=text, showarrow=False,
             font=dict(size=10, color="rgba(138,138,138,0.65)"),
         )
     except Exception:

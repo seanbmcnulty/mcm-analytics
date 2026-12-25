@@ -98,12 +98,20 @@ def test_each_macro_page_renders_cleanly_and_no_chart_repeats():
         at = AppTest.from_file(str(PAGES_DIR / page), default_timeout=600)
         at.run()
         todo = [None]
+        sec_key = None
         if page == "13_Macro_Vitals.py":
-            # Lazy sections (25 Dec 2026): one section per render, so visit each.
+            sec_key = "mv_section"
             todo += [sec for sec, _charts in mv.sections()[1:]]
+        elif page == "16_Daily_Shot.py":
+            from lib import dailyshot
+            sec_key = "ds_section"
+            todo += [sec for sec, _charts in dailyshot.sections()[1:]]
+        elif page == "17_Ecoinometrics.py":
+            sec_key = "eco_section"
+            todo += list(at.segmented_control(key=sec_key).options)[1:]
         for sec in todo:
             if sec is not None:
-                at.segmented_control(key="mv_section").set_value(sec).run()
+                at.segmented_control(key=sec_key).set_value(sec).run()
             assert not at.exception, (page, [e.value for e in at.exception])
             errs = [e.value for e in at.error if "could not be drawn" in e.value or "Could not draw" in e.value]
             assert not errs, (page, errs)

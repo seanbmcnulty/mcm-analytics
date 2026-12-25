@@ -34,7 +34,7 @@ def test_day_streaks_empty_and_nan():
 
 def test_day_streaks_real_csv_matches_the_11_dec_issue():
     s = er.day_streaks(pd.read_csv(DATA / "etf_flows.csv", parse_dates=["date"]))
-    tail = s[s["date"] >= "2026-12-02"]
+    tail = s[(s["date"] >= "2026-12-02") & (s["date"] <= "2026-12-11")]
     assert tail["run"].tolist() == [1, -1, -2, 1, 2, 3, -1, -2]      # three inflow days then outflows
     assert s["date"].iloc[-1] >= pd.Timestamp("2026-12-11")
     assert s["run"].min() == -13                                     # longest outflow streak on record
