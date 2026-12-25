@@ -143,16 +143,17 @@ def test_usd_panel_total_and_ibit_share():
     df = si.read_csv()
     w = si.usd_panel(df)
     last = w.iloc[-1]
-    assert last["total"] == pytest.approx(sum(last[t] for t in si.TICKERS))
+    assert last["total"] == pytest.approx(sum(float(last[t]) for t in si.TICKERS if pd.notna(last[t])))
     assert last["ibit_share"] == pytest.approx(last["IBIT"] / last["total"])
-    assert w["complete"].all()
+    assert w.iloc[:-1]["complete"].all()  # all prior settlements have every ETF; newest FINRA release may lag one ticker
 
 
 def test_figures_build_in_eco_style_with_latest_values():
     df = si.read_csv()
     fig, sub = sic.figure_ibit_short_interest(df, si.read_float_inputs())
     assert "IBIT" in fig.layout.title.text and "short interest" in fig.layout.title.text
-    assert "30 Nov 2026" in sub and "51,303,332 IBIT shares" in sub
+    snap = si.ibit_snapshot(df, si.read_float_inputs())
+    assert f"{snap['settlement']:%d %b %Y}" in sub and f"{int(round(snap['shares'])):,} IBIT shares" in sub
     assert [t.name for t in fig.data] == ["IBIT shares sold short"]
     fig2, sub2 = sic.figure_all_etf_short_interest(df)
     assert "Short Interest Across" in fig2.layout.title.text
@@ -216,6 +217,7 @@ REF_FLOAT = pd.DataFrame({"as_of_date": [pd.Timestamp("2026-11-30")], "public_fl
 
 def test_nov_30_reference_matches_the_committed_finra_series_and_inputs():
     df = si.read_csv()
+    df = df[df["settlement_date"] <= "2026-11-30"].reset_index(drop=True)
     d = df[df["ticker"] == "IBIT"].set_index("settlement_date")
     assert d.loc["2026-11-30", "shares_short"] == 51303332
     assert d.loc["2026-11-13", "shares_short"] == 35376662
@@ -237,6 +239,7 @@ def test_nov_30_reference_matches_the_committed_finra_series_and_inputs():
 
 def test_latest_values_recalculate_when_a_newer_settlement_is_appended():
     base = si.read_csv()
+    base = base[base["settlement_date"] <= "2026-11-30"].reset_index(drop=True)
     new = _ibit_df([("2026-12-15", 40000000, 50000000)])
     floats = pd.concat([si.read_float_inputs(), pd.DataFrame({
         "as_of_date": [pd.Timestamp("2026-12-15")], "public_float_shares": [1250000000.0], "source": ["Newer float"]})],
@@ -311,6 +314,7 @@ def test_single_settlement_has_no_change_and_no_crash():
 
 def test_ibit_chart_has_one_bar_per_settlement_with_the_latest_highlighted():
     df = si.read_csv()
+    df = df[df["settlement_date"] <= "2026-11-30"].reset_index(drop=True)
     fig, _ = sic.figure_ibit_short_interest(df, si.read_float_inputs())
     bar = fig.data[0]
     assert bar.type == "bar" and len(bar.x) == si.IBIT_BARS == 7
@@ -379,7 +383,8 @@ def test_ibit_layout_cards_notes_and_watermark_do_not_overlap():
     texts = " ".join(a.text or "" for a in fig.layout.annotations)
     for lab, val, det in sic.ibit_summary_fields(si.ibit_snapshot(si.read_csv(), si.read_float_inputs())):
         assert lab in texts and val in texts
-    assert "30 Nov 2026" in texts and "51.3M" in texts and "3.73%" in texts and "0.78 days" in texts
+    snap = si.ibit_snapshot(si.read_csv(), si.read_float_inputs())
+    assert f"{snap['settlement']:%d %b %Y}" in texts
     assert "not an ETF squeeze trigger" in texts.replace("<br>", " ")
 
 

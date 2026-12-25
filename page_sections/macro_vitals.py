@@ -161,7 +161,7 @@ st.sidebar.caption(f"{len(mv.CHARTS)} charts in {len(groups)} sections.")
 if _fetched is not None:
     st.caption(f"Live data as of **{_fetched:%d %b %Y %H:%M} SGT**.")
 else:
-    st.caption(f"Showing the committed FRED data (to **{data_hub.as_of_text(df) or 'n/a'}**) while live data loads.")
+    st.caption(f"Showing the committed FRED data (to **{data_hub.as_of_text(df, exclude_cols=('IORB',), max_date=_now.date()) or 'n/a'}**) while live data loads.")
 if _state in ("started", "running"):
     data_hub.autorefresh_when_ready("macrovitals")
 if fred_errors:

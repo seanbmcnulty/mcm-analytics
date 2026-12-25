@@ -95,13 +95,40 @@ if notes:
     st.info("Some live sources did not answer, so those charts use the committed CSV of earlier real values "
             "(see each chart's source line): " + "; ".join(notes[:6]) + (" …" if len(notes) > 6 else ""))
 
-_contents = []
-for section, charts in groups:
-    bits = " · ".join(f"[{c.title}](#{dailyshot.anchor(section, c.key)})" for c in charts)
-    _contents.append(f"**[{section}](#{dailyshot.anchor(section)})** — {bits}")
-st.markdown("#### Contents\n" + "\n\n".join(_contents))
+# One section per render (26 Dec 2026, memory): draw only the chosen section instead of all 61 charts
+# on every rerun. Links: ?section=<section anchor> opens that section.
+_DS_SEC_KEY, _DS_SEC_QP, _DS_SEC_SEEN = "ds_section", "section", "ds_section_qp_seen"
+_ds_names = [sec for sec, _ in groups]
+_ds_by_anchor = {dailyshot.anchor(sec): sec for sec in _ds_names}
+_ds_qp = st.query_params.get(_DS_SEC_QP)
+if isinstance(_ds_qp, list):
+    _ds_qp = _ds_qp[0] if _ds_qp else None
+_ds_qp_sec = _ds_by_anchor.get(str(_ds_qp).strip().lower()) if _ds_qp else None
+if _ds_qp_sec and st.session_state.get(_DS_SEC_SEEN) != _ds_qp:
+    st.session_state[_DS_SEC_KEY] = _ds_qp_sec
+    st.session_state[_DS_SEC_SEEN] = _ds_qp
+if st.session_state.get(_DS_SEC_KEY) not in _ds_names:
+    st.session_state[_DS_SEC_KEY] = _ds_names[0]
 
-for section, charts in groups:
+
+def _ds_section_links(current: str) -> str:
+    return " · ".join(f"**{sec}**" if sec == current else f"[{sec}](?{_DS_SEC_QP}={dailyshot.anchor(sec)})"
+                      for sec in _ds_names)
+
+
+_ds_picked = st.segmented_control("Section", _ds_names, key=_DS_SEC_KEY, label_visibility="collapsed")
+_ds_current = _ds_picked if _ds_picked in _ds_names else st.session_state.get(_DS_SEC_KEY, _ds_names[0])
+if _ds_current not in _ds_names:
+    _ds_current = _ds_names[0]
+if _ds_qp and _ds_by_anchor.get(str(_ds_qp).strip().lower()) != _ds_current:
+    st.query_params[_DS_SEC_QP] = dailyshot.anchor(_ds_current)
+_ds_charts_now = dict(groups)[_ds_current]
+
+st.markdown("#### Sections\n" + _ds_section_links(_ds_current))
+_ds_bits = " · ".join(f"[{c.title}](#{dailyshot.anchor(_ds_current, c.key)})" for c in _ds_charts_now)
+st.caption(f"**{_ds_current}** — {len(_ds_charts_now)} charts: {_ds_bits}")
+
+for section, charts in [(s, c) for s, c in groups if s == _ds_current]:
     st.divider()
     st.header(section, anchor=dailyshot.anchor(section))
     for chart in charts:

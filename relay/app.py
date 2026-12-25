@@ -27,9 +27,14 @@ from urllib.parse import parse_qsl, urlencode, urlsplit
 
 import requests
 
-HOSTS = {"www": "https://www.deribit.com", "history": "https://history.deribit.com"}
-# Methods the app uses (lib/deribit.py, lib/dailyshot.py, lib/vol_lead_data.py, lib/tenx.py, lib/block_tape.py)
-# and the seconds a response is kept.
+HOSTS = {
+    "www": "https://www.deribit.com/api/v2/public",
+    "history": "https://history.deribit.com/api/v2/public",
+    "binance_eapi": "https://eapi.binance.com/eapi/v1",
+    "binance_fapi": "https://fapi.binance.com/fapi/v1",
+    "bybit": "https://api.bybit.com/v5/market",
+}
+# Per-host allowlists of public GET endpoints and their cache TTLs (seconds).
 ALLOWED = {
     "get_last_trades_by_currency_and_time": 8,
     "get_tradingview_chart_data": 15,
@@ -39,6 +44,24 @@ ALLOWED = {
     "get_funding_rate_history": 60,
     "get_instruments": 300,
     "ticker": 5,
+}
+ALLOWED_BY_HOST = {
+    "www": ALLOWED,
+    "history": ALLOWED,
+    "binance_eapi": {
+        "blockTrades": 8,
+        "exchangeInfo": 300,
+        "index": 5,
+    },
+    "binance_fapi": {
+        "indexPriceKlines": 15,
+    },
+    "bybit": {
+        "recent-trade": 8,
+        "tickers": 5,
+        "index-price-kline": 15,
+        "instruments-info": 300,
+    },
 }
 MAX_CACHE = 400
 MAX_BODY = 25 * 1024 * 1024
@@ -89,12 +112,12 @@ def forward(host: str, method: str, query: str, get=None) -> tuple[int, bytes, s
     if hit:
         return hit[0], hit[1], "hit"
     get = get or _session.get
-    url = f"{HOSTS[host]}/api/v2/public/{method}"
+    url = f"{HOSTS[host]}/{method}"
     params = parse_qsl(query, keep_blank_values=True)
     r = get(url, params=params, timeout=UPSTREAM_TIMEOUT)
     body = r.content[:MAX_BODY]
     if r.status_code == 200:
-        cache_put(key, 200, body, ALLOWED[method])
+        cache_put(key, 200, body, ALLOWED_BY_HOST[host][method])
     return r.status_code, body, "miss"
 
 
@@ -131,7 +154,7 @@ class Handler(BaseHTTPRequestHandler):
             t0 = time.time()
             try:
                 r = (self.get_upstream or _session.get)(
-                    f"{HOSTS['www']}/api/v2/public/get_index_price", params={"index_name": "btc_usd"},
+                    f"{HOSTS['www']}/get_index_price", params={"index_name": "btc_usd"},
                     timeout=UPSTREAM_TIMEOUT)
                 ok = r.status_code == 200
                 price = (r.json().get("result") or {}).get("index_price") if ok else None
@@ -143,7 +166,7 @@ class Handler(BaseHTTPRequestHandler):
         if len(segs) != 3 or segs[0] != "relay" or segs[1] not in HOSTS:
             return self._json(404, {"relay_error": "unknown path"})
         host, method = segs[1], segs[2]
-        if method not in ALLOWED:
+        if method not in ALLOWED_BY_HOST[host]:
             return self._json(403, {"relay_error": f"method {method!r} is not on the allowlist"})
         try:
             status, body, cache = forward(host, method, parts.query, get=self.get_upstream)

@@ -364,7 +364,7 @@ try:
         fig = go.Figure()
         fig.add_trace(go.Scatter(
             x=x, y=y, mode="markers",
-            marker=dict(size=7, color=merged["days_ago"], colorscale="Portland", cmin=0, cmax=max(1.0, float(merged["days_ago"].max())), colorbar=dict(title="Days Ago")),
+            marker=dict(size=7, color=merged["days_ago"], colorscale="Portland", cmin=0, cmax=max(1.0, float(merged["days_ago"].max())), colorbar=dict(title="Days Ago", len=0.85, y=0.45)),
             hovertemplate="Spot: %{x:,." + str(_spot_dp(asset)) + "f}<br>" + y_label + ": %{y:.2f}%<extra></extra>",
             name="(spot, value)",
         ))
@@ -782,7 +782,7 @@ try:
             days_ago_max = max(float(days_ago.max()) if len(days_ago) else 1.0, 1.0)
             marker_kw = dict(size=8, color=days_ago, colorscale="Portland", cmin=0, cmax=days_ago_max)
             if i == 0:
-                marker_kw["colorbar"] = dict(title="Days Ago")
+                marker_kw["colorbar"] = dict(title="Days Ago", len=0.85, y=0.45)
             else:
                 marker_kw["showscale"] = False
             fig.add_trace(go.Scatter(x=window_df["spot"], y=vol_display, mode="markers", marker=marker_kw,
@@ -1232,7 +1232,7 @@ try:
             interval_label = st.selectbox("DVol candle interval", list(RESOLUTION_MAP.keys()), index=3)
             resolution = RESOLUTION_MAP[interval_label]
         with col3:
-            st.caption(f"📅 Last updated: {datetime.now():%Y-%m-%d %H:%M:%S}")
+            st.caption(f"📅 Last updated: {fx_style.local_now():%d %b %Y %H:%M:%S} {fx_style.DISPLAY_TZ_LABEL}")
         prediction_windows = _prediction_windows_for_lookback(days)
 
         st.markdown("---")

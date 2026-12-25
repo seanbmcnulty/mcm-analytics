@@ -824,6 +824,20 @@ def _par(fn, keys, workers=8):
 # ---------------------------------------------------------------------------
 # Page
 # ---------------------------------------------------------------------------
+def order_view_assets(assets: List[str], active: List[str], core: List[str]) -> List[str]:
+    """Choose the underlyings shown in the single-view selector.
+
+    Active underlyings come first (BTC first if active, then ETH, then remaining active in their
+    premium-sorted order). When the window has zero blocks across the venue, fall back to core
+    underlyings so the user still has an empty-state view to inspect.
+    """
+    if active:
+        lead = [a for a in ("BTC", "ETH") if a in active]
+        rest = [a for a in active if a not in lead]
+        return lead + rest
+    return list(core) if core else list(assets)
+
+
 def render_page(venue) -> None:
     _VENUES[venue.key] = venue
     core = list(venue.assets)
@@ -943,24 +957,49 @@ def render_page(venue) -> None:
     if note:
         st.info(note)
 
-    # Headline: every listed underlying, one metric each, same order as the tabs.
-    for r in range(0, len(assets), 6):
-        for c, a in zip(st.columns(6), assets[r:r + 6]):
+    inactive = [a for a in assets if data[a].empty]
+    view_assets = order_view_assets(assets, active, core)
+    # Headline: show active underlyings (or core when window is empty); collapse zero-block
+    # underlyings behind an expander so Derive/Paradex don't flood the top with zero-count cards.
+    headline_assets = active if active else core
+    for r in range(0, len(headline_assets), 6):
+        row_assets = headline_assets[r:r + 6]
+        for c, a in zip(st.columns(min(6, max(1, len(row_assets)))), row_assets):
             n = len(data[a])
             c.metric(f"{a} Blocks", f"{n}", f"${_prem(a):,.0f} premium" if n else None, delta_color="off")
+    if inactive and active:
+        with st.expander(f"Inactive underlyings ({len(inactive)} with 0 blocks in this window)", expanded=False):
+            notes_inact = []
+            for a in inactive:
+                n_raw = 0 if frames.get(a) is None else len(frames[a])
+                notes_inact.append(f"**{a}** ({n_raw} below {min_sizes[a]:g} min)" if n_raw else f"**{a}**")
+            st.caption("No qualifying block trades in this window: " + ", ".join(notes_inact) + ".")
 
-    if own and own.get("configured") and not own.get("error"):
+    has_own = bool(own and own.get("configured") and not own.get("error"))
+    if has_own:
         s_own = own_summary({a: data[a] for a in active})
         st.success(f"🏆 We won {s_own['won']} of {s_own['blocks']} blocks in this window "
                    f"({s_own['premium_share']:.1%} of premium). Won blocks are ringed in gold on the trade "
-                   "charts and shaded in the package tables; see the Won vs Market tab.")
-    figs = {a: build_figs(data[a], hists[a], dvols[a], spots.get(a) or 0.0, a, venue) for a in active}
-    has_own = bool(own and own.get("configured") and not own.get("error"))
-    won_figs = {a: plot_won_vs_market(data[a], a, venue.title) for a in active} if has_own else {}
-    n_charts = len(next(iter(figs.values()))) if figs else 0
+                   "charts and shaded in the package tables; see the Won vs Market view.")
+
+    # Lazy figure builders: only build Plotly figures for the chosen underlying (or on-demand for
+    # Telegram / Home blast), avoiding st.tabs building 100-250+ unused charts every rerun.
+    _figs_cache: Dict[str, List[go.Figure]] = {}
+    def _get_figs(a: str) -> List[go.Figure]:
+        if a not in _figs_cache:
+            _figs_cache[a] = build_figs(data[a], hists[a], dvols[a], spots.get(a) or 0.0, a, venue)
+        return _figs_cache[a]
+
+    _won_cache: Dict[str, go.Figure] = {}
+    def _get_won_fig(a: str) -> go.Figure:
+        if a not in _won_cache:
+            _won_cache[a] = plot_won_vs_market(data[a], a, venue.title)
+        return _won_cache[a]
+
+    n_charts = (14 if venue.has_mark else 13) if active else 0
 
     tg_ok = telegram.is_configured()
-    btc_eth = [a for a in ("BTC", "ETH") if a in figs]
+    btc_eth = [a for a in ("BTC", "ETH") if a in active]
     with tg_box:
         st.caption("Send charts to Telegram (as images):" if tg_ok else f"Telegram not configured: {telegram.config_status()}")
         pick = st.selectbox("Underlying", active or ["—"], key=f"{venue.key}_tg_pick", label_visibility="collapsed",
@@ -971,21 +1010,31 @@ def render_page(venue) -> None:
         c_all = st.button("📤 All with data", key=f"{venue.key}_tg_all", width="stretch", disabled=not (tg_ok and active),
                           help=f"Send every underlying that has blocks ({len(active)} x {n_charts} charts).")
 
-    extra = getattr(venue, "extra_tab", None)       # optional (title, render_fn) venue-specific tab
+    extra = getattr(venue, "extra_tab", None)       # optional (title, render_fn) venue-specific view
     own_tab = bool(getattr(venue, "fetch_own", None))
-    tabs = st.tabs([f"📈 {a}" for a in assets] + ["📊 ALL (2x2 Grid)", "📋 Block Trade Statistics"]
-                   + (["🏆 Won vs Market"] if own_tab else []) + ([extra[0]] if extra else []))
-    for i, a in enumerate(assets):
-        with tabs[i]:
-            st.markdown(f'<div class="asset-header">{a} Option Block Flow Analysis — {venue.title}</div>',
-                        unsafe_allow_html=True)
-            df = data[a]
-            if df.empty:
-                n_raw = 0 if frames.get(a) is None else len(frames[a])
-                st.info(f"No {a} blocks in this window"
-                        + (f" at/above the {min_sizes[a]:g} minimum size ({n_raw} below it)." if n_raw else "."))
-                continue
-            fs = figs[a]
+    view_options = (
+        [f"📈 {a}" for a in view_assets]
+        + ["📊 ALL (2x2 Grid)", "📋 Block Trade Statistics"]
+        + (["🏆 Won vs Market"] if own_tab else [])
+        + ([extra[0]] if extra else [])
+    )
+    view_key = f"{venue.key}_view"
+    if st.session_state.get(view_key) not in view_options:
+        st.session_state[view_key] = view_options[0]
+    picked_view = st.segmented_control("View", view_options, key=view_key, label_visibility="collapsed")
+    current_view = picked_view if picked_view in view_options else st.session_state.get(view_key, view_options[0])
+
+    if current_view.startswith("📈 "):
+        a = current_view[2:].strip()
+        st.markdown(f'<div class="asset-header">{a} Option Block Flow Analysis — {venue.title}</div>',
+                    unsafe_allow_html=True)
+        df = data[a]
+        if df.empty:
+            n_raw = 0 if frames.get(a) is None else len(frames[a])
+            st.info(f"No {a} blocks in this window"
+                    + (f" at/above the {min_sizes[a]:g} minimum size ({n_raw} below it)." if n_raw else "."))
+        else:
+            fs = _get_figs(a)
             k = f"{venue.key}_{a}"
             st.plotly_chart(add_won_overlay(go.Figure(fs[0]), df) if has_own else fs[0],
                             width="stretch", key=f"{k}_scatter")
@@ -1018,61 +1067,62 @@ def render_page(venue) -> None:
                 fmt["Perp hedge"] = "{:+,.3f}"
             st.dataframe(_style_packages(pk, fmt), width="stretch", hide_index=True)
 
-    if c_one and pick in figs:
-        _send_many([(pick, f) for f in figs[pick]], pick, venue.title)
-    if c_pair and btc_eth:
-        _send_many([(a, f) for a in btc_eth for f in figs[a]], "BTC+ETH", venue.title)
-    if c_all:
-        _send_many([(a, f) for a in active for f in figs[a]], "all underlyings", venue.title)
-
-    if blast_step is not None:
-        want = blast.selected(blast_step)
-        b_assets = blast.assets_for(blast_step)
-        sendable = [a for a in b_assets if a in figs]
-        pairs = [(a, f) for a in sendable for k, f in zip(CHART_KEYS, figs[a]) if k in want]
-        if "won" in want:
-            pairs += [(a, won_figs[a]) for a in sendable if a in won_figs]
-        if pairs:
-            n_ok, why = _send_many(pairs, ", ".join(sendable), venue.title)
-        else:
-            n_ok, why = 0, []
-        idle = [a for a in b_assets if a not in figs]
-        notes = [f"no blocks for {', '.join(idle)}"] if idle else []
-        if "won" in want and not has_own:
-            notes.append("won-vs-market chart skipped (no read-only API keys for this venue)"
-                         if getattr(venue, "fetch_own", None) else "won-vs-market chart is OKX/Paradex only")
-        blast.finish(blast_step, n_ok, why, note=("; ".join(notes) or None))
-
-    with tabs[len(assets)]:
+    elif current_view == "📊 ALL (2x2 Grid)":
         st.markdown(f'<div class="asset-header">📊 ALL {venue.title} Block Trades Overview</div>', unsafe_allow_html=True)
-        for r in range(0, len(core), 2):
+        grid_assets = core if core else view_assets[:4]
+        for r in range(0, len(grid_assets), 2):
             cc = st.columns(2)
-            for c, a in zip(cc, core[r:r + 2]):
+            for c, a in zip(cc, grid_assets[r:r + 2]):
                 c.plotly_chart(plot_scatter(data[a], hists[a], dvols[a], a, venue.perp_label),
                                width="stretch", key=f"{venue.key}_grid_{a}")
 
-    with tabs[len(assets) + 1]:
+    elif current_view == "📋 Block Trade Statistics":
         st.markdown('<div class="asset-header">📋 Block Trade Statistics (Greeks & Expiry Breakdown)</div>',
                     unsafe_allow_html=True)
         if not active:
             st.info("No block trades in this window.")
         else:
-            sub = st.tabs(active)
-            for s_tab, a in zip(sub, active):
-                with s_tab:
-                    st.subheader(f"{a} Greeks & Volume by Expiry")
-                    st.dataframe(style_statistics_table(create_expiry_table(data[a], venue.has_mark)), width="stretch")
-                    st.caption("Greeks are dollar Greeks at execution using each trade's own (price-implied) IV; "
-                               "Delta/Vega/Gamma are signed from the taker's side (buy +, sell -).")
+            stat_key = f"{venue.key}_stat_asset"
+            if st.session_state.get(stat_key) not in active:
+                st.session_state[stat_key] = active[0]
+            stat_pick = st.segmented_control("Asset", active, key=stat_key, label_visibility="collapsed")
+            a = stat_pick if stat_pick in active else active[0]
+            st.subheader(f"{a} Greeks & Volume by Expiry")
+            st.dataframe(style_statistics_table(create_expiry_table(data[a], venue.has_mark)), width="stretch")
+            st.caption("Greeks are dollar Greeks at execution using each trade's own (price-implied) IV; "
+                       "Delta/Vega/Gamma are signed from the taker's side (buy +, sell -).")
 
-    if own_tab:
-        with tabs[len(assets) + 2]:
-            _render_own_tab(venue, own, data, active, start_sgt)
-            if has_own and won_figs:
-                if st.button("🏆 Send won-vs-market charts to Telegram", key=f"{venue.key}_tg_won",
-                             disabled=not tg_ok):
-                    _send_many([(a, won_figs[a]) for a in active], "won vs market", venue.title)
+    elif own_tab and current_view == "🏆 Won vs Market":
+        _render_own_tab(venue, own, data, active, start_sgt)
+        if has_own and active:
+            if st.button("🏆 Send won-vs-market charts to Telegram", key=f"{venue.key}_tg_won",
+                         disabled=not tg_ok):
+                _send_many([(a, _get_won_fig(a)) for a in active], "won vs market", venue.title)
 
-    if extra:
-        with tabs[len(assets) + 2 + int(own_tab)]:
-            extra[1]()
+    elif extra and current_view == extra[0]:
+        extra[1]()
+
+    if c_one and pick in active:
+        _send_many([(pick, f) for f in _get_figs(pick)], pick, venue.title)
+    if c_pair and btc_eth:
+        _send_many([(a, f) for a in btc_eth for f in _get_figs(a)], "BTC+ETH", venue.title)
+    if c_all:
+        _send_many([(a, f) for a in active for f in _get_figs(a)], "all underlyings", venue.title)
+
+    if blast_step is not None:
+        want = blast.selected(blast_step)
+        b_assets = blast.assets_for(blast_step)
+        sendable = [a for a in b_assets if a in active]
+        pairs = [(a, f) for a in sendable for k, f in zip(CHART_KEYS, _get_figs(a)) if k in want]
+        if "won" in want and has_own:
+            pairs += [(a, _get_won_fig(a)) for a in sendable]
+        if pairs:
+            n_ok, why = _send_many(pairs, ", ".join(sendable), venue.title)
+        else:
+            n_ok, why = 0, []
+        idle = [a for a in b_assets if a not in active]
+        notes = [f"no blocks for {', '.join(idle)}"] if idle else []
+        if "won" in want and not has_own:
+            notes.append("won-vs-market chart skipped (no read-only API keys for this venue)"
+                         if getattr(venue, "fetch_own", None) else "won-vs-market chart is OKX/Paradex only")
+        blast.finish(blast_step, n_ok, why, note=("; ".join(notes) or None))

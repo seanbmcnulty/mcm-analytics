@@ -60,7 +60,24 @@ _STORE: Dict[str, Dict[str, Dict]] = {}     # base -> execId -> raw block row
 _COVERAGE: Dict[str, Dict] = {}             # base -> {"oldest_ms", "n"} of the latest recent-trade fetch
 
 
-def _api_base() -> str:
+def _relay_cfg() -> tuple[str, str]:
+    """Optional Singapore-region relay (CRYPTO_RELAY_URL + token) for geo-blocked hosts."""
+    url = os.environ.get("CRYPTO_RELAY_URL", "").strip().rstrip("/")
+    tok = (os.environ.get("CRYPTO_RELAY_TOKEN") or os.environ.get("DERIBIT_RELAY_TOKEN")
+           or os.environ.get("RELAY_TOKEN") or "").strip()
+    if not url or not tok:
+        try:
+            import streamlit as st
+            sec = st.secrets.get("crypto_relay", {}) or {}
+            url = url or str(sec.get("url") or st.secrets.get("CRYPTO_RELAY_URL") or "").strip().rstrip("/")
+            tok = tok or str(sec.get("token") or st.secrets.get("CRYPTO_RELAY_TOKEN")
+                             or st.secrets.get("DERIBIT_RELAY_TOKEN") or "").strip()
+        except Exception:
+            pass
+    return url, tok
+
+
+def _api_base() -> tuple[str, dict, bool]:
     base = os.environ.get("BYBIT_API_BASE", "")
     if not base:
         try:
@@ -68,14 +85,21 @@ def _api_base() -> str:
             base = st.secrets.get("bybit", {}).get("api_base", "")
         except Exception:
             base = ""
-    return (base or DEFAULT_API_BASE).rstrip("/")
+    if base:
+        return base.rstrip("/"), {}, False
+    r_url, r_tok = _relay_cfg()
+    if r_url:
+        return f"{r_url}/relay/bybit", ({"X-Relay-Token": r_tok} if r_tok else {}), True
+    return DEFAULT_API_BASE.rstrip("/"), {}, False
 
 
 def _get(path: str, params: Dict, timeout: int = 30, retries: int = 3) -> Dict:
     last: Optional[Exception] = None
     for attempt in range(retries):
         try:
-            r = _session.get(f"{_api_base()}{path}", params=params, timeout=timeout)
+            base_url, hdrs, is_relay = _api_base()
+            rel_path = path.removeprefix("/v5/market") if is_relay else path
+            r = _session.get(f"{base_url}{rel_path}", params=params, headers=hdrs or None, timeout=timeout)
             if r.status_code == 403 or "block access from your country" in r.text[:300]:
                 raise PermissionError(
                     "Bybit blocks requests from this server's region (HTTP 403 geo-block). Set the BYBIT_API_BASE "
@@ -258,7 +282,7 @@ class _Venue:
     has_iv = True
     perp_label = "Index"
     notice = ("Bybit blocks US servers, so on the deployed Streamlit Cloud app this page will show a fetch error. It "
-              "works when the app is run locally from Singapore. Fix still to be decided (local recorder or a "
+              "works when run locally from Singapore or via a Singapore-region relay (set CRYPTO_RELAY_URL + "
               "Singapore relay via `BYBIT_API_BASE`).")
     definition = ("**Block definition:** option executions with `isBlockTrade=true` in "
                   "`GET /v5/market/recent-trade?category=option` (USDT-settled linear options). `side` is the "

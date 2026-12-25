@@ -115,14 +115,31 @@ def hack_scatter(res, horizon: int) -> go.Figure:
         g = res[res["date"].dt.year == year].sort_values(
             ["complete", "loss_usd_m"], ascending=[False, True])
         positions, symbols, sizes, widths, custom = [], [], [], [], []
+        # Precompute all points in (log10(loss), return%) so nearby labels pick opposite sides.
+        _all_pts = [
+            (math.log10(max(float(rr["loss_usd_m"]), 1e-3)), float(rr["partial"]) * 100.0, str(rr["exchange"]), int(rr["date"].year))
+            for _, rr in res.iterrows()
+        ]
         for _, row in g.iterrows():
             v, r = float(row["loss_usd_m"]), float(row["partial"])
+            lx, ry = math.log10(max(v, 1e-3)), r * 100.0
+            ex, yr = str(row["exchange"]), int(row["date"].year)
+            # Check if another point sits immediately to the right at a similar return level
+            # (e.g. Binance 2019 at $40M directly left of Bitfinex 2016 at $70M).
+            crowd_right = any(
+                (ox, oy, oex, oyr) != (lx, ry, ex, yr)
+                and 0.0 < (ox - lx) < 0.45
+                and abs(oy - ry) < 12.0
+                for ox, oy, oex, oyr in _all_pts
+            )
             # The largest hack is the rightmost point on the log axis; its
             # label stays to the left of the dot so it isn't clipped.
             if v == xmax:
                 positions.append("middle left")
             elif v > 400:
                 positions.append("top left")
+            elif crowd_right:
+                positions.append("bottom left" if r < 0 else "top left")
             elif r < 0:
                 positions.append("bottom right")
             else:

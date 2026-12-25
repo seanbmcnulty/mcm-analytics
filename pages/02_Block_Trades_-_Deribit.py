@@ -1498,9 +1498,14 @@ try:
             disabled=not _tg_configured,
             help=f"Send every asset's charts to Telegram ({CHARTS_PER_ASSET * len(ASSETS)} charts total).")
 
-    # Tabs
+    # Single-view selector (26 Dec 2026): replaces st.tabs so only the chosen underlying builds
+    # Plotly figures per rerun (~14 figures instead of 88 across all tabs + 2x2 grid).
     tab_names = [f"📈 {a.replace('_USDC', '')}" for a in ASSETS] + ["📊 ALL (2x2 Grid)", "📋 Block Trade Statistics"]
-    tabs = st.tabs(tab_names)
+    _asset_by_view = {f"📈 {a.replace('_USDC', '')}": a for a in ASSETS}
+    if st.session_state.get("deribit_bt_view") not in tab_names:
+        st.session_state["deribit_bt_view"] = tab_names[0]
+    _picked_view = st.segmented_control("View", tab_names, key="deribit_bt_view", label_visibility="collapsed")
+    _current_view = _picked_view if _picked_view in tab_names else st.session_state.get("deribit_bt_view", tab_names[0])
 
     def get_asset_multipliers(asset):
         if asset == 'BTC': return 0.15, 1.0
@@ -1511,100 +1516,134 @@ try:
         if 'HYPE' in asset: return 0.5/150, 1.0/150
         return 0.5/150, 1.0/150
 
-    # ---------------------------------------------------------------------------
-    # Render Individual Asset Tabs
-    # ---------------------------------------------------------------------------
-    asset_figs_dict = {}  # asset -> list of figs, built once here and reused by
-                           # both st.plotly_chart (on-screen) and the Telegram
-                           # send buttons below, instead of re-computing them.
+    asset_figs_dict = {}  # asset -> list of figs, built lazily for the selected view or Telegram send
 
-    for idx, asset in enumerate(ASSETS):
+    def _build_asset_figs(asset: str) -> list:
+        if asset in asset_figs_dict:
+            return asset_figs_dict[asset]
         clean_name = asset.replace('_USDC', '')
-        with tabs[idx]:
-            st.markdown(f'<div class="asset-header">{clean_name} Option Block Flow Analysis</div>', unsafe_allow_html=True)
+        df_asset = asset_data_dict[asset]
+        hist_spot = hist_spot_dict[asset]
+        dvol_s = dvol_dict[asset]
+        spot_px = spot_dict[asset]
+        m_size, _s_mult = get_asset_multipliers(asset)
 
-            df_asset = asset_data_dict[asset]
-            hist_spot = hist_spot_dict[asset]
-            dvol_s = dvol_dict[asset]
-            spot_px = spot_dict[asset]
+        figs_list = [
+            plot_scatter_with_spot_and_dvol(df_asset, hist_spot, dvol_s, spot_px, clean_name, m_size),
+            plot_strike_vs_expiry(df_asset, clean_name, m_size),
+            plot_net_heatmap(df_asset, clean_name),
+            plot_gross_volume_heatmap(df_asset, clean_name),
+            plot_cumulative_flow(df_asset, clean_name),
+            plot_iv_surface_by_tenor(df_asset, clean_name, m_size),
+            plot_term_structure_flow(df_asset, clean_name),
+            plot_put_call_ratio_and_cumulative(df_asset, clean_name),
+            plot_delta_term_structure(df_asset, clean_name),
+            plot_net_vega_by_expiry(df_asset, clean_name),
+            plot_net_positioning_by_strike(df_asset, clean_name, spot_px),
+            plot_net_vega_by_expiry_weighted(df_asset, clean_name),
+            plot_net_positioning_by_strike_weighted(df_asset, clean_name, spot_px),
+            plot_cumulative_aggression(df_asset, clean_name),
+        ]
+        asset_figs_dict[asset] = figs_list
+        return figs_list
 
-            m_size, s_mult = get_asset_multipliers(asset)
+    if _current_view in _asset_by_view:
+        asset = _asset_by_view[_current_view]
+        clean_name = asset.replace('_USDC', '')
+        st.markdown(f'<div class="asset-header">{clean_name} Option Block Flow Analysis</div>', unsafe_allow_html=True)
+        (
+            fig_scatter, fig_strike_expiry, fig_net_heatmap, fig_gross_volume, fig_cumulative,
+            fig_iv_surface, fig_term_flow, fig_pc_ratio, fig_delta_term,
+            fig_vega_expiry, fig_vega_strike, fig_vega_expiry_weighted, fig_vega_strike_weighted,
+            fig_aggression,
+        ) = _build_asset_figs(asset)
 
-            fig_scatter = plot_scatter_with_spot_and_dvol(df_asset, hist_spot, dvol_s, spot_px, clean_name, m_size)
-            fig_strike_expiry = plot_strike_vs_expiry(df_asset, clean_name, m_size)
-            fig_net_heatmap = plot_net_heatmap(df_asset, clean_name)
-            fig_gross_volume = plot_gross_volume_heatmap(df_asset, clean_name)
-            fig_cumulative = plot_cumulative_flow(df_asset, clean_name)
+        st.plotly_chart(fig_scatter, width="stretch", key=f"tab_scatter_{asset}")
+        st.plotly_chart(fig_strike_expiry, width="stretch", key=f"tab_strike_expiry_{asset}")
+        col1, col2 = st.columns(2)
+        with col1:
+            st.plotly_chart(fig_net_heatmap, width="stretch", key=f"tab_net_heatmap_{asset}")
+        with col2:
+            st.plotly_chart(fig_gross_volume, width="stretch", key=f"tab_gross_volume_{asset}")
+        st.plotly_chart(fig_cumulative, width="stretch", key=f"tab_cumulative_{asset}")
+        st.divider()
+        st.subheader(f"{clean_name} Flow Analytics")
+        st.plotly_chart(fig_iv_surface, width="stretch", key=f"tab_iv_surface_{asset}")
+        col3, col4 = st.columns(2)
+        with col3:
+            st.plotly_chart(fig_term_flow, width="stretch", key=f"tab_term_flow_{asset}")
+        with col4:
+            st.plotly_chart(fig_pc_ratio, width="stretch", key=f"tab_pc_ratio_{asset}")
+        st.plotly_chart(fig_delta_term, width="stretch", key=f"tab_delta_term_{asset}")
+        col5, col6 = st.columns(2)
+        with col5:
+            st.plotly_chart(fig_vega_expiry, width="stretch", key=f"tab_vega_expiry_{asset}")
+        with col6:
+            st.plotly_chart(fig_vega_strike, width="stretch", key=f"tab_vega_strike_{asset}")
+        col7, col8 = st.columns(2)
+        with col7:
+            st.plotly_chart(fig_vega_expiry_weighted, width="stretch", key=f"tab_vega_expiry_weighted_{asset}")
+        with col8:
+            st.plotly_chart(fig_vega_strike_weighted, width="stretch", key=f"tab_vega_strike_weighted_{asset}")
+        st.plotly_chart(fig_aggression, width="stretch", key=f"tab_aggression_{asset}")
 
-            # Flow Analytics (ported from heatmap_live_v3.py) - 7 additional charts.
-            fig_iv_surface = plot_iv_surface_by_tenor(df_asset, clean_name, m_size)
-            fig_term_flow = plot_term_structure_flow(df_asset, clean_name)
-            fig_pc_ratio = plot_put_call_ratio_and_cumulative(df_asset, clean_name)
-            fig_delta_term = plot_delta_term_structure(df_asset, clean_name)
-            fig_vega_expiry = plot_net_vega_by_expiry(df_asset, clean_name)
-            fig_vega_strike = plot_net_positioning_by_strike(df_asset, clean_name, spot_px)
-            fig_vega_expiry_weighted = plot_net_vega_by_expiry_weighted(df_asset, clean_name)
-            fig_vega_strike_weighted = plot_net_positioning_by_strike_weighted(df_asset, clean_name, spot_px)
-            fig_aggression = plot_cumulative_aggression(df_asset, clean_name)
+    elif _current_view == "📊 ALL (2x2 Grid)":
+        st.markdown('<div class="asset-header">📊 ALL Block Trades Overview</div>', unsafe_allow_html=True)
+        c1, c2 = st.columns(2)
+        with c1:
+            st.plotly_chart(
+                plot_scatter_with_spot_and_dvol(
+                    asset_data_dict['BTC'], hist_spot_dict['BTC'], dvol_dict['BTC'], spot_dict['BTC'], 'BTC', 0.15
+                ),
+                width="stretch",
+                key="grid_scatter_btc",
+            )
+        with c2:
+            st.plotly_chart(
+                plot_scatter_with_spot_and_dvol(
+                    asset_data_dict['ETH'], hist_spot_dict['ETH'], dvol_dict['ETH'], spot_dict['ETH'], 'ETH', 0.5/15
+                ),
+                width="stretch",
+                key="grid_scatter_eth",
+            )
+        c3, c4 = st.columns(2)
+        with c3:
+            st.plotly_chart(
+                plot_scatter_with_spot_and_dvol(
+                    asset_data_dict['SOL_USDC'], hist_spot_dict['SOL_USDC'], pd.Series(dtype=float), spot_dict['SOL_USDC'], 'SOL', 0.5/150
+                ),
+                width="stretch",
+                key="grid_scatter_sol",
+            )
+        with c4:
+            st.plotly_chart(
+                plot_scatter_with_spot_and_dvol(
+                    asset_data_dict['XRP_USDC'], hist_spot_dict['XRP_USDC'], pd.Series(dtype=float), spot_dict['XRP_USDC'], 'XRP', 0.5/1500
+                ),
+                width="stretch",
+                key="grid_scatter_xrp",
+            )
 
-            asset_figs_dict[asset] = [
-                fig_scatter, fig_strike_expiry, fig_net_heatmap, fig_gross_volume, fig_cumulative,
-                fig_iv_surface, fig_term_flow, fig_pc_ratio, fig_delta_term,
-                fig_vega_expiry, fig_vega_strike, fig_vega_expiry_weighted, fig_vega_strike_weighted,
-                fig_aggression,
-            ]
+    elif _current_view == "📋 Block Trade Statistics":
+        st.markdown('<div class="asset-header">📋 Block Trade Statistics (Greeks & Expiry Breakdown)</div>', unsafe_allow_html=True)
+        _stat_names = [a.replace('_USDC', '') for a in ASSETS]
+        _stat_map = {a.replace('_USDC', ''): a for a in ASSETS}
+        if st.session_state.get("deribit_bt_stat_asset") not in _stat_names:
+            st.session_state["deribit_bt_stat_asset"] = _stat_names[0]
+        _stat_pick = st.segmented_control("Asset", _stat_names, key="deribit_bt_stat_asset", label_visibility="collapsed")
+        clean = _stat_pick if _stat_pick in _stat_map else _stat_names[0]
+        asset = _stat_map[clean]
+        df_asset = asset_data_dict[asset]
+        if not df_asset.empty:
+            exp_table = create_expiry_table(df_asset)
+            st.subheader(f"{clean} Greeks & Volume by Expiry")
+            st.dataframe(style_statistics_table(exp_table), width="stretch")
+        else:
+            st.info(f"No block trades found for {clean} in the selected time range.")
 
-            # 1. Scatter with Spot & DVOL
-            st.plotly_chart(fig_scatter, width="stretch", key=f"tab_scatter_{asset}")
-
-            # 2. Strike vs Expiry
-            st.plotly_chart(fig_strike_expiry, width="stretch", key=f"tab_strike_expiry_{asset}")
-
-            # 3. Heatmaps Side-by-Side (equal-width columns, so both boxes match)
-            col1, col2 = st.columns(2)
-            with col1:
-                st.plotly_chart(fig_net_heatmap, width="stretch", key=f"tab_net_heatmap_{asset}")
-            with col2:
-                st.plotly_chart(fig_gross_volume, width="stretch", key=f"tab_gross_volume_{asset}")
-
-            # 4. Cumulative Flow (moved out of the heatmap row so both heatmaps
-            # above are equal-sized boxes instead of one being paired with this
-            # chart at half width and the other sitting full-width alone)
-            st.plotly_chart(fig_cumulative, width="stretch", key=f"tab_cumulative_{asset}")
-
-            # 5. Flow Analytics - IV surface and delta term structure both carry
-            # a wide right-side legend, so they get their own full-width rows;
-            # the rest pair up in equal-width columns.
-            st.divider()
-            st.subheader(f"{clean_name} Flow Analytics")
-            st.plotly_chart(fig_iv_surface, width="stretch", key=f"tab_iv_surface_{asset}")
-
-            col3, col4 = st.columns(2)
-            with col3:
-                st.plotly_chart(fig_term_flow, width="stretch", key=f"tab_term_flow_{asset}")
-            with col4:
-                st.plotly_chart(fig_pc_ratio, width="stretch", key=f"tab_pc_ratio_{asset}")
-
-            st.plotly_chart(fig_delta_term, width="stretch", key=f"tab_delta_term_{asset}")
-
-            col5, col6 = st.columns(2)
-            with col5:
-                st.plotly_chart(fig_vega_expiry, width="stretch", key=f"tab_vega_expiry_{asset}")
-            with col6:
-                st.plotly_chart(fig_vega_strike, width="stretch", key=f"tab_vega_strike_{asset}")
-
-            col7, col8 = st.columns(2)
-            with col7:
-                st.plotly_chart(fig_vega_expiry_weighted, width="stretch", key=f"tab_vega_expiry_weighted_{asset}")
-            with col8:
-                st.plotly_chart(fig_vega_strike_weighted, width="stretch", key=f"tab_vega_strike_weighted_{asset}")
-
-            st.plotly_chart(fig_aggression, width="stretch", key=f"tab_aggression_{asset}")
-
-    # Handle the toolbar's Telegram buttons now that every asset's figures have
-    # been built (asset_figs_dict is fully populated by the tab loop above).
+    # Handle the toolbar's Telegram buttons (lazily building only the requested assets).
     def _figs_for(assets: list) -> list:
-        return [(a.replace('_USDC', ''), fig) for a in assets for fig in asset_figs_dict[a]]
+        return [(a.replace('_USDC', ''), fig) for a in assets for fig in _build_asset_figs(a)]
 
     for _a in ASSETS:
         if send_asset_clicked.get(_a):
@@ -1629,72 +1668,11 @@ try:
         _bt_assets = [a for a in ASSETS
                       if a.replace('_USDC', '') in blast.assets_for(_blast_step)]
         _pairs = [(a.replace('_USDC', ''), fig) for a in _bt_assets
-                  for k, fig in zip(BLAST_CHART_KEYS, asset_figs_dict[a]) if k in _want]
+                  for k, fig in zip(BLAST_CHART_KEYS, _build_asset_figs(a)) if k in _want]
         _sent, _reasons = _send_many_to_telegram(_pairs, ", ".join(a.replace('_USDC', '') for a in _bt_assets))
         asset_figs_dict.clear()
         _pairs.clear()
         blast.finish(_blast_step, _sent, _reasons)
-
-    # ---------------------------------------------------------------------------
-    # Render ALL (2x2 Grid) Tab
-    # ---------------------------------------------------------------------------
-    with tabs[len(ASSETS)]:
-        st.markdown('<div class="asset-header">📊 ALL Block Trades Overview</div>', unsafe_allow_html=True)
-    
-        c1, c2 = st.columns(2)
-        with c1:
-            st.plotly_chart(
-                plot_scatter_with_spot_and_dvol(
-                    asset_data_dict['BTC'], hist_spot_dict['BTC'], dvol_dict['BTC'], spot_dict['BTC'], 'BTC', 0.15
-                ), 
-                width="stretch",
-                key="grid_scatter_btc"
-            )
-        with c2:
-            st.plotly_chart(
-                plot_scatter_with_spot_and_dvol(
-                    asset_data_dict['ETH'], hist_spot_dict['ETH'], dvol_dict['ETH'], spot_dict['ETH'], 'ETH', 0.5/15
-                ), 
-                width="stretch",
-                key="grid_scatter_eth"
-            )
-        
-        c3, c4 = st.columns(2)
-        with c3:
-            st.plotly_chart(
-                plot_scatter_with_spot_and_dvol(
-                    asset_data_dict['SOL_USDC'], hist_spot_dict['SOL_USDC'], pd.Series(dtype=float), spot_dict['SOL_USDC'], 'SOL', 0.5/150
-                ), 
-                width="stretch",
-                key="grid_scatter_sol"
-            )
-        with c4:
-            st.plotly_chart(
-                plot_scatter_with_spot_and_dvol(
-                    asset_data_dict['XRP_USDC'], hist_spot_dict['XRP_USDC'], pd.Series(dtype=float), spot_dict['XRP_USDC'], 'XRP', 0.5/1500
-                ), 
-                width="stretch",
-                key="grid_scatter_xrp"
-            )
-
-    # ---------------------------------------------------------------------------
-    # Render Statistics Tab
-    # ---------------------------------------------------------------------------
-    with tabs[len(ASSETS) + 1]:
-        st.markdown('<div class="asset-header">📋 Block Trade Statistics (Greeks & Expiry Breakdown)</div>', unsafe_allow_html=True)
-    
-        stat_sub_tabs = st.tabs([a.replace('_USDC', '') for a in ASSETS])
-        for s_idx, asset in enumerate(ASSETS):
-            clean = asset.replace('_USDC', '')
-            with stat_sub_tabs[s_idx]:
-                df_asset = asset_data_dict[asset]
-                if not df_asset.empty:
-                    exp_table = create_expiry_table(df_asset)
-                    st.subheader(f"{clean} Greeks & Volume by Expiry")
-                    # Keys are not required for st.dataframe
-                    st.dataframe(style_statistics_table(exp_table), width="stretch")
-                else:
-                    st.info(f"No block trades found for {clean} in the selected time range.")
 finally:
     # Memory: hand freed heap back to the OS after every run of this page (25 Dec 2026).
     from lib import data_hub as _mem_hub

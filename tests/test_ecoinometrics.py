@@ -460,12 +460,18 @@ def test_btc_usd_corr_on_ecoinometrics_page_and_not_duplicated():
     for page in ("13_Macro_Vitals.py", "16_Daily_Shot.py", "17_Ecoinometrics.py",
                  "18_Bitcoin_On_Chain.py", "19_10x_Research.py", "20_Plan_B.py"):
         at = AppTest.from_file(str(root / "pages" / page), default_timeout=300).run()
-        assert not at.exception, (page, [e.value for e in at.exception])
+        sec_key = {"13_Macro_Vitals.py": "mv_section", "16_Daily_Shot.py": "ds_section",
+                   "17_Ecoinometrics.py": "eco_section"}.get(page)
+        todo = [None] + (list(at.segmented_control(key=sec_key).options)[1:] if sec_key else [])
         ts = []
-        for el in at.get("plotly_chart"):
-            spec = json.loads(el.proto.spec)
-            t = ((spec.get("layout") or {}).get("title") or {}).get("text") or ""
-            ts.append(t.replace("<b>", "").replace("</b>", "").lower())
+        for sec in todo:
+            if sec is not None:
+                at.segmented_control(key=sec_key).set_value(sec).run()
+            assert not at.exception, (page, [e.value for e in at.exception])
+            for el in at.get("plotly_chart"):
+                spec = json.loads(el.proto.spec)
+                t = ((spec.get("layout") or {}).get("title") or {}).get("text") or ""
+                ts.append(t.replace("<b>", "").replace("</b>", "").lower())
         titles_by_page[page] = ts
     eco_titles = titles_by_page["17_Ecoinometrics.py"]
     ours = [t for t in eco_titles if "rolling correlation" in t and "dollar" in t]

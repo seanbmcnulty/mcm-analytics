@@ -420,9 +420,10 @@ def test_btc_gold_chart_is_new_and_matches_latest_closes():
     pr = tenx.load_prices(live=False)
     fig, st = tenx_charts.BUILDERS["btc_gold"](pr)
     assert len(fig.data) == 2 and fig.data[0].name.startswith("Bitcoin") and fig.data[1].name.startswith("Gold")
-    g = pr.df["GOLD"].dropna()
-    assert st["date"] == g.index.max() and abs(st["other"] - float(g.iloc[-1])) < 1e-6
-    assert abs(st["btc"] - float(pr.df.loc[st["date"], "BTC"])) < 1e-6
+    both = pr.df[["BTC", "GOLD"]].dropna()
+    last = both.index.max()
+    assert st["date"] == last and abs(st["other"] - float(both.loc[last, "GOLD"])) < 1e-6
+    assert abs(st["btc"] - float(both.loc[last, "BTC"])) < 1e-6
     assert fig.data[0].x[0] <= pd.Timestamp("2023-01-10")          # 10x's window starts in Jan 2023
     # not a duplicate of the gold-channel chart: different series layout and title
     other, _ = tenx_charts.BUILDERS["gold_channel"](pr)
