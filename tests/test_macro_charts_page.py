@@ -94,17 +94,26 @@ def test_each_macro_page_renders_cleanly_and_no_chart_repeats():
     seen: Counter = Counter()
     buttons = set()
     for page, _script, heading, _slug in MACRO_PAGES:
+        charts, buttons_here = [], set()
         at = AppTest.from_file(str(PAGES_DIR / page), default_timeout=600)
         at.run()
-        assert not at.exception, (page, [e.value for e in at.exception])
-        errs = [e.value for e in at.error if "could not be drawn" in e.value or "Could not draw" in e.value]
-        assert not errs, (page, errs)
-        assert [t.value for t in at.title] == [heading], (page, [t.value for t in at.title])
-        charts = at.get("plotly_chart")
+        todo = [None]
+        if page == "13_Macro_Vitals.py":
+            # Lazy sections (25 Dec 2026): one section per render, so visit each.
+            todo += [sec for sec, _charts in mv.sections()[1:]]
+        for sec in todo:
+            if sec is not None:
+                at.segmented_control(key="mv_section").set_value(sec).run()
+            assert not at.exception, (page, [e.value for e in at.exception])
+            errs = [e.value for e in at.error if "could not be drawn" in e.value or "Could not draw" in e.value]
+            assert not errs, (page, errs)
+            assert [t.value for t in at.title] == [heading], (page, [t.value for t in at.title])
+            charts += list(at.get("plotly_chart"))
+            buttons_here |= {b.key for b in at.button}
         assert charts or page == "18_Bitcoin_On_Chain.py", page
         total += len(charts)
         seen.update(_figure_key(c.proto.spec) for c in charts)
-        buttons |= {b.key for b in at.button}
+        buttons |= buttons_here
     assert total >= 150, total          # 152 on the combined page on 17 Dec 2026
     dupes = [k[:120] for k, n in seen.items() if n > 1]
     assert not dupes, dupes

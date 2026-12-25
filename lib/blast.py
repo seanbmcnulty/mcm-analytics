@@ -393,7 +393,19 @@ IBIT_SECTIONS = {
 IBIT_ITEM_BY_SECTION = {sec: k for k, secs in IBIT_SECTIONS.items() for sec in secs}
 
 
+# Pages in the standard blast (25 Dec 2026, Sean): MCM Bot and Spot Vol
+# Correlation only, for BTC and ETH. Block Trades and Time Based Realized Vol
+# stay selectable on Home but are no longer part of the standard selection,
+# which keeps a manual Home blast light on Streamlit Cloud's ~1 GB of RAM.
+STANDARD_PAGES = ("mcm", "spot_vol")
+
+
 def default_items() -> set[str]:
+    return {it.key for it in ITEMS if it.default and it.page in STANDARD_PAGES}
+
+
+def legacy_default_items() -> set[str]:
+    """The standard selection before 25 Dec 2026 (also Block Trades — Deribit and Time Based RV)."""
     return {it.key for it in ITEMS if it.default}
 
 
@@ -505,8 +517,8 @@ def _plan() -> dict | None:
         return plan
     legacy = _LEGACY.get(flag)
     if legacy:  # rebuild the old fixed pipeline around the legacy flag
-        steps, skipped = build_plan(default_items(), DEFAULT_ASSETS)
-        plan = {"steps": steps, "items": sorted(default_items()), "assets": list(DEFAULT_ASSETS),
+        steps, skipped = build_plan(legacy_default_items(), DEFAULT_ASSETS)
+        plan = {"steps": steps, "items": sorted(legacy_default_items()), "assets": list(DEFAULT_ASSETS),
                 "skipped": skipped, "log": [], "started": _now().isoformat()}
         st.session_state[PLAN] = plan
         st.session_state[FLAG] = legacy

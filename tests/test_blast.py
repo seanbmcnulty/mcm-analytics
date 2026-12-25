@@ -106,12 +106,15 @@ def test_home_uses_selector_and_label():
 
 # ---------------------------------------------------------------- plans
 def test_default_plan_is_the_old_pipeline():
+    # 25 Dec 2026: the standard blast is MCM Bot + Spot Vol Correlation only.
     steps, skipped = blast.build_plan(blast.default_items(), blast.DEFAULT_ASSETS)
-    assert steps == LEGACY_STEPS and skipped == []
-    # default selection == every MCM command, all Deribit charts, TBRV, Spot Vol
+    assert steps == ["mcm", "spot_vol"] and skipped == []
     pages = {blast.ITEM_BY_KEY[k].page for k in blast.default_items()}
-    assert pages == {"mcm", "bt", "bt_deribit", "tbrv", "spot_vol"}
+    assert pages == {"mcm", "spot_vol"}
     assert blast.items_for_page(blast.default_items(), "bt_okx") == set()
+    # the pre-25 Dec standard is still reachable by ticking those reports
+    steps, skipped = blast.build_plan(blast.legacy_default_items(), blast.DEFAULT_ASSETS)
+    assert steps == LEGACY_STEPS and skipped == []
 
 
 def test_plan_orders_and_skips():
@@ -185,13 +188,7 @@ def test_state_machine_runs_default_plan():
         first = blast.start(blast.default_items(), blast.DEFAULT_ASSETS)
         assert first == "pages/01_MCM_Bot.py"
         assert blast.active_step("spot_vol") is None          # not this page's turn
-        assert _run(fake, "mcm") == "pages/02_Block_Trades_-_Deribit.py"
-        assert _run(fake, "bt_deribit") == "pages/06_Time_Based_Realized_Vol.py"
-        step = blast.active_step("tbrv")
-        assert step.asset == "BTC" and blast.assets_for(step) == ["BTC"]
-        assert _run(fake, "tbrv") == "rerun"                   # same page, next asset
-        assert blast.active_step("tbrv").asset == "ETH"
-        assert _run(fake, "tbrv") == "pages/08_Spot_Vol_Correlation.py"
+        assert _run(fake, "mcm") == "pages/08_Spot_Vol_Correlation.py"
         step = blast.active_step("spot_vol")
         assert blast.assets_for(step) == ["BTC", "ETH"] and "summary" in blast.selected(step)
         assert _run(fake, "spot_vol") is None                  # last step: summary, no switch
@@ -199,7 +196,7 @@ def test_state_machine_runs_default_plan():
         assert blast.PLAN not in fake.session_state
         summary = fake.session_state[blast.SUMMARY]
         sent, failed, lines = blast.summary_lines(summary)
-        assert sent == 15 and failed == 1 and len(lines) == 5
+        assert sent == 6 and failed == 1 and len(lines) == 2
         assert fake.shown[-1][0] == "warning" and "x chart" in fake.shown[-1][1]
     _with_fake(body)
 

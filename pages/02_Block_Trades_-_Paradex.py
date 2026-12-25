@@ -7,14 +7,19 @@ logic lives in lib/paradex.py (fetch + normalise) and lib/block_flow.py
 (analytics, charts, Telegram, page renderer).
 """
 
-import sys
-from pathlib import Path
-sys.path.insert(0, str(Path(__file__).parent.parent))
+try:
+    import sys
+    from pathlib import Path
+    sys.path.insert(0, str(Path(__file__).parent.parent))
 
-from lib import blast, block_flow, freshness, own_trades, paradex
+    from lib import blast, block_flow, freshness, own_trades, paradex
 
-# Pick up a changed lib.block_flow / lib.blast after a Cloud redeploy (old code
-# stays in memory otherwise, and the Home chart blast hook would be missing).
-freshness.reload_if_changed(own_trades, paradex, blast, block_flow)
+    # Pick up a changed lib.block_flow / lib.blast after a Cloud redeploy (old code
+    # stays in memory otherwise, and the Home chart blast hook would be missing).
+    freshness.reload_if_changed(own_trades, paradex, blast, block_flow)
 
-block_flow.render_page(paradex.VENUE)
+    block_flow.render_page(paradex.VENUE)
+finally:
+    # Memory: hand freed heap back to the OS after every run of this page (25 Dec 2026).
+    from lib import data_hub as _mem_hub
+    _mem_hub.reclaim_memory()
