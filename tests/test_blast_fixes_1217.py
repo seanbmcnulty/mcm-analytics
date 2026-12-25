@@ -121,7 +121,15 @@ def _load_page_functions(path, names, extra=None):
     """Exec selected top-level defs/assigns from a Streamlit page without running the page."""
     tree = ast.parse((ROOT / path).read_text(encoding="utf-8"))
     body = []
+    # Pages wrap their body in try/finally (memory reclamation, 25 Dec 2026);
+    # look inside that try for the page's top-level defs.
+    top = []
     for node in tree.body:
+        if isinstance(node, ast.Try):
+            top.extend(node.body)
+        else:
+            top.append(node)
+    for node in top:
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name in names:
             node.decorator_list = [d for d in node.decorator_list if "cache_data" not in ast.unparse(d)]
             body.append(node)

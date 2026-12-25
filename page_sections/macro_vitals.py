@@ -168,14 +168,44 @@ if fred_errors:
     st.info("Some live FRED requests did not answer, so those charts use the committed CSV of earlier real "
             "values (see each chart's source line): " + "; ".join(fred_errors))
 
-_contents = []
-for sec, charts in groups:
-    bits = " · ".join(f"[{c.title.split(':')[0] if ':' in c.title else c.title}](#{mv.anchor(sec, c.key)})"
-                      for c in charts)
-    _contents.append(f"**[{sec}](#{mv.anchor(sec)})** — {bits}")
-st.markdown("#### Contents\n" + "\n\n".join(_contents))
+# One section per render (25 Dec 2026, memory): building all 86 charts on every
+# load pushed Streamlit Cloud toward its ~1 GB limit. A horizontal selector
+# draws only the chosen section (~2-26 charts). st.tabs is not used on purpose:
+# Streamlit runs every tab body on every rerun, so tabs would still build all 86.
+# Links: ?section=<section anchor, e.g. mv-growth> opens that section.
+_SEC_KEY, _SEC_QP, _SEC_SEEN = "mv_section", "section", "mv_section_qp_seen"
+_names = [sec for sec, _ in groups]
+_by_anchor = {mv.anchor(sec): sec for sec in _names}
+_qp = st.query_params.get(_SEC_QP)
+if isinstance(_qp, list):
+    _qp = _qp[0] if _qp else None
+_qp_sec = _by_anchor.get(str(_qp).strip().lower()) if _qp else None
+if _qp_sec and st.session_state.get(_SEC_SEEN) != _qp:
+    st.session_state[_SEC_KEY] = _qp_sec          # a link to another section wins once
+    st.session_state[_SEC_SEEN] = _qp
+if st.session_state.get(_SEC_KEY) not in _names:
+    st.session_state[_SEC_KEY] = _names[0]
 
-for sec, charts in groups:
+
+def _mv_section_links(current: str) -> str:
+    return " · ".join(f"**{sec}**" if sec == current else f"[{sec}](?{_SEC_QP}={mv.anchor(sec)})"
+                      for sec in _names)
+
+
+_picked = st.segmented_control("Section", _names, key=_SEC_KEY, label_visibility="collapsed")
+_current = _picked if _picked in _names else st.session_state.get(_SEC_KEY, _names[0])
+if _current not in _names:
+    _current = _names[0]
+if _qp and _by_anchor.get(str(_qp).strip().lower()) != _current:
+    st.query_params[_SEC_QP] = mv.anchor(_current)   # keep the address bar in step with the selector
+_charts_now = dict(groups)[_current]
+
+st.markdown("#### Sections\n" + _mv_section_links(_current))
+_bits = " · ".join(f"[{c.title.split(':')[0] if ':' in c.title else c.title}](#{mv.anchor(_current, c.key)})"
+                   for c in _charts_now)
+st.caption(f"**{_current}** — {len(_charts_now)} charts: {_bits}")
+
+for sec, charts in [(s, c) for s, c in groups if s == _current]:
     st.divider()
     st.header(sec, anchor=mv.anchor(sec))
     for chart in charts:
