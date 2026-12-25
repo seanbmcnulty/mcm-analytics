@@ -388,7 +388,7 @@ def test_kraken_pages_with_last_when_a_window_is_longer_than_one_call():
 def test_tbrv_chunks_stay_under_deribits_5000_candle_cap_and_far_fewer_than_before():
     import re
     src = open(os.path.join(ROOT, "pages", "06_Time_Based_Realized_Vol.py"), encoding="utf-8").read()
-    n = int(re.search(r"^_MAX_BARS_PER_CALL = (\d+)", src, re.M).group(1))
+    n = int(re.search(r"^\s*_MAX_BARS_PER_CALL = (\d+)", src, re.M).group(1))
     assert 1000 < n < 5000
     # all nine frequencies over 30 days: bars per interval / chunk size
     bars = {m: 30 * 86400 // s for m, s in (("1m", 60), ("5m", 300), ("10m", 600), ("15m", 900), ("30m", 1800),
