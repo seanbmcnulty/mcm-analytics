@@ -37,9 +37,24 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
-import streamlit as st
+try:
+    import streamlit as st
+except ModuleNotFoundError:  # headless refresh (tools/refresh_daily_data.py in GitHub Actions)
+    # Only the OHLCV loader is used there; it is not cached. The cached wrappers
+    # below just become plain functions when Streamlit is not installed.
+    class _NoStreamlit:
+        @staticmethod
+        def cache_data(*args, **kwargs):
+            if len(args) == 1 and callable(args[0]) and not kwargs:
+                return args[0]
 
-from lib import deribit, surface
+            def decorator(func):
+                return func
+            return decorator
+
+    st = _NoStreamlit()
+
+from lib import deribit
 from lib.constants import TTL_SLOW, TTL_DAILY_EXTERNAL
 
 DATA_DIR = Path(__file__).resolve().parent.parent / "data"
@@ -254,6 +269,7 @@ def get_deribit_atm_iv_30d(asset: str) -> tuple[float | None, str | None]:
     version but reuses this app's existing surface machinery (BS delta
     search + DTE interpolation) instead of a crude moneyness/DTE filter."""
     try:
+        from lib import surface  # pulls in scipy; imported lazily so the OHLCV path stays light
         vols = surface.option_vols_by_dte(asset)
     except Exception as exc:
         return None, str(exc)
