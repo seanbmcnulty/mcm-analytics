@@ -6,6 +6,14 @@ name: Update daily page data
 #   data/tenx_prices.csv                                                           (MCM Macro Charts, 10x part)
 #   data/macrovitals_fred.csv                                                      (MCM Macro Charts, Macro Vitals)
 #   data/deribit_btc_daily.csv                                                     (MCM Macro Charts, Ecoinometrics)
+#   data/bls_ces_revisions.csv, data/census_country_goods_imports.csv              (Macro Vitals)
+#   data/btc_onchain_coinmetrics.csv                                               (Bitcoin On-Chain)
+#   data/ndx_long.csv, data/eco_dxy_daily.csv                                      (Ecoinometrics)
+#   data/regime_btc_ohlcv.csv, data/regime_eth_ohlcv.csv                           (Regime Identifier)
+#   data/plan_b_cross_asset.csv                                                    (Plan B)
+#   data/btc_etf_short_interest.csv                                                (IBIT / ETF short interest)
+# Every CSV the script can write must be listed in the git add loop below; an
+# updated file left unstaged makes the rebase push fail ("unstaged changes").
 # Public sources only (Yahoo Finance, FRED, home.treasury.gov, Deribit public
 # market data). FRED goes through the official API when the repo secret
 # FRED_API_KEY is set (the keyless fredgraph.csv often times out); the key is
@@ -57,12 +65,19 @@ jobs:
         run: |
           git config user.name "mcm-daily-data-bot"
           git config user.email "actions@users.noreply.github.com"
-          for f in data/dailyshot_prices.csv data/dailyshot_fred.csv data/dailyshot_yields.csv data/tenx_prices.csv data/macrovitals_fred.csv data/deribit_btc_daily.csv; do
+          for f in data/dailyshot_prices.csv data/dailyshot_fred.csv data/dailyshot_yields.csv data/tenx_prices.csv data/macrovitals_fred.csv data/deribit_btc_daily.csv data/bls_ces_revisions.csv data/census_country_goods_imports.csv data/btc_onchain_coinmetrics.csv data/ndx_long.csv data/regime_btc_ohlcv.csv data/regime_eth_ohlcv.csv data/plan_b_cross_asset.csv data/eco_dxy_daily.csv data/btc_etf_short_interest.csv; do
             if [ -f "$f" ]; then git add -- "$f"; fi
           done
           if git diff --cached --quiet; then
             echo "Daily page CSVs unchanged; nothing to commit."
             exit 0
+          fi
+          git diff --cached --name-only
+          # Safety net: any tracked file the refresh changed but the list above missed would
+          # block the rebase push, so report it instead of failing silently five times.
+          if ! git diff --quiet; then
+            echo "::warning::Tracked files changed by the refresh but not staged (add them to the git add list):"
+            git diff --name-only
           fi
           git commit -m "daily page data: $(date -u +'%Y-%m-%dT%H:%M:%SZ')"
           # Race-safe push: another data job may push to main mid-run. Rebase onto it
