@@ -53,7 +53,7 @@ jobs:
           python-version: '3.11'
 
       - name: Install dependencies
-        run: pip install --disable-pip-version-check requests pandas numpy
+        run: pip install --disable-pip-version-check requests pandas numpy lxml beautifulsoup4
 
       - name: Refresh datasets
         env:
