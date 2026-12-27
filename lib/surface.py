@@ -544,7 +544,7 @@ def build_forward_vol_term_series(asset: str, delta_key: str,
     if len(expiry_dates) < 2:
         return None
 
-    x_cat = [d.strftime("%d-%b") for d in expiry_dates]
+    x_cat = expiry_axis_labels(expiry_dates)
     return {
         "vol_label": vol_label,
         "dtes": dtes,
@@ -554,6 +554,27 @@ def build_forward_vol_term_series(asset: str, delta_key: str,
         "spot_vols": spot_vols,
         "forward_vols": forward_vols,
     }
+
+
+def expiry_axis_labels(dates) -> list[str]:
+    """Categorical expiry-axis labels that stay unique across calendar years.
+
+    Labels are ``DD-Mon`` (e.g. ``31-Dec``). When two expiries share the same
+    day and month — Deribit lists both ``31DEC26`` and ``31DEC27`` — every
+    label in that collision gets a two-digit year (``31-Dec-26``,
+    ``31-Dec-27``). Otherwise Plotly treats the repeated category as one
+    x position and draws a line back from the last expiry to the earlier
+    one with the same day-month.
+    """
+    parsed = [pd.Timestamp(d) for d in dates]
+    short = [d.strftime("%d-%b") for d in parsed]
+    counts: dict[str, int] = {}
+    for lab in short:
+        counts[lab] = counts.get(lab, 0) + 1
+    return [
+        d.strftime("%d-%b-%y") if counts[lab] > 1 else lab
+        for d, lab in zip(parsed, short)
+    ]
 
 
 def tidy_labels(labels: list[str], max_labels: int = 10) -> list[str]:

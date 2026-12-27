@@ -261,7 +261,8 @@ def cmd_vol_term_structure(asset: str, **kwargs):
     frame, estimated, _src = history.surface_history(asset, "delta50", days=45)
 
     fig = go.Figure()
-    x_cat = [(now.date() + timedelta(days=int(d))).strftime("%d-%b") for d in dtes]
+    x_cat = surface.expiry_axis_labels(
+        [now.date() + timedelta(days=int(d)) for d in dtes])
 
     # (legend name, style key, decimal IV per dte, per-point est flag, extrap flag)
     series: list[tuple[str, str, list[float], list[bool], list[bool]]] = [(
@@ -385,7 +386,8 @@ def _skew_term_structure(asset: str, delta: int):
         return None, None, "No skew data available."
 
     dtes = surface.listed_expiries(asset) or sorted(int(d) for d in call)
-    x_cat = [(now.date() + timedelta(days=int(d))).strftime("%d-%b") for d in dtes]
+    x_cat = surface.expiry_axis_labels(
+        [now.date() + timedelta(days=int(d)) for d in dtes])
 
     fc, estimated, src = history.surface_history(asset, f"deltaCall{delta}", days=45)
     fp, _, _ = history.surface_history(asset, f"deltaPut{delta}", days=45)
@@ -453,7 +455,8 @@ def cmd_butterfly_term_structure(asset: str, **kwargs):
         return None, None, "No butterfly data available."
 
     dtes = surface.listed_expiries(asset) or sorted(int(d) for d in call)
-    x_cat = [(now.date() + timedelta(days=int(d))).strftime("%d-%b") for d in dtes]
+    x_cat = surface.expiry_axis_labels(
+        [now.date() + timedelta(days=int(d)) for d in dtes])
 
     fc, estimated, src = history.surface_history(asset, "deltaCall10", days=45)
     fp, _, _ = history.surface_history(asset, "deltaPut10", days=45)
