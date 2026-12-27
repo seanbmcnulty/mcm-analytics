@@ -179,3 +179,100 @@ def test_slot_based_skip():
     # SGT-aware inputs are compared in UTC
     assert history.in_same_slot(pd.Timestamp("2026-10-18T18:31:00+08:00"),
                                 pd.Timestamp("2026-10-18T10:44:00+00:00"), 15)
+
+
+# --------------------------------------------------------------------------- remote freshness fetch (watchdog)
+
+class _Resp:
+    def __init__(self, status, text=""):
+        self.status_code = status
+        self.text = text
+        self.content = text.encode()
+
+
+class _Args:
+    def __init__(self, assets, url_base="https://example.test/snapshots", dir=None):
+        self.assets = assets
+        self.url_base = url_base
+        self.dir = dir
+
+
+_GOOD = _csv(["2026-12-26T09:01:11+00:00,0.5,0.5,0.5,live"])
+
+
+def _patch_fetch(monkeypatch, fake_get):
+    import time
+    import requests
+    calls = []
+    sleeps = []
+
+    def wrapped(url, timeout=None):
+        calls.append(url)
+        return fake_get(url, calls)
+
+    monkeypatch.setattr(requests, "get", wrapped)
+    monkeypatch.setattr(time, "sleep", lambda s: sleeps.append(s))
+    return calls, sleeps
+
+
+def test_csv_404_is_retried_with_backoff_then_succeeds(monkeypatch):
+    def fake_get(url, calls):
+        if url.endswith(".parquet"):
+            return _Resp(404)
+        n = sum(c == url for c in calls)
+        if n < 3:
+            return _Resp(404)
+        return _Resp(200, _GOOD)
+
+    calls, sleeps = _patch_fetch(monkeypatch, fake_get)
+    got = st.newest_rows(_Args(["SOL"]))
+    assert got["SOL"] == pd.Timestamp("2026-12-26T09:01:11+00:00")
+    assert sum(c.endswith("SOL_surface.parquet") for c in calls) == 1   # parquet 404 is not retried
+    assert sum(c.endswith("SOL_surface.csv") for c in calls) == 3
+    assert sleeps == [2.0, 4.0]
+
+
+def test_transient_network_error_on_csv_is_retried(monkeypatch):
+    import requests
+
+    def fake_get(url, calls):
+        if url.endswith(".parquet"):
+            return _Resp(404)
+        n = sum(c == url for c in calls)
+        if n == 1:
+            raise requests.ConnectionError("cdn blip")
+        return _Resp(200, _GOOD)
+
+    calls, sleeps = _patch_fetch(monkeypatch, fake_get)
+    got = st.newest_rows(_Args(["BTC"]))
+    assert got["BTC"] is not None
+    assert sum(c.endswith("BTC_surface.csv") for c in calls) == 2
+    assert sleeps == [2.0]
+
+
+def test_exhausted_csv_fetch_logs_last_status(monkeypatch, capsys):
+    def fake_get(url, calls):
+        return _Resp(404)
+
+    calls, sleeps = _patch_fetch(monkeypatch, fake_get)
+    got = st.newest_rows(_Args(["SOL"]))
+    assert got["SOL"] is None
+    assert sum(c.endswith("SOL_surface.csv") for c in calls) == 3
+    assert sleeps == [2.0, 4.0]
+    err = capsys.readouterr().err
+    assert "[SOL] fetch failed after retries: csv: HTTP 404" in err
+
+
+def test_exhausted_fetch_logs_last_exception(monkeypatch, capsys):
+    import requests
+
+    def fake_get(url, calls):
+        if url.endswith(".parquet"):
+            return _Resp(404)
+        raise requests.Timeout("read timed out")
+
+    _patch_fetch(monkeypatch, fake_get)
+    got = st.newest_rows(_Args(["ETH"]))
+    assert got["ETH"] is None
+    err = capsys.readouterr().err
+    assert "[ETH] fetch failed after retries: csv: Timeout: read timed out" in err

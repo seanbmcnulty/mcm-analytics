@@ -200,28 +200,65 @@ def cmd_summary(a) -> int:
     return 0
 
 
+FETCH_ATTEMPTS = 3
+FETCH_BACKOFF_S = 2.0   # sleep FETCH_BACKOFF_S * attempt between tries (2s, then 4s)
+
+
+def _fetch_remote_asset(url_base: str, asset: str, attempts: int = FETCH_ATTEMPTS,
+                        backoff_s: float = FETCH_BACKOFF_S) -> tuple[pd.DataFrame | None, str | None]:
+    """Download one asset's surface file from ``url_base``.
+
+    Returns ``(df, None)`` on success, or ``(None, reason)`` when every attempt
+    failed, where ``reason`` is the last HTTP status or exception seen.
+
+    ``.parquet`` is not published on the snapshots branch, so a parquet 404 is
+    expected and falls straight through to ``.csv``. A CSV 404 can be a brief
+    raw.githubusercontent.com CDN miss right after a push, so it is retried
+    like 5xx responses and network errors, with a backoff between attempts.
+    """
+    import time
+    import requests
+    base = url_base.rstrip("/")
+    last = "no response"
+    for ext in ("parquet", "csv"):
+        for attempt in range(1, attempts + 1):
+            try:
+                r = requests.get(f"{base}/{asset}_surface.{ext}", timeout=15)
+            except Exception as exc:
+                last = f"{ext}: {type(exc).__name__}: {exc}"
+            else:
+                if r.status_code == 200:
+                    try:
+                        df = (_with_ts(pd.read_parquet(io.BytesIO(r.content))) if ext == "parquet"
+                              else read_csv(r.text, is_text=True))
+                    except Exception as exc:
+                        df = None
+                        last = f"{ext}: HTTP 200 but unreadable ({type(exc).__name__}: {exc})"
+                    if df is not None and not df.empty:
+                        return df, None
+                    if df is not None:
+                        last = f"{ext}: HTTP 200 but no rows"
+                    elif not last.startswith(f"{ext}: HTTP 200"):
+                        last = f"{ext}: HTTP 200 but unreadable"
+                else:
+                    last = f"{ext}: HTTP {r.status_code}"
+                    if r.status_code == 404 and ext == "parquet":
+                        break
+            if attempt < attempts:
+                time.sleep(backoff_s * attempt)
+    return None, last
+
+
 def newest_rows(a) -> dict[str, pd.Timestamp | None]:
     out = {}
     for asset in a.assets:
         if a.dir:
             df = read_asset(a.dir, asset)
         else:
-            import requests
-            df = None
-            for ext in ("parquet", "csv"):
-                for _ in range(3):
-                    try:
-                        r = requests.get(f"{a.url_base.rstrip('/')}/{asset}_surface.{ext}", timeout=15)
-                        if r.status_code == 200:
-                            df = (_with_ts(pd.read_parquet(io.BytesIO(r.content))) if ext == "parquet"
-                                  else read_csv(r.text, is_text=True))
-                            break
-                        if r.status_code == 404:
-                            break
-                    except Exception:
-                        pass
-                if df is not None:
-                    break
+            df, reason = _fetch_remote_asset(a.url_base, asset)
+            if df is None:
+                # stderr, so the watchdog's captured stdout (and its Telegram text) is unchanged.
+                print(f"[{asset}] fetch failed after retries: {reason}", file=sys.stderr)
         out[asset] = None if df is None or df.empty else df["_ts"].max()
     return out
 
