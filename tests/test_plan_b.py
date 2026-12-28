@@ -153,6 +153,75 @@ def test_committed_cross_asset_csv():
     assert df.notna().all(axis=1).mean() > 0.98 and (df.dropna() > 0).all().all()
 
 
+def test_return_risk_includes_sti_indices_and_commodities(cm):
+    added = {"^STI", "^N225", "^STOXX50E", "^FTSE", "^HSI", "SI=F", "CL=F", "HG=F"}
+    assert added <= set(pb.CROSS_ASSETS)
+    assert set(pb.ASSET_GROUPS) == set(pb.CROSS_ASSETS) | {"BTC"}
+    df = pb.read_cross_csv()
+    for sym in pb.CROSS_ASSETS:
+        s = df[sym].dropna()
+        assert len(s) > 500 and (s > 0).all(), sym          # positive closes, so weekly log returns are defined
+        assert s.index[-1] == df.index[-1], sym
+    panel = pb.weekly_panel(cm, df)
+    for years in pb.RR_WINDOWS.values():
+        rr = pb.risk_return(panel, years)
+        assert set(rr["symbol"]) == set(pb.CROSS_ASSETS) | {"BTC"}, years
+        assert np.isfinite(rr["return"]).all() and (rr["vol"] > 0).all()
+
+
+def test_return_risk_labels_do_not_overlap(cm):
+    """Every window draws one label per asset, and the placed label boxes stay apart at the reference size."""
+    panel = pb.weekly_panel(cm, pb.read_cross_csv())
+    for years in pb.RR_WINDOWS.values():
+        rr = pb.risk_return(panel, years).reset_index(drop=True)
+        fig = pbc.figure_risk_return(rr, f"{years} years")
+        labels = [a for a in fig.layout.annotations if a.text in set(rr["asset"])]
+        assert sorted(a.text for a in labels) == sorted(rr["asset"]), years
+        m = fig.layout.margin
+        W, H = pbc.RR_WIDTH, pbc.RR_HEIGHT
+        pw, ph = W - m.l - m.r, H - m.t - m.b
+        (x0, x1), (y0, y1) = fig.layout.xaxis.range, fig.layout.yaxis.range
+        boxes = []
+        for _, row in rr.iterrows():
+            a = [a for a in labels if a.text == row["asset"]][0]
+            dx = a.ax if a.showarrow else a.xshift
+            dy = a.ay if a.showarrow else -a.yshift
+            px = m.l + (row["vol"] - x0) / (x1 - x0) * pw
+            py = m.t + ph - (row["return"] - y0) / (y1 - y0) * ph
+            w, h = pbc._text_width(row["asset"]) + 4, pbc.LABEL_FONT * 1.25 + 2
+            cx, cy = px + dx, py + dy
+            boxes.append((cx - w / 2, cy - h / 2, cx + w / 2, cy + h / 2))
+        for i in range(len(boxes)):
+            for j in range(i + 1, len(boxes)):
+                a, b = boxes[i], boxes[j]
+                ix = min(a[2], b[2]) - max(a[0], b[0])
+                iy = min(a[3], b[3]) - max(a[1], b[1])
+                assert not (ix > 0 and iy > 0), (years, rr["asset"][i], rr["asset"][j])
+        notes = [" ".join((a.text or "").replace("<br>", " ").split()) for a in fig.layout.annotations
+                 if a.yref == "paper" and "Annualized return =" in (a.text or "")]
+        assert notes and all(name in notes[0] for name in ("STI", "Nikkei 225", "Euro Stoxx 50", "FTSE 100",
+                                                             "Hang Seng", "silver", "WTI crude oil", "copper"))
+
+
+def test_cross_csv_not_rewritten_when_an_asset_is_missing(tmp_path):
+    src = pb.read_cross_csv()
+    path = tmp_path / pb.CROSS_CSV
+    src.to_csv(path, index_label="date")
+    before = path.read_bytes()
+
+    def fake_fetch(**kwargs):
+        return src.drop(columns=["^STI"])
+
+    orig = pb.fetch_cross_asset
+    pb.fetch_cross_asset = fake_fetch
+    try:
+        with pytest.raises(RuntimeError, match="STI"):
+            pb.write_cross_csv(data_dir=tmp_path)
+    finally:
+        pb.fetch_cross_asset = orig
+    assert path.read_bytes() == before
+
+
 def test_no_bgeometrics_or_planb_media_in_plan_b_files():
     for rel in ("lib/plan_b.py", "lib/plan_b_charts.py", "page_sections/plan_b.py", "pages/20_Plan_B.py",
                 "data/plan_b_cross_asset.csv"):

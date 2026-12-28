@@ -7,6 +7,9 @@ the idea of PlanB's charts; titles, wording and data are ours.
 """
 from __future__ import annotations
 
+import math
+import textwrap
+
 import numpy as np
 import pandas as pd
 import plotly.graph_objects as go
@@ -19,7 +22,6 @@ CYCLE_SCALE = "Jet"          # 0 = blue (next halving close) ... high = red (jus
 STAGE_COLORS = {"Below realized price": "#1F5FBF", "Bear": "#5AA9E6", "Recovery": "#2E9E4F",
                 "Distribution": "#F2A541", "Bull": "#B3202A"}
 GREY = "#8C8C8C"
-ASSET_COLORS = {"BTC": ORANGE, "GC=F": "#C9A227", "^GSPC": NAVY, "^NDX": "#6A4C93", "TLT": "#2E9E4F", "VNQ": "#8C564B"}
 
 TITLE_S2F = "Bitcoin stock-to-flow model and S2F multiple"
 TITLE_WMA = "Bitcoin vs its 200-week moving average, colored by the average's monthly growth"
@@ -282,31 +284,275 @@ def figure_halving_paths(paths: dict) -> go.Figure:
     return fig
 
 
+# ------------------------------------------------------------------ label placement (return and risk)
+LABEL_FONT = 12
+LABEL_GAP = 7          # px between a marker's edge and its label
+_FONT_FILES = (
+    "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+    "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+)
+
+
+def _text_width(text: str, size: int = LABEL_FONT) -> float:
+    """Label width in px (measured with a sans font when one is installed, else estimated)."""
+    try:
+        from PIL import ImageFont
+        for path in _FONT_FILES:
+            try:
+                return float(ImageFont.truetype(path, size).getlength(text)) * 1.04
+            except OSError:
+                continue
+    except Exception:
+        pass
+    return 0.58 * size * len(text)
+
+
+def _auto_range(lo: float, hi: float, nticks: float) -> tuple[float, float]:
+    """Plotly's linear autorange: 5% padding, pushed out to the next tick ("ticks" autorange options)."""
+    span = (hi - lo) or abs(hi) or 1.0
+    a, b = lo - 0.05 * span, hi + 0.05 * span
+    raw = (b - a) / max(nticks, 1)
+    mag = 10 ** math.floor(math.log10(raw))
+    err = raw / mag
+    step = (10 if err > 7.5 else 5 if err > 3.5 else 2 if err > 1.5 else 1) * mag
+    return math.floor(a / step + 1e-9) * step, math.ceil(b / step - 1e-9) * step
+
+
+def risk_return_ranges(xs, ys, plot_w: float, plot_h: float):
+    """Axis ranges the return-and-risk chart is drawn with (x starts at 0, y includes 0)."""
+    xs, ys = list(xs), list(ys)
+    x1 = _auto_range(min(0.0, min(xs)), max(xs), plot_w / 80)[1]
+    y0, y1 = _auto_range(min(0.0, min(ys)), max(0.0, max(ys)), plot_h / 60)
+    return (0.0, x1), (y0, y1)
+
+
+def place_point_labels(xs, ys, labels, width: float, height: float, margin: dict, marker_size: float = 15,
+                       font_size: int = LABEL_FONT, ranges=None) -> list[dict]:
+    """Pick a spot for each point label so labels avoid each other, the markers and the plot edges.
+
+    Works in pixels of a reference figure size (the Streamlit chart scales with its container, so the
+    placement is approximate on very narrow screens). Each label tries positions around its marker
+    (above first, as before, then below, beside and diagonal, then further out) and keeps the cheapest
+    one. Returns dicts with the label centre offset from its marker in px (dx, dy; y down) and whether a
+    thin leader line is needed because the label sits away from its marker.
+    """
+    xs, ys, labels = list(xs), list(ys), list(labels)
+    n = len(xs)
+    if n == 0:
+        return []
+    plot_w = width - margin["l"] - margin["r"]
+    plot_h = height - margin["t"] - margin["b"]
+    (x0, x1), (y0, y1) = ranges or risk_return_ranges(xs, ys, plot_w, plot_h)
+    pts = [((x - x0) / (x1 - x0) * plot_w, plot_h - (y - y0) / (y1 - y0) * plot_h) for x, y in zip(xs, ys)]
+    sizes = [(_text_width(t, font_size) + 4, font_size * 1.25 + 2) for t in labels]
+    r = marker_size / 2
+    g = LABEL_GAP
+
+    def candidates(i):
+        w, h = sizes[i]
+        out = []
+        for k, extra in enumerate((0, 12, 24, 38, 54, 72, 92)):
+            gg = g + extra
+            spots = [
+                (0, -(r + gg + h / 2)),            # above (the old default)
+                (0, r + gg + h / 2),               # below
+                (r + gg + w / 2, 0),               # right
+                (-(r + gg + w / 2), 0),            # left
+                (r + gg * 0.7 + w / 2, -(r + gg * 0.7 + h / 2)),    # upper right
+                (-(r + gg * 0.7 + w / 2), -(r + gg * 0.7 + h / 2)),  # upper left
+                (r + gg * 0.7 + w / 2, r + gg * 0.7 + h / 2),      # lower right
+                (-(r + gg * 0.7 + w / 2), r + gg * 0.7 + h / 2),   # lower left
+            ]
+            for j, (dx, dy) in enumerate(spots):
+                out.append((dx, dy, k, j))
+        return out
+
+    def box(i, dx, dy):
+        cx, cy = pts[i][0] + dx, pts[i][1] + dy
+        w, h = sizes[i]
+        return (cx - w / 2, cy - h / 2, cx + w / 2, cy + h / 2)
+
+    def overlap(a, b, pad=0.0):
+        ix = min(a[2], b[2] + pad) - max(a[0], b[0] - pad)
+        iy = min(a[3], b[3] + pad) - max(a[1], b[1] - pad)
+        return ix > 0 and iy > 0
+
+    def leader_seg(i, dx, dy):
+        """Segment from the marker edge to the label box edge (only meaningful for displaced labels)."""
+        cx, cy = pts[i][0] + dx, pts[i][1] + dy
+        w, h = sizes[i]
+        d = math.hypot(dx, dy) or 1.0
+        ux, uy = dx / d, dy / d
+        # exit distances from marker centre and from label centre along the line
+        t_box = min((w / 2) / abs(ux) if ux else 1e9, (h / 2) / abs(uy) if uy else 1e9)
+        if d - t_box <= r + 13:
+            return None
+        return ((pts[i][0] + ux * (r + 1), pts[i][1] + uy * (r + 1)), (cx - ux * t_box, cy - uy * t_box))
+
+    def seg_hits_box(seg, b):
+        (ax_, ay_), (bx_, by_) = seg
+        # Liang-Barsky clip
+        t0, t1 = 0.0, 1.0
+        ddx, ddy = bx_ - ax_, by_ - ay_
+        for p_, q_ in ((-ddx, ax_ - b[0]), (ddx, b[2] - ax_), (-ddy, ay_ - b[1]), (ddy, b[3] - ay_)):
+            if p_ == 0:
+                if q_ < 0:
+                    return False
+                continue
+            t = q_ / p_
+            if p_ < 0:
+                t0 = max(t0, t)
+            else:
+                t1 = min(t1, t)
+            if t0 > t1:
+                return False
+        return True
+
+    def segs_cross(s1, s2):
+        def orient(p, q, r_):
+            return (q[0] - p[0]) * (r_[1] - p[1]) - (q[1] - p[1]) * (r_[0] - p[0])
+        d1, d2 = orient(s2[0], s2[1], s1[0]), orient(s2[0], s2[1], s1[1])
+        d3, d4 = orient(s1[0], s1[1], s2[0]), orient(s1[0], s1[1], s2[1])
+        return ((d1 > 0) != (d2 > 0)) and ((d3 > 0) != (d4 > 0))
+
+    def cost(i, dx, dy, k, j, chosen):
+        b = box(i, dx, dy)
+        c = 3.0 * k + (0 if j == 0 else 1.0) + 0.3 * j
+        if b[0] < 2 or b[2] > plot_w - 2 or b[1] < 2 or b[3] > plot_h - 2:
+            c += 500
+        for m, (mx, my) in enumerate(pts):
+            if overlap(b, (mx - r, my - r, mx + r, my + r), pad=1.5):
+                c += 600
+        for m, (ox, oy) in chosen.items():
+            if overlap(b, box(m, ox, oy), pad=7):
+                c += 200
+        # leader lines must not run through other labels, and labels must not sit on other leader lines
+        seg = leader_seg(i, dx, dy)
+        if seg:
+            for m, (mx, my) in enumerate(pts):
+                if m != i and seg_hits_box(seg, (mx - r - 2, my - r - 2, mx + r + 2, my + r + 2)):
+                    c += 150
+        for m, (ox, oy) in chosen.items():
+            if seg and seg_hits_box(seg, box(m, ox, oy)):
+                c += 150
+            oseg = leader_seg(m, ox, oy)
+            if oseg and seg_hits_box(oseg, b):
+                c += 150
+            if seg and oseg and segs_cross(seg, oseg):
+                c += 150
+        # a label far from its marker should not sit closer to another marker than to its own
+        if k > 0:
+            cx, cy = pts[i][0] + dx, pts[i][1] + dy
+            own = math.hypot(dx, dy)
+            for m, (mx, my) in enumerate(pts):
+                if m != i and math.hypot(cx - mx, cy - my) < own * 0.8:
+                    c += 40
+        return c
+
+    chosen: dict[int, tuple[float, float]] = {}
+    ring: dict[int, int] = {}
+    # most crowded points first
+    order = sorted(range(n), key=lambda i: -sum(
+        1 for m in range(n) if m != i and math.hypot(pts[i][0] - pts[m][0], pts[i][1] - pts[m][1]) < 140))
+    for i in order:
+        best = min(candidates(i), key=lambda c: cost(i, *c, chosen))
+        chosen[i] = (best[0], best[1])
+        ring[i] = best[2]
+    # relaxation passes: re-place each label given all the others
+    for _ in range(4):
+        moved = False
+        for i in range(n):
+            others = {m: v for m, v in chosen.items() if m != i}
+            best = min(candidates(i), key=lambda c: cost(i, *c, others))
+            if (best[0], best[1]) != chosen[i]:
+                chosen[i] = (best[0], best[1])
+                ring[i] = best[2]
+                moved = True
+        if not moved:
+            break
+    out = []
+    for i in range(n):
+        dx, dy = chosen[i]
+        w, h = sizes[i]
+        # distance from marker centre to the nearest edge of the label box
+        gx = max(abs(dx) - w / 2, 0)
+        gy = max(abs(dy) - h / 2, 0)
+        gap = math.hypot(gx, gy) - r
+        out.append({"dx": dx, "dy": dy, "leader": gap > 13})
+    return out
+
+
+
 # ------------------------------------------------------------------ 7. return and risk
+RR_WIDTH, RR_HEIGHT = 1000, 700      # reference size for label placement (the page stretches the chart)
+RR_NOTE_WRAP = 100
+GROUP_ORDER = ("Bitcoin", "Stock indices", "Commodities", "Bonds and real estate")
+GROUP_COLORS = {"Bitcoin": ORANGE, "Stock indices": NAVY, "Commodities": "#C9A227", "Bonds and real estate": "#2E9E4F"}
+GROUP_SYMBOLS = {"Bitcoin": "circle", "Stock indices": "circle", "Commodities": "diamond", "Bonds and real estate": "square"}
+
+
 def figure_risk_return(rr: pd.DataFrame, label: str) -> go.Figure:
     fig = go.Figure()
-    for _, row in rr.iterrows():
-        fig.add_trace(go.Scatter(x=[row["vol"]], y=[row["return"]], mode="markers+text", name=row["asset"],
-                                 text=[row["asset"]], textposition="top center",
-                                 marker=dict(size=16, color=ASSET_COLORS.get(row["symbol"], GREY), line=dict(width=0)),
-                                 hovertemplate=(f"{row['asset']}<br>return %{{y:.1%}} a year<br>volatility %{{x:.1%}}"
-                                                f"<br>return/risk {row['ratio']:.2f}<extra></extra>")))
-    fig.add_hline(y=0, line=dict(color=INK, width=1))
-    fig.update_xaxes(title_text="Annualized volatility", tickformat=".0%", rangemode="tozero")
-    fig.update_yaxes(title_text="Annualized return", tickformat=".0%")
+    rr = rr.reset_index(drop=True)
+    groups = [pb.ASSET_GROUPS.get(s, "Stock indices") for s in rr["symbol"]]
+    notes = ("Annualized return = compound annual growth of weekly (Friday) closes; volatility = standard deviation of "
+             "weekly log returns x √52; return/risk = return / volatility (a Sharpe ratio with a 0% risk-free rate). "
+             "Bitcoin: CoinMetrics. Stock indices (S&P 500, Nasdaq 100, STI, Nikkei 225, Euro Stoxx 50, FTSE 100, "
+             "Hang Seng) are price indices in local currency; gold, silver, WTI crude oil and copper are front-month "
+             "futures (GC=F, SI=F, CL=F, HG=F). TLT and VNQ are dividend-adjusted. "
+             "Source: Yahoo Finance, CoinMetrics Community.")
+    # Same wrap and bottom margin as the final layout, so label placement uses the plot height actually drawn.
+    note_lines = len(textwrap.wrap(notes, RR_NOTE_WRAP))
+    bottom = 124 + 15 * note_lines
     btc = rr[rr["symbol"] == "BTC"]
     best = rr.sort_values("ratio", ascending=False).iloc[0]
     sub = (f"Last {label} to {rr['last'].max():%d %b %Y}: "
            + (f"Bitcoin {btc['return'].iloc[0]:+.1%} a year at {btc['vol'].iloc[0]:.0%} volatility "
               f"(return/risk {btc['ratio'].iloc[0]:.2f}); " if len(btc) else "")
            + f"best return/risk: {best['asset']} ({best['ratio']:.2f})")
-    notes = ("Annualized return = compound annual growth of weekly (Friday) closes; volatility = standard deviation of "
-             "weekly log returns x √52; return/risk = return / volatility (a Sharpe ratio with a 0% risk-free rate). "
-             "Bitcoin: CoinMetrics. Gold futures (GC=F), S&P 500 and Nasdaq 100 are price only; TLT and VNQ are "
-             "dividend-adjusted. Source: Yahoo Finance, CoinMetrics Community.")
-    _layout(fig, TITLE_RR, sub, notes, height=620)
-    _push_notes(fig)
-    fig.update_layout(showlegend=False, hovermode="closest")
+    probe = go.Figure()
+    _layout(probe, TITLE_RR, sub, notes, height=RR_HEIGHT)
+    top = probe.layout.margin.t
+    margin = dict(l=70, r=70, t=top, b=bottom)
+    ranges = risk_return_ranges(rr["vol"], rr["return"], RR_WIDTH - 140, RR_HEIGHT - top - bottom)
+    spots = place_point_labels(rr["vol"], rr["return"], rr["asset"], RR_WIDTH, RR_HEIGHT,
+                               margin, marker_size=15, ranges=ranges)
+    for grp in GROUP_ORDER:
+        idx = [i for i, g in enumerate(groups) if g == grp]
+        if not idx:
+            continue
+        part = rr.loc[idx]
+        fig.add_trace(go.Scatter(
+            x=part["vol"], y=part["return"], mode="markers", name=grp, legendgroup=grp,
+            marker=dict(size=15, color=GROUP_COLORS[grp], symbol=GROUP_SYMBOLS[grp],
+                        line=dict(width=1, color="white")),
+            customdata=np.stack([part["asset"], part["ratio"]], axis=1),
+            hovertemplate=("%{customdata[0]}<br>return %{y:.1%} a year<br>volatility %{x:.1%}"
+                           "<br>return/risk %{customdata[1]:.2f}<extra></extra>")))
+    for i, row in rr.iterrows():
+        sp = spots[i]
+        fig.add_annotation(
+            x=row["vol"], y=row["return"], text=row["asset"], xanchor="center", yanchor="middle",
+            showarrow=bool(sp["leader"]), ax=sp["dx"], ay=sp["dy"], axref="pixel", ayref="pixel",
+            xshift=0 if sp["leader"] else sp["dx"], yshift=0 if sp["leader"] else -sp["dy"],
+            font=dict(size=LABEL_FONT, color=INK), bgcolor="rgba(255,255,255,0.72)",
+            arrowhead=0, arrowwidth=1, arrowcolor="#9A9A9A", standoff=8)
+    fig.add_hline(y=0, line=dict(color=INK, width=1))
+    fig.update_xaxes(title_text="Annualized volatility", tickformat=".0%", range=list(ranges[0]))
+    fig.update_yaxes(title_text="Annualized return", tickformat=".0%", range=list(ranges[1]))
+    _layout(fig, TITLE_RR, sub, notes, height=RR_HEIGHT)
+    # Wrap the notes narrower than the shared 125 characters and leave room under them, so the lines end
+    # before the "MCM Analytics" brand on ordinary desktop widths and nothing is clipped at the bottom.
+    lines = textwrap.wrap(notes, RR_NOTE_WRAP)
+    for a in fig.layout.annotations:
+        if a.yref == "paper" and a.text.startswith("Annualized return ="):
+            a.text = "<br>".join(lines)
+    bottom = 124 + 15 * len(lines)
+    _push_notes(fig, bottom=bottom)
+    fig.update_layout(
+        width=None, showlegend=True, hovermode="closest",
+        legend=dict(orientation="h", x=1.0, xanchor="right", y=1.0, yanchor="bottom", bgcolor="rgba(0,0,0,0)",
+                    font=dict(size=12, color=INK), itemsizing="constant"))
     _axes(fig, 1)
     return fig
 
