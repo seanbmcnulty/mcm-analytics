@@ -8,7 +8,7 @@ Sources
   live top-up job of the Bitcoin On-Chain page (lib.btc_onchain): price, market cap, supply
   (stock-to-flow), MVRV (realized price). Partial days are dropped by that loader.
 - Yahoo Finance weekly closes for Gold (GC=F), S&P 500 (^GSPC), Nasdaq 100 (^NDX), TLT, VNQ, the STI
-  (^STI), Nikkei 225, Euro Stoxx 50, FTSE 100, Hang Seng, and silver, WTI crude and copper futures,
+  (^STI), Nikkei 225, Euro Stoxx 50, FTSE 100, Hang Seng, KOSPI, Shanghai Composite, and silver, WTI crude and copper futures,
   committed as data/plan_b_cross_asset.csv (adjusted closes where Yahoo has them) and topped up live.
 - No BGeometrics data is used on this page.
 
@@ -41,6 +41,10 @@ CROSS_ASSETS = {
     "^STOXX50E": "Euro Stoxx 50",
     "^FTSE": "FTSE 100",
     "^HSI": "Hang Seng",
+    # Added 28 Dec 2026 (Sean: "add Kospi to this as well and China stocks").
+    # CSI 300 (000300.SS) has no Yahoo history (only the latest quote), so mainland China is the Shanghai Composite.
+    "^KS11": "KOSPI",
+    "000001.SS": "Shanghai Composite",
     "SI=F": "Silver",
     "CL=F": "WTI crude oil",
     "HG=F": "Copper",
@@ -51,6 +55,7 @@ ASSET_GROUPS = {
     "GC=F": "Commodities", "SI=F": "Commodities", "CL=F": "Commodities", "HG=F": "Commodities",
     "^GSPC": "Stock indices", "^NDX": "Stock indices", "^STI": "Stock indices", "^N225": "Stock indices",
     "^STOXX50E": "Stock indices", "^FTSE": "Stock indices", "^HSI": "Stock indices",
+    "^KS11": "Stock indices", "000001.SS": "Stock indices",
     "TLT": "Bonds and real estate", "VNQ": "Bonds and real estate",
 }
 CROSS_START = "2009-01-01"

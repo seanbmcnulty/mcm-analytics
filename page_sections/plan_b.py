@@ -32,7 +32,7 @@ freshness.reload_if_changed(oc, pb, pbc)
 st.caption("Our own versions of the Bitcoin charts PlanB (@100trillionUSD) posts on X, rebuilt from free public data: "
            "CoinMetrics Community (price, supply, market cap, realized price; saved in the app and topped up live) and "
            "Yahoo Finance (gold, silver, WTI crude oil, copper, S&P 500, Nasdaq 100, STI, Nikkei 225, Euro Stoxx 50, "
-           "FTSE 100, Hang Seng, TLT, VNQ). Titles, wording and fits are ours; models are "
+           "FTSE 100, Hang Seng, KOSPI, Shanghai Composite, TLT, VNQ). Titles, wording and fits are ours; models are "
            "in-sample descriptions, not forecasts.")
 
 # Same CoinMetrics job as the Bitcoin On-Chain page, so one live fetch serves both pages.

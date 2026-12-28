@@ -501,7 +501,7 @@ def figure_risk_return(rr: pd.DataFrame, label: str) -> go.Figure:
     groups = [pb.ASSET_GROUPS.get(s, "Stock indices") for s in rr["symbol"]]
     notes = ("Annualized return = compound annual growth of weekly (Friday) closes; volatility = standard deviation of "
              "weekly log returns x √52; return/risk = return / volatility (a Sharpe ratio with a 0% risk-free rate). "
-             "Bitcoin: CoinMetrics. Stock indices (S&P 500, Nasdaq 100, STI, Nikkei 225, Euro Stoxx 50, FTSE 100, "
+             "Bitcoin: CoinMetrics. Stock indices (S&P 500, Nasdaq 100, STI, Nikkei 225, Euro Stoxx 50, FTSE 100, KOSPI, Shanghai Composite, "
              "Hang Seng) are price indices in local currency; gold, silver, WTI crude oil and copper are front-month "
              "futures (GC=F, SI=F, CL=F, HG=F). TLT and VNQ are dividend-adjusted. "
              "Source: Yahoo Finance, CoinMetrics Community.")
@@ -521,6 +521,24 @@ def figure_risk_return(rr: pd.DataFrame, label: str) -> go.Figure:
     ranges = risk_return_ranges(rr["vol"], rr["return"], RR_WIDTH - 140, RR_HEIGHT - top - bottom)
     spots = place_point_labels(rr["vol"], rr["return"], rr["asset"], RR_WIDTH, RR_HEIGHT,
                                margin, marker_size=15, ranges=ranges)
+    # If a label would sit below the plot (on the axis ticks), give the axis a little more room and place again.
+    plot_w = RR_WIDTH - margin["l"] - margin["r"]
+    plot_h = RR_HEIGHT - margin["t"] - margin["b"]
+    for _ in range(2):
+        (x0, x1), (y0, y1) = ranges
+        outside = False
+        for i, row in rr.iterrows():
+            sp = spots[i]
+            py = plot_h - (row["return"] - y0) / (y1 - y0) * plot_h
+            h = LABEL_FONT * 1.25 + 2
+            if py + sp["dy"] + h / 2 > plot_h - 2 or py + sp["dy"] - h / 2 < 2:
+                outside = True
+                break
+        if not outside:
+            break
+        ranges = ((x0, x1), (y0 - 0.05, y1))
+        spots = place_point_labels(rr["vol"], rr["return"], rr["asset"], RR_WIDTH, RR_HEIGHT,
+                                   margin, marker_size=15, ranges=ranges)
     for grp in GROUP_ORDER:
         idx = [i for i, g in enumerate(groups) if g == grp]
         if not idx:

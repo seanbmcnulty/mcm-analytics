@@ -150,11 +150,11 @@ def test_committed_cross_asset_csv():
     assert df.index[0] <= pd.Timestamp("2009-01-09") and df.index.is_monotonic_increasing
     assert (df.index.dayofweek == 4).all()                       # Friday closes
     assert df.index[-1] < pd.Timestamp.now().normalize() + pd.Timedelta(days=1)
-    assert df.notna().all(axis=1).mean() > 0.98 and (df.dropna() > 0).all().all()
+    assert df.notna().all(axis=1).mean() > 0.97 and (df.dropna() > 0).all().all()  # Shanghai Composite is shut for some holiday weeks
 
 
 def test_return_risk_includes_sti_indices_and_commodities(cm):
-    added = {"^STI", "^N225", "^STOXX50E", "^FTSE", "^HSI", "SI=F", "CL=F", "HG=F"}
+    added = {"^STI", "^N225", "^STOXX50E", "^FTSE", "^HSI", "SI=F", "CL=F", "HG=F", "^KS11", "000001.SS"}
     assert added <= set(pb.CROSS_ASSETS)
     assert set(pb.ASSET_GROUPS) == set(pb.CROSS_ASSETS) | {"BTC"}
     df = pb.read_cross_csv()
@@ -200,7 +200,7 @@ def test_return_risk_labels_do_not_overlap(cm):
         notes = [" ".join((a.text or "").replace("<br>", " ").split()) for a in fig.layout.annotations
                  if a.yref == "paper" and "Annualized return =" in (a.text or "")]
         assert notes and all(name in notes[0] for name in ("STI", "Nikkei 225", "Euro Stoxx 50", "FTSE 100",
-                                                             "Hang Seng", "silver", "WTI crude oil", "copper"))
+                                                             "Hang Seng", "KOSPI", "Shanghai Composite", "silver", "WTI crude oil", "copper"))
 
 
 def test_cross_csv_not_rewritten_when_an_asset_is_missing(tmp_path):
