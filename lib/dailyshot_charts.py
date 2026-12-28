@@ -189,12 +189,15 @@ def k_fred(c, ctx):
     if a.get("suffix"):
         fig.update_yaxes(ticksuffix=a["suffix"])
     ids = [sid for sid, _ in a["series"]]
-    fred = [i for i in ids if i not in ds.SG_TRADE and i != ds.BOJ_POLICY]
+    fred = [i for i in ids if i not in ds.SG_TRADE and i != ds.BOJ_POLICY and i not in ds.SLOOS_COLS]
     sg = [i for i in ids if i in ds.SG_TRADE]
     boj = [i for i in ids if i == ds.BOJ_POLICY]
     src = f"FRED {', '.join(fred)} ({_how(ctx.fred, fred)})" if fred else ""
     if boj:
         src = f"BIS central bank policy rates, Japan ({_how(ctx.fred, boj)})"
+    sloos = [i for i in ids if i in ds.SLOOS_COLS]
+    if sloos:
+        src = f"Federal Reserve Senior Loan Officer Opinion Survey ({_how(ctx.fred, sloos)})"
     if sg:
         src += f"; Singapore: SingStat merchandise trade in S$, converted to US$ with FRED EXSIUS ({_how(ctx.fred, sg)})"
     return fig, _info(max(last), src)
@@ -329,10 +332,55 @@ def k_monthly(c, ctx):
     return fig, _info(full.index[-1], _yahoo(ctx, [a["sym"]]))
 
 
+def k_stockbond_corr(c, ctx):
+    """Rolling correlation of stock and long-Treasury daily returns, two windows."""
+    a = c.args
+    fig = go.Figure()
+    last = []
+    for i, w in enumerate(a["windows"]):
+        s = ds.window(ds.rolling_corr(ctx.prices.df[a["a"]], ctx.prices.df[a["b"]], w), a["years"])
+        if s.empty:
+            raise NoData("no overlapping data")
+        months = "3 months" if w == 63 else ("6 months" if w == 126 else f"{w} days")
+        fig.add_scatter(x=s.index, y=s, name=f"{months} ({w} trading days)",
+                        line=dict(color=PALETTE[i % 6], width=2))
+        last.append(s.index[-1])
+    fig.add_hline(y=0, line=dict(color=MUTED, width=1))
+    style(fig, c.title)
+    fig.update_yaxes(range=[-1, 1])
+    return fig, _info(max(last), _yahoo(ctx, [a["a"], a["b"]]))
+
+
+def k_bank_curve(c, ctx):
+    """Bank-stock relative price against the 10-year minus 2-year Treasury spread."""
+    a = c.args
+    num, den = _px(ctx, a["num"], a["years"] + 1), _px(ctx, a["den"], a["years"] + 1)
+    ratio = (num / den).dropna()
+    if ratio.empty:
+        raise NoData("no overlapping bank-stock dates")
+    start = ratio.index[-1] - pd.DateOffset(days=int(365.25 * a["years"]))
+    ratio = ratio[ratio.index > start]
+    y = ctx.yields.df
+    if "10Y" not in y or "2Y" not in y:
+        raise NoData("no Treasury yields")
+    spread = (y["10Y"] - y["2Y"]).dropna()
+    spread = spread[spread.index > start]
+    if spread.empty:
+        raise NoData("no yields")
+    fig = make_subplots(specs=[[{"secondary_y": True}]])
+    fig.add_scatter(x=ratio.index, y=ratio, name="KBWB / SPY", line=dict(color=PALETTE[0], width=2))
+    fig.add_scatter(x=spread.index, y=spread, name="10y minus 2y (right)",
+                    line=dict(color=PALETTE[1], width=1.6), secondary_y=True)
+    style(fig, c.title)
+    fig.update_yaxes(showgrid=False, secondary_y=True, ticksuffix="%")
+    src = _yahoo(ctx, [a["num"], a["den"]]) + "; " + _ysrc(ctx, ["10Y", "2Y"])
+    return fig, _info(max(ratio.index[-1], spread.index[-1]), src)
+
+
 KINDS = {"lines": k_lines, "dual": k_dual, "ratio": k_ratio, "returns": k_returns, "fred": k_fred,
          "curve": k_curve, "yields": k_yields, "yspread": k_yspread, "spread": k_spread,
          "drawdown": k_drawdown, "rvol_dvol": k_rvol_dvol, "corr": k_corr,
-         "monthly": k_monthly}
+         "monthly": k_monthly, "stockbond_corr": k_stockbond_corr, "bank_curve": k_bank_curve}
 
 
 def build(chart, ctx):

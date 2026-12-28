@@ -223,6 +223,15 @@ CHARTS: tuple[Chart, ...] = (
     C("eq_dow", "Equities", "Dow Jones Industrial Average", "lines",
       "Dow Jones Industrial Average with its 50- and 200-day averages. Added 21 Dec 2026 weekly check.",
       {"syms": [("^DJI", "Dow Jones Industrial Average")], "years": 2, "ma": [50, 200]}),
+    C("eq_stock_bond_corr", "Equities", "US stocks and long Treasuries: rolling return correlation", "stockbond_corr",
+      "Rolling correlation of daily returns of SPY and TLT, over about 3 months (63 trading days) and about "
+      "6 months (126 trading days). Below zero, stocks and long bonds have tended to move in opposite directions. "
+      "Added 28 Dec 2026 weekly check.",
+      {"a": "SPY", "b": "TLT", "windows": [63, 126], "years": 15}),
+    C("us_banks_curve", "United States", "Bank stocks vs the S&P 500, and the 10-year minus 2-year Treasury spread", "bank_curve",
+      "KBWB / SPY price ratio (left) against the 10-year minus 2-year Treasury yield (right). "
+      "Added 28 Dec 2026 weekly check.",
+      {"num": "KBWB", "den": "SPY", "years": 12}),
     C("eq_spx_monthly", "Equities", "S&P 500 monthly returns (%)", "monthly",
       "Price return in each calendar month from the previous month's last close; the latest month is month to "
       "date. The panel counts down months in the current calendar year. Added 14 Dec 2026 weekly check.",
@@ -236,6 +245,13 @@ CHARTS: tuple[Chart, ...] = (
     C("cr_ig_oas", "Credit", "US investment-grade spread (%)", "fred",
       "ICE BofA US Corporate option-adjusted spread (FRED carries 3 years).",
       {"series": [("BAMLC0A0CM", "IG OAS")], "years": 3, "suffix": "%"}),
+    C("cr_sloos", "Credit", "Banks tightening lending standards (net % of banks)", "fred",
+      "Federal Reserve Senior Loan Officer Opinion Survey: net percentage of domestic banks tightening standards "
+      "on commercial real estate loans secured by nonfarm nonresidential property, on commercial and industrial "
+      "loans to large and middle-market firms, and on credit card loans. Above zero = more banks tightening than easing. "
+      "Added 28 Dec 2026 weekly check.",
+      {"series": [("SLOOS_CRE", "Commercial real estate"), ("SLOOS_CI", "Business loans, large and mid-size firms"),
+                  ("SLOOS_CC", "Credit cards")], "years": 20, "suffix": "%"}),
     C("cr_hyg_ief", "Credit", "High yield vs Treasuries", "ratio",
       "HYG / IEF price ratio: falling = credit underperforming.", {"num": "HYG", "den": "IEF", "years": 3, "ma": 200}),
     # ------------------------------------------------------------------ Commodities
@@ -346,7 +362,7 @@ def yahoo_symbols() -> list[str]:
 def fred_ids() -> list[str]:
     """FRED ids used by the fred charts (the Singapore trade columns come from SingStat, not FRED)."""
     return list(dict.fromkeys(i for c in CHARTS if c.kind == "fred" for i, _ in c.args["series"]
-                              if i not in SG_TRADE and i != BOJ_POLICY))
+                              if i not in SG_TRADE and i != BOJ_POLICY and i not in SLOOS_COLS))
 
 
 # ---------------------------------------------------------------------- data
@@ -522,6 +538,83 @@ def _attach_boj_policy(df: pd.DataFrame, src: dict, csv: pd.DataFrame, live: boo
     return df
 
 
+
+# Senior Loan Officer Opinion Survey: net percent of domestic banks tightening standards.
+# Stored as extra columns of dailyshot_fred.csv (not FRED ids). Source: Federal Reserve SLOOS XML.
+SLOOS_COLS = ("SLOOS_CRE", "SLOOS_CI", "SLOOS_CC")
+SLOOS_SERIES = {
+    "SUBLPDRCSN_N.Q": "SLOOS_CRE",   # CRE loans secured by nonfarm nonresidential structures, standards
+    "SUBLPDCILS_N.Q": "SLOOS_CI",     # C&I loans to large and middle-market firms, standards
+    "SUBLPDCLCS_N.Q": "SLOOS_CC",     # credit card loans, standards
+}
+SLOOS_ZIP = "https://www.federalreserve.gov/releases/sloos/data/FRB_SLOOS_xml.zip"
+
+
+def parse_sloos_xml(xml_bytes: bytes) -> pd.DataFrame:
+    """Fed SLOOS compact XML -> quarterly columns SLOOS_CRE, SLOOS_CI, SLOOS_CC."""
+    import xml.etree.ElementTree as ET
+    root = ET.fromstring(xml_bytes)
+    cols = {}
+    for el in root.iter():
+        if not el.tag.endswith("Series"):
+            continue
+        name = el.attrib.get("SERIES_NAME")
+        if name not in SLOOS_SERIES:
+            continue
+        rows = []
+        for o in el:
+            if not o.tag.endswith("Obs"):
+                continue
+            d, v = o.attrib.get("TIME_PERIOD"), o.attrib.get("OBS_VALUE")
+            if d and v not in (None, "", "NA"):
+                rows.append((pd.Timestamp(d), float(v)))
+        if rows:
+            s = pd.Series({d: v for d, v in rows}).sort_index()
+            s = s[~s.index.duplicated(keep="last")]
+            cols[SLOOS_SERIES[name]] = s
+    if len(cols) != len(SLOOS_SERIES):
+        raise ValueError(f"SLOOS XML missing series: {sorted(set(SLOOS_SERIES.values()) - set(cols))}")
+    df = pd.DataFrame(cols).sort_index()
+    df.index.name = "date"
+    return df
+
+
+def fetch_sloos(get=None, timeout=30) -> pd.DataFrame:
+    import io as _io
+    import zipfile
+    import requests
+    r = (get or requests.get)(SLOOS_ZIP, headers={"User-Agent": "Mozilla/5.0 (compatible; mcm-analytics)"},
+                              timeout=timeout)
+    r.raise_for_status()
+    with zipfile.ZipFile(_io.BytesIO(r.content)) as z:
+        xml_name = next(n for n in z.namelist() if n.lower().endswith("sloos_data.xml"))
+        return parse_sloos_xml(z.read(xml_name))
+
+
+def _attach_sloos(df: pd.DataFrame, src: dict, csv: pd.DataFrame, live: bool, get=None) -> pd.DataFrame:
+    """Add SLOOS columns: live Federal Reserve XML when it answers, topped up by the committed columns."""
+    live_df = pd.DataFrame()
+    if live:
+        try:
+            live_df = fetch_sloos(get=get)
+        except Exception as ex:
+            print(f"Federal Reserve SLOOS did not answer ({type(ex).__name__}); committed CSV used")
+    for col in SLOOS_COLS:
+        old = csv[col].dropna() if col in csv else pd.Series(dtype=float)
+        new = live_df[col].dropna() if col in live_df else pd.Series(dtype=float)
+        if len(new):
+            merged = new.combine_first(old).sort_index()
+            src[col] = "live+csv" if len(merged.index.difference(new.index)) else "live"
+        else:
+            merged = old
+            src[col] = "csv" if len(old) else "none"
+        if len(merged):
+            idx = df.index.union(merged.index).sort_values()
+            df = df.reindex(idx)
+            df[col] = merged.reindex(idx)
+    return df
+
+
 def load_fred(get=None, data_dir=None, live=True, timeout=FRED_TIMEOUT) -> Dataset:
     """One combined FRED request per 12 ids (lib.data_hub); if FRED does not answer
     at all (as from Streamlit Cloud), no per-id retries: the committed CSV fills in.
@@ -532,6 +625,7 @@ def load_fred(get=None, data_dir=None, live=True, timeout=FRED_TIMEOUT) -> Datas
     df, src = merge_live_csv(live_cols, csv, ids)
     df, sg_err = _attach_singapore_trade(df, src, csv, live, live_ok=bool(live_cols) or not live)
     df = _attach_boj_policy(df, src, csv, live, get=get)
+    df = _attach_sloos(df, src, csv, live, get=get)
     errors = list(errors)   # Singapore notes are kept apart: they must not make the daily FRED refresh fail
     if not errors:
         err = []
