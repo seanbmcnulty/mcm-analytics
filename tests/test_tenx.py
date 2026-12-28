@@ -492,7 +492,60 @@ def test_dec23_post_recorded_as_already_had():
     skips = tenx.skipped_by_post()[tenx.post_id("2026-12-23", title)]
     assert len(skips) == 1 and skips[0].outcome == "already_had"
     assert skips[0].post_url.endswith("after-the-quantum-panic-one-coin-has-already-turned-bullish")
-    assert tenx.SKIPPED[0].post_date == "2026-12-23"
+    assert any(x.post_date == "2026-12-23" for x in tenx.SKIPPED)
     assert any(c.key == "btc_rsi" for c in tenx.REGISTRY)   # the chart it duplicates is on the page
     assert not any(c.post_date == "2026-12-23" for c in tenx.REGISTRY)
 
+
+
+# ---------------------------------------------------------- 24 & 27 Dec 2026 posts
+def test_dec24_post_recorded_as_not_reproducible():
+    title = "The Token That Ignored the 2026 Bear Market"
+    assert tenx.has_post("2026-12-24", title)
+    skips = tenx.skipped_by_post()[tenx.post_id("2026-12-24", title)]
+    assert len(skips) == 1 and skips[0].outcome == "not_reproducible"
+    assert skips[0].post_url.endswith("the-token-that-ignored-the-2026-bear-market")
+    assert tenx.SKIPPED[0].post_date == "2026-12-24"
+    assert not any(c.post_date == "2026-12-24" for c in tenx.REGISTRY)
+
+
+def test_compute_and_frame_crypto_breadth():
+    from lib import tenx_charts
+    idx = pd.date_range("2025-01-01", periods=300, freq="D")
+    # Two coins: one steady uptrend, one steady downtrend -> 50% above 50D and 200D
+    closes = pd.DataFrame({
+        "UP-USD": np.linspace(10, 100, len(idx)),
+        "DN-USD": np.linspace(100, 10, len(idx)),
+    }, index=idx)
+    br = tenx.compute_crypto_breadth(closes, fast=50, slow=200)
+    assert len(br) == len(idx) - 199
+    assert np.allclose(br["pct50"], 50.0)
+    assert np.allclose(br["pct200"], 50.0)
+    assert (br["n"] == 2).all()
+
+    # Crossovers: below -> above (buy) -> below (sell) -> above (buy)
+    wk = pd.date_range("2026-03-01", periods=6, freq="W-SUN")
+    syn = pd.DataFrame({
+        "pct50": [10.0, 25.0, 40.0, 30.0, 5.0, 15.0],
+        "pct200": [15.0, 20.0, 35.0, 35.0, 10.0, 10.0],
+        "n": [50] * 6,
+    }, index=wk)
+    df, st = tenx.breadth_frame(syn, start="2026-03-01", freq="W-SUN")
+    assert st["buys"] == [wk[1], wk[5]]
+    assert st["sells"] == [wk[3]]
+    assert st["last_signal"] == "buy" and st["last_signal_date"] == wk[5]
+    fig = tenx_charts.figure_crypto_breadth(df, st, "test")
+    assert len(fig.data) == 2
+    assert len(tenx_charts.figure_crypto_breadth(pd.DataFrame(), {}, "x").data) == 0
+
+
+def test_dec27_crypto_breadth_registered_and_committed():
+    from lib import tenx_charts
+    title = "Time to Buy Bitcoin / Crypto Again? If So, Which Coins?"
+    assert tenx.has_post("2026-12-27", title)
+    assert tenx.REGISTRY[0].key == "crypto_ma_breadth"
+    assert "crypto_ma_breadth" in tenx_charts.BUILDERS and "BREADTH" in tenx.EXTRA_SERIES
+    pr = tenx.load_prices(live=False)
+    assert "BREADTH" in pr.extra and not pr.extra["BREADTH"].empty
+    fig, st = tenx_charts.BUILDERS["crypto_ma_breadth"](pr)
+    assert len(fig.data) == 2 and st["n"] >= 40
