@@ -711,3 +711,66 @@ def test_no_duplicate_chart_titles_across_the_six_chart_pages():
     assert sum(p == "20_Plan_B.py" for p in seen.values()) == 8
     onchain = [t for t, p in seen.items() if p == "18_Bitcoin_On_Chain.py"]
     assert any("mvrv" in t for t in onchain) and any("puell" in t for t in onchain)
+
+
+# ----------------------------------------------------------- active addresses and fee share (28 Dec 2026)
+def _activity_frame():
+    idx = pd.date_range("2010-07-18", periods=400, freq="D", name="date")
+    n = len(idx)
+    return pd.DataFrame({
+        "PriceUSD": np.linspace(1_000, 5_000, n),
+        "AdrActCnt": np.arange(1, n + 1, dtype=float) * 100,
+        "FeeTotNtv": np.full(n, 10.0),
+        "IssTotNtv": np.full(n, 90.0),
+    }, index=idx)
+
+
+def test_wide_metrics_include_activity_and_fees_and_csv_has_them():
+    for c in ("AdrActCnt", "FeeTotNtv", "IssTotNtv"):
+        assert c in oc.CM_WIDE_METRICS
+    cm = oc.read_coinmetrics_csv()
+    assert cm["AdrActCnt"].loc["2011":].gt(0).all()
+    assert cm["IssTotNtv"].loc["2011":].gt(0).all()
+    assert cm["FeeTotNtv"].loc["2011":].notna().all()
+    assert cm.index[-1] < pd.Timestamp.now(tz="UTC").tz_localize(None).normalize()
+
+
+def test_active_addresses_frame_rolling_mean_and_zero_drop():
+    cm = _activity_frame()
+    cm.iloc[0, cm.columns.get_loc("AdrActCnt")] = 0.0      # a zero count is not a real day
+    df = oc.active_addresses_frame(cm)
+    assert df.index[0] == cm.index[1]
+    first = df["active_ma"].first_valid_index()
+    assert first == df.index[29]                                   # 30 daily values, the zero day excluded
+    assert df["active_ma"].loc[first] == pytest.approx(df["active"].loc[:first].mean())
+    with pytest.raises(ValueError):
+        oc.active_addresses_frame(cm.drop(columns=["AdrActCnt"]))
+
+
+def test_fee_share_is_fees_over_fees_plus_subsidy():
+    cm = _activity_frame()
+    df = oc.fee_share_frame(cm, start="2010-07-18")
+    assert np.allclose(df["fee_share"], 0.1)
+    assert df["fee_share_ma"].dropna().iloc[-1] == pytest.approx(0.1)
+    real = oc.fee_share_frame(oc.read_coinmetrics_csv())
+    assert real.index[0] >= pd.Timestamp("2011-01-01")
+    assert real["fee_share"].between(0, 1).all()
+    assert real["fee_share"].idxmax() == pd.Timestamp("2024-04-20")
+
+
+def test_activity_and_fee_figures_build():
+    cm = oc.read_coinmetrics_csv()
+    a = occ.figure_active_addresses(oc.active_addresses_frame(cm))
+    f = occ.figure_fee_share(oc.fee_share_frame(cm))
+    assert "active addresses" in _title(a).lower()
+    assert "fees as a share of miner revenue" in _title(f).lower()
+    assert f.layout.yaxis.range[1] == 0.5
+    for fig in (a, f):
+        blob = json.dumps(fig.to_dict(), default=str)
+        assert "MCM Analytics" in blob and "CoinMetrics Community" in blob
+        assert any("Bitcoin price" in (t.name or "") for t in fig.data)
+
+
+def test_page_section_draws_activity_and_fee_charts():
+    sec = (ROOT / "page_sections" / "btc_onchain.py").read_text(encoding="utf-8")
+    assert "figure_active_addresses" in sec and "figure_fee_share" in sec

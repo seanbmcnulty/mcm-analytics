@@ -35,7 +35,7 @@ module_guard.ensure(module_guard.hub_spec())   # shared fetch layer first (stale
 freshness.reload_if_changed(oc, occ)
 
 st.caption("Our own Bitcoin on-chain charts from free public data: CoinMetrics Community (price, MVRV, market cap, "
-           "supply, issuance, exchange balances and flows, hashrate; saved in the app and topped up live), "
+           "supply, issuance, exchange balances and flows, hashrate, active addresses and fees; saved in the app and topped up live), "
            "mempool.space (difficulty) and BGeometrics (realized profit and loss and holder cohorts, free tier, "
            "last 4 years, fetched live).")
 
@@ -113,6 +113,10 @@ else:
     _draw("Puell Multiple", "onchain-puell", lambda: occ.figure_puell(oc.puell_frame(_cm)), "btc_onchain_puell")
     _draw("Exchange supply and 30-day net flow", "onchain-exchange",
           lambda: occ.figure_exchange(oc.exchange_frame(_cm)), "btc_onchain_exchange")
+    _draw("Active addresses", "onchain-active-addresses",
+          lambda: occ.figure_active_addresses(oc.active_addresses_frame(_cm)), "btc_onchain_active")
+    _draw("Fees as a share of miner revenue", "onchain-fee-share",
+          lambda: occ.figure_fee_share(oc.fee_share_frame(_cm)), "btc_onchain_fee_share")
     if _diff is None and _diff_state in ("started", "running"):
         data_hub.autorefresh_when_ready("btc_onchain_mempool", label="Fetching difficulty from mempool.space; the page "
                                                                     "updates by itself when it is in.")

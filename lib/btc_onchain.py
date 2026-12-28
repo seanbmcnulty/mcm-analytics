@@ -230,7 +230,9 @@ from pathlib import Path
 DATA_DIR = Path(__file__).resolve().parent.parent / "data"
 CM_CSV = "btc_onchain_coinmetrics.csv"
 CM_WIDE_METRICS = ("PriceUSD", "CapMVRVCur", "CapMrktCurUSD", "SplyCur", "HashRate", "IssTotUSD",
-                   "SplyExNtv", "FlowInExNtv", "FlowOutExNtv")
+                   "SplyExNtv", "FlowInExNtv", "FlowOutExNtv",
+                   # 28 Dec 2026: active addresses and fees / issuance in BTC (fee share of miner revenue)
+                   "AdrActCnt", "FeeTotNtv", "IssTotNtv")
 CM_WIDE_START = "2009-01-03"
 CM_CORE = ("PriceUSD", "CapMVRVCur", "CapMrktCurUSD", "SplyCur")   # published a day later than the rest
 MEMPOOL_ADJ_URL = "https://mempool.space/api/v1/mining/difficulty-adjustments/all"
@@ -553,3 +555,34 @@ def cohort_frames(series: dict, cm: pd.DataFrame) -> dict:
             out["supply_pl"]["loss_share"] = 1.0 - out["supply_pl"]["profit_share"]
         out["supply_pl"]["price"] = price.reindex(out["supply_pl"].index)
     return out
+
+
+# ------------------------------------------------------------------ network activity and fee share (28 Dec 2026)
+def active_addresses_frame(cm: pd.DataFrame, window: int = 30, start: str = "2010-07-18") -> pd.DataFrame:
+    """active (AdrActCnt), active_ma (window-day mean), price from ``start``. Zero counts (Jan 2009) are dropped."""
+    if "AdrActCnt" not in cm.columns:
+        raise ValueError("CoinMetrics data has no AdrActCnt column")
+    a = cm["AdrActCnt"].astype(float)
+    a = a.where(a > 0)
+    df = pd.DataFrame({"active": a, "price": cm["PriceUSD"]})
+    df["active_ma"] = df["active"].rolling(window, min_periods=window).mean()
+    df = df[df.index >= pd.Timestamp(start)].dropna(subset=["active"])
+    if df.empty:
+        raise ValueError("no active-address data")
+    return df
+
+
+def fee_share_frame(cm: pd.DataFrame, window: int = 30, start: str = "2011-01-01") -> pd.DataFrame:
+    """fees_btc, subsidy_btc, fee_share = fees / (fees + subsidy), fee_share_ma (window-day mean), price."""
+    for c in ("FeeTotNtv", "IssTotNtv"):
+        if c not in cm.columns:
+            raise ValueError(f"CoinMetrics data has no {c} column")
+    df = pd.DataFrame({"fees_btc": cm["FeeTotNtv"], "subsidy_btc": cm["IssTotNtv"], "price": cm["PriceUSD"]})
+    df = df.dropna(subset=["fees_btc", "subsidy_btc"])
+    tot = df["fees_btc"] + df["subsidy_btc"]
+    df["fee_share"] = df["fees_btc"] / tot.where(tot > 0)
+    df["fee_share_ma"] = df["fee_share"].rolling(window, min_periods=window).mean()
+    df = df[df.index >= pd.Timestamp(start)].dropna(subset=["fee_share"])
+    if df.empty:
+        raise ValueError("no fee data")
+    return df
