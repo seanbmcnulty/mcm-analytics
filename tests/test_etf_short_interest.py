@@ -157,9 +157,9 @@ def test_figures_build_in_eco_style_with_latest_values():
     assert [t.name for t in fig.data] == ["IBIT shares sold short"]
     fig2, sub2 = sic.figure_all_etf_short_interest(df)
     assert "Short Interest Across" in fig2.layout.title.text
-    assert "IBIT alone held" in sub2 and "11 US spot Bitcoin ETFs" in sub2
+    assert "days of its average daily volume" in sub2 and "11 US spot Bitcoin ETFs" in sub2
     assert fig2.layout.barmode == "stack"
-    assert {t.name for t in fig2.data} >= {"IBIT", "FBTC", "GBTC", "BITB", "ARKB", "BTC", "IBIT share of the total"}
+    assert {t.name for t in fig2.data} >= {"IBIT", "FBTC", "GBTC", "BITB", "ARKB", "BTC", "IBIT days to cover"}
     # no bare "$" pairs that Plotly would read as math in visible text
     for f in (fig, fig2):
         for a in f.layout.annotations:
@@ -391,3 +391,46 @@ def test_ibit_layout_cards_notes_and_watermark_do_not_overlap():
 def test_page_reloads_short_interest_modules_only_when_their_files_changed():
     src = (ROOT / "page_sections" / "ecoinometrics.py").read_text(encoding="utf-8")
     assert "freshness.reload_if_changed(etf_si, etf_si_charts)" in src
+
+
+def test_ibit_days_to_cover_is_shares_over_finra_average_volume_not_floored():
+    df = si.read_csv()
+    dtc = si.ibit_days_to_cover(df)
+    ib = si.ibit_view(df)
+    expected = ib["shares_short"] / ib["avg_daily_volume"].where(ib["avg_daily_volume"] > 0)
+    pd.testing.assert_series_equal(dtc, expected.rename("ibit_days_to_cover"), check_freq=False)
+    # FINRA's published daysToCoverQuantity is floored at 1, so the computed series must go below 1.
+    assert (ib["days_to_cover"] >= 1).all()
+    assert (dtc < 1).sum() > len(dtc) / 2
+    last = dtc.index.max()
+    assert dtc.loc[last] == pytest.approx(ib.loc[last, "shares_short"] / ib.loc[last, "avg_daily_volume"])
+    w = si.usd_panel(df)
+    pd.testing.assert_series_equal(w["ibit_days_to_cover"], dtc.reindex(w.index), check_names=False, check_freq=False)
+
+
+def test_all_etf_lower_panel_is_ibit_days_to_cover_with_median():
+    df = si.read_csv()
+    fig, sub = sic.figure_all_etf_short_interest(df)
+    names = [t.name for t in fig.data]
+    assert "IBIT days to cover" in names and "IBIT share of the total" not in names
+    trace = next(t for t in fig.data if t.name == "IBIT days to cover")
+    dtc = si.ibit_days_to_cover(df)
+    dtc = dtc[dtc.index >= pd.Timestamp("2024-01-31")]
+    assert list(trace.y) == pytest.approx(list(dtc))
+    notes = " ".join((a.text or "") for a in fig.layout.annotations)
+    assert "Lower panel: IBIT days to cover" in notes
+    assert "share of the total" not in notes
+    assert any((a.text or "").startswith("median ") for a in fig.layout.annotations)
+    assert f"{dtc.iloc[-1]:.2f} days" in sub
+    assert fig.layout.yaxis2.title.text == "IBIT days to cover"
+
+
+def test_days_to_cover_missing_or_zero_average_volume_is_nan():
+    df = si.read_csv().copy()
+    ibit = df.index[df["ticker"] == "IBIT"]
+    df.loc[ibit[-1], "avg_daily_volume"] = 0
+    df.loc[ibit[-2], "avg_daily_volume"] = float("nan")
+    dtc = si.ibit_days_to_cover(df)
+    assert pd.isna(dtc.iloc[-1]) and pd.isna(dtc.iloc[-2])
+    fig, sub = sic.figure_all_etf_short_interest(df)
+    assert "IBIT days to cover" in [t.name for t in fig.data]
