@@ -295,16 +295,20 @@ _FONT_FILES = (
 
 def _text_width(text: str, size: int = LABEL_FONT) -> float:
     """Label width in px (measured with a sans font when one is installed, else estimated)."""
+    # Use the widest installed sans font, then pad it: Streamlit Cloud can draw labels in a wider face
+    # than this machine, and an underestimated width lets neighbouring labels overlap.
+    widths = []
     try:
         from PIL import ImageFont
         for path in _FONT_FILES:
             try:
-                return float(ImageFont.truetype(path, size).getlength(text)) * 1.04
+                widths.append(float(ImageFont.truetype(path, size).getlength(text)))
             except OSError:
                 continue
     except Exception:
         pass
-    return 0.58 * size * len(text)
+    base = max(widths) if widths else 0.62 * size * len(text)
+    return max(base * 1.12, 0.62 * size * len(text))
 
 
 def _auto_range(lo: float, hi: float, nticks: float) -> tuple[float, float]:
@@ -425,7 +429,7 @@ def place_point_labels(xs, ys, labels, width: float, height: float, margin: dict
                 c += 600
         for m, (ox, oy) in chosen.items():
             if overlap(b, box(m, ox, oy), pad=7):
-                c += 200
+                c += 800  # overlapping text is worse than a leader line crossing a label
         # leader lines must not run through other labels, and labels must not sit on other leader lines
         seg = leader_seg(i, dx, dy)
         if seg:
@@ -434,10 +438,10 @@ def place_point_labels(xs, ys, labels, width: float, height: float, margin: dict
                     c += 150
         for m, (ox, oy) in chosen.items():
             if seg and seg_hits_box(seg, box(m, ox, oy)):
-                c += 150
+                c += 180
             oseg = leader_seg(m, ox, oy)
             if oseg and seg_hits_box(oseg, b):
-                c += 150
+                c += 180
             if seg and oseg and segs_cross(seg, oseg):
                 c += 150
         # a label far from its marker should not sit closer to another marker than to its own
