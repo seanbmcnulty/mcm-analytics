@@ -7,7 +7,8 @@ Sources
 - CoinMetrics Community, through the committed data/btc_onchain_coinmetrics.csv and the shared
   live top-up job of the Bitcoin On-Chain page (lib.btc_onchain): price, market cap, supply
   (stock-to-flow), MVRV (realized price). Partial days are dropped by that loader.
-- Yahoo Finance weekly closes for Gold (GC=F), S&P 500 (^GSPC), Nasdaq 100 (^NDX), TLT and VNQ,
+- Yahoo Finance weekly closes for Gold (GC=F), S&P 500 (^GSPC), Nasdaq 100 (^NDX), TLT, VNQ, the STI
+  (^STI), Nikkei 225, Euro Stoxx 50, FTSE 100, Hang Seng, and silver, WTI crude and copper futures,
   committed as data/plan_b_cross_asset.csv (adjusted closes where Yahoo has them) and topped up live.
 - No BGeometrics data is used on this page.
 
@@ -34,6 +35,23 @@ CROSS_ASSETS = {
     "^NDX": "Nasdaq 100",
     "TLT": "US long Treasuries (TLT)",
     "VNQ": "US real estate (VNQ)",
+    # Added 28 Dec 2026 (Sean: "can we add more assets to this? Maybe STI, few other indices and commods?").
+    "^STI": "STI (Singapore)",
+    "^N225": "Nikkei 225",
+    "^STOXX50E": "Euro Stoxx 50",
+    "^FTSE": "FTSE 100",
+    "^HSI": "Hang Seng",
+    "SI=F": "Silver",
+    "CL=F": "WTI crude oil",
+    "HG=F": "Copper",
+}
+# Asset group, used to colour the return-and-risk scatter by type.
+ASSET_GROUPS = {
+    "BTC": "Bitcoin",
+    "GC=F": "Commodities", "SI=F": "Commodities", "CL=F": "Commodities", "HG=F": "Commodities",
+    "^GSPC": "Stock indices", "^NDX": "Stock indices", "^STI": "Stock indices", "^N225": "Stock indices",
+    "^STOXX50E": "Stock indices", "^FTSE": "Stock indices", "^HSI": "Stock indices",
+    "TLT": "Bonds and real estate", "VNQ": "Bonds and real estate",
 }
 CROSS_START = "2009-01-01"
 YAHOO_URL = "https://query1.finance.yahoo.com/v8/finance/chart/{sym}"
@@ -296,6 +314,11 @@ def merge_cross(csv: pd.DataFrame | None, live: pd.DataFrame | None) -> pd.DataF
 def write_cross_csv(data_dir: Path | None = None, get=None, today=None) -> dict:
     """Rebuild data/plan_b_cross_asset.csv from Yahoo (weekly closes since 2009)."""
     df = fetch_cross_asset(get=get, start=CROSS_START, today=today)
+    missing = [sym for sym in CROSS_ASSETS if sym not in df.columns or df[sym].dropna().empty]
+    if missing:
+        # Keep the committed CSV rather than overwrite it with one that lost an asset.
+        raise RuntimeError("Yahoo cross-asset download incomplete, CSV not rewritten (missing: " + ", ".join(missing) + ")")
+    df = df[list(CROSS_ASSETS)]
     path = Path(data_dir or DATA_DIR) / CROSS_CSV
     out = df.copy()
     out.index = out.index.strftime("%Y-%m-%d")
