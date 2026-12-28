@@ -264,7 +264,25 @@ def usd_panel(df: pd.DataFrame) -> pd.DataFrame:
     w["complete"] = (~expected | w.notna()).all(axis=1)
     w["total"] = w.sum(axis=1, min_count=1)
     w["ibit_share"] = w["IBIT"] / w["total"]
+    dtc = ibit_days_to_cover(df)
+    w["ibit_days_to_cover"] = dtc.reindex(w.index)
     return w
+
+
+def ibit_days_to_cover(df: pd.DataFrame) -> pd.Series:
+    """IBIT days to cover at each settlement: shares short / FINRA average daily volume.
+
+    Computed here rather than taken from FINRA's daysToCoverQuantity, which FINRA floors at 1
+    (IBIT is usually well under one day). NaN where the average volume is missing or not positive.
+    Both inputs are share counts reported on the same settlement, so a split cannot distort the ratio."""
+    d = df[df["ticker"] == "IBIT"].dropna(subset=["settlement_date"]).sort_values("settlement_date")
+    d = d.drop_duplicates("settlement_date", keep="last").set_index("settlement_date")
+    shares = pd.to_numeric(d["shares_short"], errors="coerce")
+    adv = pd.to_numeric(d["avg_daily_volume"], errors="coerce")
+    out = shares / adv.where(adv > 0)
+    out = out.where(shares >= 0)
+    out.name = "ibit_days_to_cover"
+    return out
 
 
 def ibit_view(df: pd.DataFrame) -> pd.DataFrame:

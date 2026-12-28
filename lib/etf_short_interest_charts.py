@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import textwrap
 
+import numpy as np
 import pandas as pd
 import plotly.graph_objects as go
 from plotly.subplots import make_subplots
@@ -217,27 +218,50 @@ def figure_all_etf_short_interest(df: pd.DataFrame | None) -> tuple[go.Figure, s
     fig.add_trace(go.Bar(x=w.index, y=oth / 1e9, name="Others (HODL, BRRR, BTCO, EZBC, BTCW)",
                          marker=dict(color=OTHERS_COLOUR, line=dict(width=0)),
                          hovertemplate="%{x|%d %b %Y} others: %{y:,.3f}B US$<extra></extra>"), row=1, col=1)
-    fig.add_trace(go.Scatter(x=w.index, y=w["ibit_share"] * 100, name="IBIT share of the total", mode="lines+markers",
-                             line=dict(color=es.ORANGE, width=2), marker=dict(size=5),
-                             hovertemplate="%{x|%d %b %Y}: IBIT %{y:.1f}% of total<extra></extra>"), row=2, col=1)
+    dtc = w["ibit_days_to_cover"] if "ibit_days_to_cover" in w.columns else si.ibit_days_to_cover(df).reindex(w.index)
+    ib = si.ibit_view(df).reindex(w.index)
+    fig.add_trace(go.Scatter(
+        x=w.index, y=dtc, name="IBIT days to cover", mode="lines+markers",
+        line=dict(color=es.ORANGE, width=2), marker=dict(size=5),
+        customdata=list(zip(ib["shares_short"], ib["avg_daily_volume"], dtc * 100)),
+        hovertemplate=("%{x|%d %b %Y}: %{y:.2f} days to cover<br>%{customdata[0]:,.0f} shares short / "
+                       "%{customdata[1]:,.0f} average daily volume (%{customdata[2]:.0f}% of ADV)<extra></extra>"),
+    ), row=2, col=1)
+    have = dtc.dropna()
+    median = float(have.median()) if len(have) else None
+    if median is not None:
+        fig.add_hline(y=median, line=dict(color=es.MUTED, width=1.2, dash="dot"), row=2, col=1)
+        fig.add_annotation(
+            text=f"median {median:.2f}", xref="x2 domain", yref="y2", x=0.995, y=median,
+            xanchor="right", yanchor="bottom", yshift=2, showarrow=False,
+            font=dict(family=es.SERIF, size=12, color=es.MUTED), bgcolor="rgba(255,255,255,0.75)")
 
     last_day = w.index[-1]
     last = w.iloc[-1]
     peak_day = w["total"].idxmax()
     incomplete = w.index[~w["complete"].astype(bool)]
+    last_dtc = dtc.iloc[-1] if len(dtc) else np.nan
     sub = (f"As of the {last_day:%d %b %Y} settlement, short positions in the {len(si.TICKERS)} US spot Bitcoin ETFs "
-           f"were worth {_usd(last['total'])}; IBIT alone held {last['ibit_share']:.0%} of that. "
-           f"The total peaked at {_usd(w['total'].max())} on {peak_day:%d %b %Y}.")
+           f"were worth {_usd(last['total'])}. The total peaked at {_usd(w['total'].max())} on {peak_day:%d %b %Y}.")
+    if pd.notna(last_dtc):
+        sub += f" IBIT shorts equalled {last_dtc:.2f} days of its average daily volume"
+        if median is not None:
+            sub += f", against a median of {median:.2f} days since {have.index[0]:%b %Y}"
+        sub += "."
     notes = ("Notes: stacked bars = each ETF's FINRA short interest times its close on the settlement date (as-traded "
              "prices, so share splits do not distort the dollars); \"Others\" = HODL, BRRR, BTCO, EZBC and BTCW. "
-             "Lower panel: IBIT's share of the total. " + CADENCE + " Source: FINRA Equity Short Interest; "
-             "Yahoo Finance closes.")
+             "Lower panel: IBIT days to cover = IBIT shares sold short / the average daily volume FINRA reports for "
+             "that settlement (about the prior two weeks of trading). A higher reading means the short position is "
+             "large relative to how much IBIT trades, i.e. more crowded; the dotted line is the median. Computed, "
+             "because FINRA's published days to cover never goes below 1. " + CADENCE + " Source: FINRA Equity "
+             "Short Interest; Yahoo Finance closes.")
     if len(incomplete):
         notes += " Dates missing a price or a report for one ETF: " + ", ".join(f"{d:%d %b %Y}" for d in incomplete) + "."
     es.style(fig, title, "Bitcoin", "", notes, height=760)
     _panel_axes(fig)
-    fig.update_layout(barmode="stack", bargap=0.25, margin=dict(b=170))
+    fig.update_layout(barmode="stack", bargap=0.25, margin=dict(b=210))
     fig.update_yaxes(title_text="Short interest (billion US$)", rangemode="tozero", row=1, col=1)
-    fig.update_yaxes(title_text="IBIT share of total", ticksuffix="%", range=[0, 100], row=2, col=1)
+    top = float(have.max()) if len(have) else 1.0
+    fig.update_yaxes(title_text="IBIT days to cover", range=[0, max(1.0, top * 1.2)], tickformat=".2f", row=2, col=1)
     _legend(fig)
     return fig, sub

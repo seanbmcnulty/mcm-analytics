@@ -1592,7 +1592,9 @@ def _chart_etf_short_interest():
             summary + " All 11 US spot Bitcoin ETFs: IBIT, FBTC, GBTC, BTC (Grayscale Mini), BITB, ARKB, HODL, BRRR, "
             "BTCO, EZBC and BTCW. Each ETF's shares short are valued at its own close on the settlement date, put back "
             "on the as-traded basis where a fund later split (BTC 1-for-5 reverse split in Nov 2024, HODL 4-for-1 in "
-            "Feb 2025, ARKB 3-for-1 in Jun 2025). GBTC counts from its spot-ETF conversion in Jan 2024. Source: FINRA "
+            "Feb 2025, ARKB 3-for-1 in Jun 2025). GBTC counts from its spot-ETF conversion in Jan 2024. The lower panel "
+            "is IBIT days to cover: IBIT shares sold short divided by the average daily volume FINRA reports for that "
+            "settlement, so a higher reading means the IBIT short is large relative to trading volume. Source: FINRA "
             "Equity Short Interest (consolidated), Yahoo Finance closes."
         )
         if _SI is None:
