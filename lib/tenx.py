@@ -98,18 +98,36 @@ IV_MONEYNESS = 0.05            # |ln(strike / index)| at most this: "at the mone
 IV_EXPIRY_DAYS = (1.0, 16.0)   # expiries used for the 7-day interpolation
 IV_WINDOW_HOURS = 4            # six samples per UTC day
 IV_SAMPLE_TRADES = 1000        # Deribit's page size: first 1,000 trades of each window
-EXTRA_SERIES = ("BTC_OHLC", "IV1W", "CRYPTO")
+EXTRA_SERIES = ("BTC_OHLC", "IV1W", "CRYPTO", "BREADTH")
 # CoinMarketCap global metrics (public data-api behind coinmarketcap.com/charts): daily snapshot at
 # 00:00 UTC of total crypto market cap and trailing-24h volume, USD.
 CMC_GLOBAL_URL = "https://api.coinmarketcap.com/data-api/v3/global-metrics/quotes/historical"
 CRYPTO_PREFIX = "CRYPTO_"
 CRYPTO_START = "2025-08-01"
+BREADTH_PREFIX = "BREADTH_"
+BREADTH_COLS = ("pct50", "pct200", "n")
+BREADTH_START = "2026-03-01"
+# Fixed basket of 50 major non-stablecoin crypto tokens on Yahoo Finance (daily USD closes).
+BREADTH_SYMBOLS = (
+    "BTC-USD", "ETH-USD", "XRP-USD", "BNB-USD", "SOL-USD",
+    "DOGE-USD", "ADA-USD", "TRX-USD", "LINK-USD", "XLM-USD",
+    "AVAX-USD", "SUI20947-USD", "HBAR-USD", "BCH-USD", "LTC-USD",
+    "DOT-USD", "UNI7083-USD", "SHIB-USD", "AAVE-USD", "NEAR-USD",
+    "APT21794-USD", "ICP-USD", "ETC-USD", "ATOM-USD", "ALGO-USD",
+    "FIL-USD", "VET-USD", "ARB11841-USD", "OP-USD", "INJ-USD",
+    "TAO22974-USD", "FET-USD", "STX4847-USD", "IMX10603-USD", "GRT6719-USD",
+    "THETA-USD", "QNT-USD", "XMR-USD", "ZEC-USD", "CRO-USD",
+    "OKB-USD", "MNT27075-USD", "HYPE32196-USD", "ENA-USD", "ONDO-USD",
+    "JUP29210-USD", "WLD-USD", "PEPE24478-USD", "RENDER-USD", "POL28321-USD",
+)
 SYMBOL_LABELS.update({
     "BTC_OHLC": "Bitcoin daily candles (Yahoo BTC-USD open/high/low/close, UTC days)",
     "IV1W": ("Bitcoin 1-week ATM implied vol, MCM estimate from Deribit public option trades "
              "(history.deribit.com)"),
     "CRYPTO": ("Total crypto market cap and 24h trading volume (CoinMarketCap global metrics, "
                "daily 00:00 UTC snapshot)"),
+    "BREADTH": ("Crypto breadth: share of 50 major non-stablecoin tokens above 50D / 200D MA "
+                "(Yahoo Finance daily USD closes)"),
 })
 
 
@@ -148,6 +166,18 @@ class TenXSkip:
 SKIP_OUTCOMES = ("no_free_chart", "not_reproducible", "already_had")
 
 REGISTRY: tuple[TenXChart, ...] = (
+    TenXChart(
+        key="crypto_ma_breadth",
+        tab="Crypto MA breadth",
+        exhibit="% above 50D MA vs. % above 200D MA",
+        post_title="Time to Buy Bitcoin / Crypto Again? If So, Which Coins?",
+        post_date="2026-12-27",
+        post_url="https://update.10xresearch.com/p/time-to-buy-bitcoin-crypto-again-if-so-which-coins",
+        summary=("Share of 50 major non-stablecoin crypto tokens trading above their 50-day and 200-day "
+                 "moving averages (weekly closes since Mar 2026), marking where the 50-day share crosses "
+                 "above or below the 200-day share."),
+        series=("BREADTH",),
+    ),
     TenXChart(
         key="btc_channel",
         tab="BTC channel",
@@ -267,6 +297,16 @@ REGISTRY: tuple[TenXChart, ...] = (
 
 
 SKIPPED: tuple[TenXSkip, ...] = (
+    TenXSkip(
+        post_title="The Token That Ignored the 2026 Bear Market",
+        post_date="2026-12-24",
+        post_url="https://update.10xresearch.com/p/the-token-that-ignored-the-2026-bear-market",
+        outcome="not_reproducible",
+        exhibit="Token's Relative Return vs. Bitcoin",
+        reason=("The only free chart plots an unnamed token's relative return against Bitcoin; the token's "
+                "identity is behind the paying-subscriber paywall, so the series cannot be rebuilt from "
+                "the free post."),
+    ),
     TenXSkip(
         post_title="After the Quantum Panic, One Coin Has Already Turned Bullish",
         post_date="2026-12-23",
@@ -422,6 +462,9 @@ def load_prices(get=None, data_dir: Path | None = None, live: bool = True) -> Pr
     cg, src, err = load_crypto_global(get=get, data_dir=data_dir, live=live)
     extra["CRYPTO"], source["CRYPTO"] = cg, src
     errors += err
+    br, src, err = load_crypto_breadth(get=get, data_dir=data_dir, live=live)
+    extra["BREADTH"], source["BREADTH"] = br, src
+    errors += err
     try:   # Deribit DVOL (30-day), committed by the vol-lead Action, for comparison only
         extra["DVOL"] = data_hub.read_csv("vl_dvol.csv", data_dir)["DVOL_BTC_UTC"].dropna()
     except Exception:   # noqa: BLE001 - the comparison line is optional
@@ -436,7 +479,7 @@ def write_prices_csv(data_dir: Path | None = None, get=None, iv_refetch_days: in
     appended; on a failed fetch the stored columns are kept). Real data only; today's
     partial Yahoo bar is dropped."""
     pr = load_prices(get=get, data_dir=data_dir)
-    yahoo_errs = [e for e in pr.errors if not e.startswith(("Yahoo BTC-USD OHLC", "Deribit history", "CoinMarketCap"))]
+    yahoo_errs = [e for e in pr.errors if not e.startswith(("Yahoo BTC-USD OHLC", "Deribit history", "CoinMarketCap", "Crypto breadth"))]
     if yahoo_errs:
         raise RuntimeError("; ".join(yahoo_errs))
     p = (data_dir or DATA_DIR) / PRICES_CSV
@@ -461,6 +504,11 @@ def write_prices_csv(data_dir: Path | None = None, get=None, iv_refetch_days: in
     if len(cg):
         cg = cg[(cg.index >= pd.Timestamp(PRICES_START)) & (cg.index < today)]
         df = df.join(cg[list(CRYPTO_COLS)].add_prefix(CRYPTO_PREFIX), how="outer").sort_index()
+        df.index.name = "date"
+    br = pr.extra.get("BREADTH", pd.DataFrame())
+    if len(br):
+        br = br[(br.index >= pd.Timestamp(PRICES_START)) & (br.index < today)]
+        df = df.join(br[list(BREADTH_COLS)].add_prefix(BREADTH_PREFIX), how="outer").sort_index()
         df.index.name = "date"
     df.to_csv(p, date_format="%Y-%m-%d", float_format="%.4f")
     return p
@@ -1045,4 +1093,87 @@ def etf_cum_frame(flows: pd.DataFrame, btc: pd.Series, start: str = "2024-01-01"
     st = {"date": df.index[-1], "cum": float(last["cum"]), "peak_date": pk, "peak": float(df.loc[pk, "cum"]),
           "from_peak": float(last["cum"] - df.loc[pk, "cum"]),
           "btc": float(btc_last.iloc[-1]) if len(btc_last) else float("nan")}
+    return df, st
+
+
+# ------------------------------------------ Crypto MA breadth (Yahoo basket)
+def compute_crypto_breadth(closes: pd.DataFrame, fast: int = 50, slow: int = 200) -> pd.DataFrame:
+    """Share (%) of tokens with daily close above their fast-day and slow-day simple
+    moving averages, plus n (count of tokens with a valid slow-day MA on that date)."""
+    if closes is None or closes.empty:
+        return pd.DataFrame(columns=list(BREADTH_COLS)).rename_axis("date")
+    df = closes.apply(pd.to_numeric, errors="coerce").sort_index()
+    ma_f = df.rolling(fast, min_periods=fast).mean()
+    ma_s = df.rolling(slow, min_periods=slow).mean()
+    ok_f = df.notna() & ma_f.notna()
+    ok_s = df.notna() & ma_s.notna()
+    n_f = ok_f.sum(axis=1).replace(0, np.nan)
+    n_s = ok_s.sum(axis=1).replace(0, np.nan)
+    pct50 = ((df > ma_f) & ok_f).sum(axis=1) / n_f * 100.0
+    pct200 = ((df > ma_s) & ok_s).sum(axis=1) / n_s * 100.0
+    out = pd.DataFrame({"pct50": pct50, "pct200": pct200, "n": n_s})
+    out = out.dropna(subset=["pct50", "pct200", "n"])
+    out.index.name = "date"
+    return out
+
+
+def fetch_crypto_breadth(symbols=BREADTH_SYMBOLS, get=None, timeout: float = 20,
+                         min_symbols: int = 20) -> pd.DataFrame:
+    got, _errs = data_hub.yahoo_many(list(symbols), range_="2y", get=get, timeout=timeout)
+    if len(got) < min_symbols:
+        raise RuntimeError(f"only {len(got)}/{len(symbols)} symbols returned")
+    closes = pd.DataFrame(got).sort_index()
+    return compute_crypto_breadth(closes)
+
+
+def load_crypto_breadth(get=None, data_dir: Path | None = None, live: bool = True) -> tuple[pd.DataFrame, str, list]:
+    """Committed BREADTH_ columns of tenx_prices.csv, topped up live from Yahoo when live
+    (live rows win on a shared date). On a failed fetch the committed rows are kept."""
+    csv = _read_extra(BREADTH_PREFIX, data_dir)
+    live_df, errors = None, []
+    if live:
+        try:
+            live_df = fetch_crypto_breadth(get=get)
+        except Exception as ex:   # noqa: BLE001 - the CSV still draws the chart
+            errors.append(f"Crypto breadth: {type(ex).__name__}")
+    df, src = _merge_frames(live_df, csv)
+    return df, src, errors
+
+
+def breadth_frame(br: pd.DataFrame, start: str | None = BREADTH_START,
+                  freq: str = "W-SUN") -> tuple[pd.DataFrame, dict]:
+    """Weekly (or daily if freq is None) crypto breadth and 50D-vs-200D crossover signals.
+
+    A buy crossover is the first period where pct50 moves above pct200 after being
+    at or below it; a sell crossover is the reverse.
+    """
+    if br is None or br.empty or not {"pct50", "pct200"} <= set(br.columns):
+        return pd.DataFrame(), {}
+    df = br[[c for c in BREADTH_COLS if c in br.columns]].dropna(subset=["pct50", "pct200"]).sort_index().astype(float)
+    if start is not None:
+        df = df[df.index >= pd.Timestamp(start)]
+    if df.empty:
+        return df, {}
+    if freq:
+        df = df.resample(freq).last().dropna(subset=["pct50", "pct200"])
+    if df.empty:
+        return df, {}
+    diff = df["pct50"] - df["pct200"]
+    prev = diff.shift(1)
+    df["buy"] = (diff > 0) & (prev <= 0)
+    df["sell"] = (diff < 0) & (prev >= 0)
+    buys = list(df.index[df["buy"]])
+    sells = list(df.index[df["sell"]])
+    last = df.iloc[-1]
+    events = sorted([(d, "buy") for d in buys] + [(d, "sell") for d in sells])
+    st = {
+        "date": df.index[-1],
+        "pct50": float(last["pct50"]),
+        "pct200": float(last["pct200"]),
+        "n": int(round(float(last["n"]))) if "n" in df and np.isfinite(last["n"]) else len(BREADTH_SYMBOLS),
+        "buys": buys,
+        "sells": sells,
+        "last_signal": events[-1][1] if events else None,
+        "last_signal_date": events[-1][0] if events else None,
+    }
     return df, st

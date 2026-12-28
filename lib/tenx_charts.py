@@ -349,6 +349,38 @@ def figure_btc_etf_cum(df: pd.DataFrame, stats: dict, source: str) -> go.Figure:
     return fig
 
 
+
+def figure_crypto_breadth(df: pd.DataFrame, stats: dict, source: str) -> go.Figure:
+    title = "Crypto breadth: share above 50-day and 200-day averages"
+    if df is None or df.empty:
+        return _empty(title, "No crypto breadth data available")
+    st = stats
+    fig = go.Figure()
+    fig.add_trace(go.Scatter(x=df.index, y=df["pct50"], name="% above 50D MA",
+                             line=dict(color=VIOLET, width=2.4), hovertemplate="%{y:.1f}%"))
+    fig.add_trace(go.Scatter(x=df.index, y=df["pct200"], name="% above 200D MA",
+                             line=dict(color=INK, width=2.2), hovertemplate="%{y:.1f}%"))
+    for d in st.get("buys", []):
+        y = float(df.loc[d, "pct50"])
+        fig.add_annotation(x=d, y=y, text="<b>buy</b>", showarrow=True, arrowhead=2, arrowsize=1.1,
+                           arrowwidth=2, arrowcolor=VIOLET, ax=-18, ay=-48,
+                           font=dict(color=INK, size=14))
+    for d in st.get("sells", []):
+        y = float(df.loc[d, "pct50"])
+        ax, ay = (36, -16) if y >= 70 else (0, -44)
+        fig.add_annotation(x=d, y=y, text="<b>sell</b>", showarrow=True, arrowhead=2, arrowsize=1.1,
+                           arrowwidth=2, arrowcolor=VIOLET, ax=ax, ay=ay,
+                           font=dict(color=INK, size=14))
+    sig_txt = f" · latest cross: {st['last_signal']}" if st.get("last_signal") else ""
+    sub = (f"{st['pct50']:.1f}% above 50D MA vs {st['pct200']:.1f}% above 200D MA "
+           f"({st['n']} major tokens){sig_txt}")
+    notes = (f"Weekly (Sunday) closes of {st['n']} major non-stablecoin crypto tokens; buy/sell mark where "
+             f"% above 50D MA crosses above/below % above 200D MA. Source: {source}.")
+    style(fig, title, sub, notes)
+    fig.update_yaxes(range=[0, 105], dtick=10, ticksuffix="%", tickformat=".0f",
+                     showgrid=True, gridcolor=GRID, tickfont=dict(color=INK))
+    return fig
+
 def _source(prices: "tenx.Prices", cols) -> str:
     parts = []
     for c in cols:
@@ -417,4 +449,9 @@ def build_btc_etf_cum(prices):
     return figure_btc_etf_cum(df, st, f"{src}; " + _source(prices, ["BTC"])), st
 
 
-BUILDERS = {"btc_channel": build_btc_channel, "btc_etf_cum": build_btc_etf_cum, "btc_gold": build_btc_gold, "crypto_cap_volume": build_crypto_cap_volume, "btc_slide_candles": build_btc_slide, "btc_iv1w": build_btc_iv1w, "btc_triangle": build_btc_triangle, "btc_rsi": build_btc_rsi, "gold_channel": build_gold_channel, "btc_coin": build_btc_coin}
+def build_crypto_breadth(prices):
+    df, st = tenx.breadth_frame(prices.extra.get("BREADTH", pd.DataFrame()))
+    return figure_crypto_breadth(df, st, _source(prices, ["BREADTH"])), st
+
+
+BUILDERS = {"crypto_ma_breadth": build_crypto_breadth, "btc_channel": build_btc_channel, "btc_etf_cum": build_btc_etf_cum, "btc_gold": build_btc_gold, "crypto_cap_volume": build_crypto_cap_volume, "btc_slide_candles": build_btc_slide, "btc_iv1w": build_btc_iv1w, "btc_triangle": build_btc_triangle, "btc_rsi": build_btc_rsi, "gold_channel": build_gold_channel, "btc_coin": build_btc_coin}
