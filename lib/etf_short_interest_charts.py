@@ -257,9 +257,11 @@ def figure_all_etf_short_interest(df: pd.DataFrame | None) -> tuple[go.Figure, s
              "Short Interest; Yahoo Finance closes.")
     if len(incomplete):
         notes += " Dates missing a price or a report for one ETF: " + ", ".join(f"{d:%d %b %Y}" for d in incomplete) + "."
-    es.style(fig, title, "Bitcoin", "", notes, height=760)
+    # Extra height goes to the bottom margin: the notes sit at a fixed fraction of the plot height,
+    # and with the lower-panel explanation they run to about 9 lines, which 760px clipped.
+    es.style(fig, title, "Bitcoin", "", notes, height=840)
     _panel_axes(fig)
-    fig.update_layout(barmode="stack", bargap=0.25, margin=dict(b=210))
+    fig.update_layout(barmode="stack", bargap=0.25, margin=dict(b=290))
     fig.update_yaxes(title_text="Short interest (billion US$)", rangemode="tozero", row=1, col=1)
     top = float(have.max()) if len(have) else 1.0
     fig.update_yaxes(title_text="IBIT days to cover", range=[0, max(1.0, top * 1.2)], tickformat=".2f", row=2, col=1)
