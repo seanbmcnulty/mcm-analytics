@@ -398,3 +398,75 @@ def figure_supply_pl(df: pd.DataFrame) -> go.Figure:
     fig.update_yaxes(title_text="Share of supply", tickformat=".0%", range=[0, 1], secondary_y=False, showgrid=True)
     _price_log(fig, 1, 1, secondary=True)
     return _legend_below(fig)
+
+
+# ------------------------------------------------------------------ network activity and fee share (28 Dec 2026)
+def figure_active_addresses(df: pd.DataFrame) -> go.Figure:
+    """Daily active addresses, their 30-day average, and Bitcoin price on a log right axis.
+
+    ``df`` from ``oc.active_addresses_frame``.
+    """
+    fig = make_subplots(specs=[[{"secondary_y": True}]])
+    fig.add_trace(go.Scatter(x=df.index, y=df["active"], name="Active addresses (daily)",
+                             line=dict(color="rgba(31,58,147,0.25)", width=0.7), hovertemplate="%{y:,.0f}"),
+                  secondary_y=False)
+    fig.add_trace(go.Scatter(x=df.index, y=df["active_ma"], name="30-day average (LHS)",
+                             line=dict(color=NAVY, width=1.8), hovertemplate="%{y:,.0f}"), secondary_y=False)
+    fig.add_trace(go.Scatter(x=df.index, y=df["price"], name="Bitcoin price (log, RHS)",
+                             line=dict(color=ORANGE, width=1.2), hovertemplate="$%{y:,.0f}"), secondary_y=True)
+    ma = df["active_ma"].dropna()
+    last_day = df.index[-1]
+    sub = f"{last_day:%d %b %Y}: {df['active'].iloc[-1]:,.0f} active addresses"
+    if len(ma):
+        sub += f" · 30-day average {ma.iloc[-1]:,.0f}"
+        yr = ma[ma.index <= ma.index[-1] - pd.Timedelta(days=365)]
+        if len(yr) and yr.iloc[-1] > 0:
+            sub += f" ({ma.iloc[-1] / yr.iloc[-1] - 1:+.0%} vs a year earlier)"
+    if pd.notna(df["price"].iloc[-1]):
+        sub += f" · Bitcoin &#36;{df['price'].iloc[-1]:,.0f}"
+    notes = ("Active addresses = the number of unique Bitcoin addresses that sent or received coins that day "
+             "(CoinMetrics AdrActCnt). It measures how widely the network is used, not how much value moves: one "
+             "exchange or service can use many addresses, and batching or address reuse lowers the count. "
+             "Dashed vertical lines = halvings. Source: CoinMetrics Community.")
+    _layout(fig, "Bitcoin active addresses", sub, notes, height=640)
+    _halvings(fig, df.index[0], df.index[-1])
+    _axes(fig)
+    fig.update_yaxes(title_text="Active addresses", tickformat=",.0f", secondary_y=False, showgrid=True, rangemode="tozero")
+    _price_log(fig, 1, 1, secondary=True)
+    return _legend_below(fig)
+
+
+def figure_fee_share(df: pd.DataFrame) -> go.Figure:
+    """Fees as a share of miner revenue (daily and 30-day average), Bitcoin price on a log right axis.
+
+    ``df`` from ``oc.fee_share_frame``.
+    """
+    fig = make_subplots(specs=[[{"secondary_y": True}]])
+    fig.add_trace(go.Scatter(x=df.index, y=df["fee_share"], name="Fee share of miner revenue (daily)",
+                             line=dict(color="rgba(106,61,154,0.28)", width=0.7), hovertemplate="%{y:.1%}"),
+                  secondary_y=False)
+    fig.add_trace(go.Scatter(x=df.index, y=df["fee_share_ma"], name="30-day average (LHS)",
+                             line=dict(color=PURPLE, width=1.8), hovertemplate="%{y:.1%}"), secondary_y=False)
+    fig.add_trace(go.Scatter(x=df.index, y=df["price"], name="Bitcoin price (log, RHS)",
+                             line=dict(color=ORANGE, width=1.2), hovertemplate="$%{y:,.0f}"), secondary_y=True)
+    ma = df["fee_share_ma"].dropna()
+    sub = f"{df.index[-1]:%d %b %Y}: fees {df['fee_share'].iloc[-1]:.1%} of miner revenue"
+    if len(ma):
+        sub += f" · 30-day average {ma.iloc[-1]:.1%}"
+    if pd.notna(df["price"].iloc[-1]):
+        sub += f" · Bitcoin &#36;{df['price'].iloc[-1]:,.0f}"
+    notes = ("Fee share = total transaction fees in BTC / (fees + block subsidy), i.e. the part of miners' revenue paid "
+             "by users rather than newly issued coins (CoinMetrics FeeTotNtv and IssTotNtv). It rises when block space is "
+             "in demand (2017 congestion, 2023-24 inscriptions and Runes, the 2024 halving day) and falls when demand for "
+             "block space is weak. As the subsidy halves, fees matter more for miner income; the Puell Multiple instead "
+             "tracks the USD value of issuance against its yearly average. The axis stops at 50%, so the 20 Apr 2024 halving-day spike (about 75%) is clipped. Dashed vertical lines = halvings. "
+             "Source: CoinMetrics Community.")
+    _layout(fig, "Bitcoin fees as a share of miner revenue", sub, notes, height=640)
+    _halvings(fig, df.index[0], df.index[-1])
+    _axes(fig)
+    # The 20 Apr 2024 halving-day spike (about 75%) is clipped so the rest of the history stays readable.
+    top = 0.5
+    fig.update_yaxes(title_text="Fee share of miner revenue", tickformat=".0%", secondary_y=False, showgrid=True,
+                     range=[0, top])
+    _price_log(fig, 1, 1, secondary=True)
+    return _legend_below(fig)
