@@ -5,8 +5,12 @@ Reads bot_token and chat_id from secrets.toml (placeholder until configured).
 Provides rate-limited posting with retry logic.
 """
 
+import os
+import struct
+import threading
 import time
 import io
+from datetime import datetime, timezone
 import streamlit as st
 import requests
 
@@ -108,52 +112,175 @@ def config_status() -> str:
     return "Configured."
 
 
-def _post_with_backoff(request_fn):
-    """Call `request_fn()` (a zero-arg thunk returning a requests.Response),
-    honoring Telegram's own 429 "Too Many Requests" response instead of
-    just giving up. On 429, Telegram tells you exactly how long to wait
-    in `parameters.retry_after` — sleep that plus a small buffer and try
-    again, up to `_MAX_429_RETRIES` times. `_throttle()` below prevents
-    most 429s in the first place; this is the backstop for the ones that
-    still get through (a burst right after a redeploy, another process
-    posting to the same chat, etc.) — without it, a rate-limited send was
-    just dropped, which is why charts were going missing.
+# One pooled session avoids a new TCP/TLS handshake for every chart in a blast.
+# No automatic adapter retries: Telegram has no idempotency key for sending.
+_session = None
+_session_pid = None
+_session_lock = threading.Lock()
+_diagnostics = threading.local()
+_MAX_CONNECT_RETRIES = 2
+_PHOTO_MAX_BYTES = 10_000_000
+_DOCUMENT_MAX_BYTES = 50_000_000
 
-    Returns the final Response, or None if the request itself raised
-    (network error, timeout) after all attempts.
+
+def _telegram_session() -> requests.Session:
+    global _session, _session_pid
+    with _session_lock:
+        if _session is None or _session_pid != os.getpid():
+            _session = requests.Session()
+            _session_pid = os.getpid()
+        return _session
+
+
+def _chain(exc: BaseException) -> list[BaseException]:
+    out, todo = [], [exc]
+    while todo:
+        e = todo.pop(0)
+        if not isinstance(e, BaseException) or any(e is x for x in out):
+            continue
+        out.append(e)
+        todo.extend(a for a in e.args if isinstance(a, BaseException))
+        for name in ("__cause__", "__context__", "reason", "original_error"):
+            v = getattr(e, name, None)
+            if isinstance(v, BaseException):
+                todo.append(v)
+    return out
+
+
+def _failed_before_upload(exc: BaseException) -> bool:
+    """Only errors proving that no request was sent are safe to retry."""
+    import urllib3
+
+    if isinstance(exc, (requests.exceptions.ReadTimeout, requests.exceptions.SSLError,
+                        requests.exceptions.ProxyError)):
+        return False
+    if isinstance(exc, requests.exceptions.ConnectTimeout):
+        return True
+    if isinstance(exc, requests.exceptions.ConnectionError):
+        chain = _chain(exc)
+        if any(isinstance(e, (urllib3.exceptions.ReadTimeoutError,
+                              urllib3.exceptions.ProtocolError,
+                              urllib3.exceptions.SSLError,
+                              urllib3.exceptions.ProxyError)) for e in chain):
+            return False
+        return any(isinstance(e, (urllib3.exceptions.NewConnectionError,
+                                  urllib3.exceptions.ConnectTimeoutError)) for e in chain)
+    return False
+
+
+def _describe_error(exc: BaseException) -> str:
+    # requests exception messages contain the URL, including the bot token.
+    parts = []
+    for e in _chain(exc):
+        name = type(e).__name__
+        code = getattr(e, "errno", None)
+        if isinstance(code, int):
+            name += f"(errno={code})"
+        if name not in parts:
+            parts.append(name)
+    return " -> ".join(parts)
+
+
+def _photo_timeout(size: int) -> tuple[float, float]:
+    # urllib3 also uses the connect timeout while writing the upload, so keep
+    # it at least as long as the previous 30 s. The read timeout covers waiting
+    # for Telegram to confirm the upload.
+    upload = min(90.0, 30.0 + 5.0 * size / 1_000_000)
+    response = min(150.0, 60.0 + 5.0 * size / 1_000_000)
+    return upload, response
+
+
+def _png_dimensions(data: bytes):
+    if data and len(data) >= 24 and bytes(data[:8]) == b"\x89PNG\r\n\x1a\n":
+        return struct.unpack(">II", data[16:24])
+    return None
+
+
+def _needs_document(data: bytes) -> bool:
+    if len(data) > _PHOTO_MAX_BYTES:
+        return True
+    dims = _png_dimensions(data)
+    if dims:
+        w, h = dims
+        if w > 0 and h > 0:
+            return w + h > 10000 or max(w, h) / min(w, h) > 20
+    return False
+
+
+def last_send_error():
+    """Diagnostic for the most recent failed send on this thread, if any."""
+    return getattr(_diagnostics, "error", None)
+
+
+def clear_send_error() -> None:
+    _diagnostics.error = None
+    _diagnostics.context = ""
+
+
+def _begin_send(context: str = "") -> None:
+    _diagnostics.error = None
+    _diagnostics.context = context
+    _diagnostics.started = time.monotonic()
+
+
+def _post_with_backoff(request_fn):
+    """Call a zero-arg thunk returning a requests.Response.
+
+    On 429, retry after Telegram's retry_after, up to _MAX_429_RETRIES times.
+    Connection failures before the request is sent are retried up to twice.
+    Read timeouts and other failures that may have occurred after sending
+    started are never retried, because Telegram may already have published
+    the message.
+
+    Returns the final Response, or None if the request itself raised.
     """
-    for attempt in range(_MAX_429_RETRIES + 1):
+    attempt = 0
+    connect_retries = 0
+    while True:
         try:
             resp = request_fn()
-        except Exception:
+        except Exception as exc:
+            if _failed_before_upload(exc) and connect_retries < _MAX_CONNECT_RETRIES:
+                connect_retries += 1
+                print(f"Telegram connection failed before upload ({_describe_error(exc)}); "
+                      f"retrying {connect_retries}/{_MAX_CONNECT_RETRIES}.")
+                time.sleep(float(connect_retries))
+                continue
+            error = _describe_error(exc)
+            if not _failed_before_upload(exc) and isinstance(exc, requests.exceptions.RequestException):
+                error += "; delivery unknown, not retried"
+            _diagnostics.error = error
             return None
         if resp.status_code != 429:
             return resp
         if attempt >= _MAX_429_RETRIES:
             return resp
+        attempt += 1
         try:
             retry_after = float(resp.json().get("parameters", {}).get("retry_after", 5))
         except Exception:
             retry_after = 5.0
         time.sleep(retry_after + 0.5)
-    return None
 
 
 def _log_failure(kind: str, resp) -> None:
-    """Print Telegram's own error message so it shows up in Streamlit
-    Cloud's app logs — a failed send used to just be a bool with no trace
-    of *why*. Caption-formatting bugs (unescaped '<'/'&' triggering
-    Telegram's "can't parse entities") were previously indistinguishable
-    from rate limiting or a network blip; this is what actually let that
-    get diagnosed instead of guessed at."""
+    """Print the failure reason to Streamlit Cloud's app logs."""
+    context = getattr(_diagnostics, "context", "")
+    started = getattr(_diagnostics, "started", None)
+    if started is not None:
+        stamp = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        context = f" [{stamp}, {time.monotonic() - started:.1f}s{', ' + context if context else ''}]"
     if resp is None:
-        print(f"Telegram {kind}: request failed (network error/timeout).")
+        error = getattr(_diagnostics, "error", None)
+        detail = f": {error}" if error else ""
+        print(f"Telegram {kind}: request failed (network error/timeout){detail}{context}.")
         return
     try:
         body = resp.json()
     except Exception:
         body = resp.text[:300] if hasattr(resp, "text") else ""
-    print(f"Telegram {kind} failed: HTTP {resp.status_code} — {body}")
+    _diagnostics.error = f"HTTP {resp.status_code}"
+    print(f"Telegram {kind} failed: HTTP {resp.status_code} — {body}{context}")
 
 
 def send_message(text: str, parse_mode: str | None = "HTML") -> bool:
@@ -176,15 +303,17 @@ def send_message(text: str, parse_mode: str | None = "HTML") -> bool:
         return d
 
     _throttle()
-    resp = _post_with_backoff(lambda: requests.post(url, data=_data(parse_mode), timeout=10))
+    _begin_send()
+    resp = _post_with_backoff(lambda: _telegram_session().post(url, data=_data(parse_mode), timeout=10))
 
     if parse_mode and resp is not None and resp.status_code == 400:
         _throttle()
-        resp = _post_with_backoff(lambda: requests.post(url, data=_data(None), timeout=10))
+        resp = _post_with_backoff(lambda: _telegram_session().post(url, data=_data(None), timeout=10))
 
     if resp is None or resp.status_code != 200:
         _log_failure("sendMessage", resp)
         return False
+    clear_send_error()
     return True
 
 
@@ -203,7 +332,25 @@ def send_photo(image_bytes: bytes, caption: str = "", parse_mode: str | None = "
     token, chat_id = credentials()
     if not (token and chat_id):
         return False
-    url = f"https://api.telegram.org/bot{token}/sendPhoto"
+    # Choose the delivery method before uploading. Never send a second copy
+    # as a document after an ambiguous network failure.
+    document = _needs_document(image_bytes)
+    method = "sendDocument" if document else "sendPhoto"
+    field = "document" if document else "photo"
+    url = f"https://api.telegram.org/bot{token}/{method}"
+    dims = _png_dimensions(image_bytes)
+    title = str(caption or "").split("\n", 1)[0][:160]
+    context = f"{len(image_bytes)} bytes"
+    if dims:
+        context += f", {dims[0]}x{dims[1]}"
+    if title:
+        context += f", {title}"
+
+    if len(image_bytes) > _DOCUMENT_MAX_BYTES:
+        _begin_send(context)
+        _diagnostics.error = "image exceeds Telegram's 50 MB upload limit"
+        _log_failure(method, None)
+        return False
 
     def _data(pm):
         d = {"chat_id": chat_id}
@@ -213,13 +360,16 @@ def send_photo(image_bytes: bytes, caption: str = "", parse_mode: str | None = "
                 d["parse_mode"] = pm
         return d
 
+    timeout = _photo_timeout(len(image_bytes))
+
     def _post(pm):
         # Rebuilt fresh on every attempt — a BytesIO consumed by one POST
         # can't be replayed on a retry.
-        files = {"photo": ("chart.png", io.BytesIO(image_bytes), "image/png")}
-        return requests.post(url, files=files, data=_data(pm), timeout=30)
+        files = {field: ("chart.png", io.BytesIO(image_bytes), "image/png")}
+        return _telegram_session().post(url, files=files, data=_data(pm), timeout=timeout)
 
     _throttle()
+    _begin_send(context)
     resp = _post_with_backoff(lambda: _post(parse_mode))
 
     if parse_mode and resp is not None and resp.status_code == 400:
@@ -227,8 +377,9 @@ def send_photo(image_bytes: bytes, caption: str = "", parse_mode: str | None = "
         resp = _post_with_backoff(lambda: _post(None))
 
     if resp is None or resp.status_code != 200:
-        _log_failure("sendPhoto", resp)
+        _log_failure(method, resp)
         return False
+    clear_send_error()
     return True
 
 

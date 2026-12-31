@@ -190,8 +190,17 @@ class Recorder:
         self.out_dir = out_dir
         self.limit = limit
         self.calls: list[dict] = []
+        self.current_step: str | None = None
         self.pngs: list[str] = []
         self.exported = 0
+
+    def _record(self, call: dict, tg) -> None:
+        if not call["ok"]:
+            fn = getattr(tg, "last_send_error", None)
+            error = fn() if callable(fn) else None
+            if error:
+                call["error"] = error
+        self.calls.append(call)
 
     def full(self) -> bool:
         return self.limit is not None and self.exported >= self.limit
@@ -201,9 +210,15 @@ class Recorder:
         self._orig = (tg.send_photo, tg.send_message, tg.is_configured)
         rec = self
 
+        def clear_error():
+            fn = getattr(tg, "clear_send_error", None)
+            if callable(fn):
+                fn()
+
         def send_photo(png, caption="", parse_mode="HTML"):
             if rec.full():
                 return True
+            clear_error()
             ok_png = bool(png) and bytes(png[:8]) == b"\x89PNG\r\n\x1a\n"
             path = None
             if rec.dry_run:
@@ -217,16 +232,19 @@ class Recorder:
             else:
                 ok = bool(rec._orig[0](png, caption, parse_mode)) if ok_png else False
             rec.exported += 1
-            rec.calls.append({"kind": "photo", "caption": _plain(caption), "ok": ok,
-                              "png": str(path) if path else None})
+            call = {"kind": "photo", "caption": _plain(caption), "ok": ok,
+                    "png": str(path) if path else None, "step": rec.current_step}
+            rec._record(call, tg)
             return ok
 
         def send_message(text, parse_mode="HTML"):
             if rec.full():
                 return True
+            clear_error()
             ok = True if rec.dry_run else bool(rec._orig[1](text, parse_mode))
             rec.exported += 1
-            rec.calls.append({"kind": "message", "caption": _plain(text).split("\n")[0], "ok": ok})
+            rec._record({"kind": "message", "caption": _plain(text).split("\n")[0], "ok": ok,
+                         "step": rec.current_step}, tg)
             return ok
 
         tg.send_photo = send_photo
@@ -275,6 +293,7 @@ def run_plan(stages, assets, recorder: Recorder, timeout: int = 900) -> dict:
     summary = None
     while page is not None and hops < 4 * len(steps) + 4:
         hops += 1
+        recorder.current_step = str(state.get(blast.FLAG))
         at = AppTest.from_file(str(ROOT / blast.PAGES[page].path), default_timeout=timeout)
         for k, v in state.items():
             at.session_state[k] = v
@@ -301,6 +320,95 @@ def run_plan(stages, assets, recorder: Recorder, timeout: int = 900) -> dict:
         result["errors"].append("blast did not reach its summary")
     result["hops"] = hops
     return result
+
+
+def _is_unlabelled_send_failure(step: str, failure: str, call: dict) -> bool:
+    """Pages that report a different identifier from the Telegram caption."""
+    page = step.split(":", 1)[0]
+    if page == "mcm":
+        if call["kind"] == "photo":
+            return bool(re.search(r"(?:chart \d+/\d+: failed to \*\*send\*\*|: table image failed to \*\*send\*\*)$", failure))
+        return failure.endswith(": status text failed to **send**")
+    if page == "spot_vol":
+        if call["kind"] == "message":
+            return failure.endswith(" - summary message") or failure.endswith("notice failed to send)")
+    return False
+
+
+def collect_failures(log: list[dict], calls: list[dict]) -> list[str]:
+    """Merge page-reported failures and recorder failures, counting each once.
+
+    MCM Bot reports a command label while the recorder stores the chart
+    caption, so matching on caption text alone counted the same failure twice.
+    Match one-to-one within the same step, preserving any failure that only one
+    of the two sources reported.
+    """
+    entries = [{"step": e.get("step"), "text": str(f), "used": False}
+               for e in log for f in e.get("failed", [])]
+    pending = []
+
+    def compatible(e, c):
+        return not c.get("step") or not e["step"] or e["step"] == c["step"]
+
+    def mark(e, c):
+        e["used"] = True
+        caption = c.get("caption", "")
+        title = caption.split("\n", 1)[0]
+        if title and caption not in e["text"] and title not in e["text"]:
+            e["text"] += f" — {title}"
+
+    # First pair failures whose captions or names match.
+    for c in calls:
+        if c.get("ok"):
+            continue
+        caption = c.get("caption", "")
+        match = None
+        if caption:
+            for exact in (True, False):
+                for e in entries:
+                    if e["used"] or not compatible(e, c):
+                        continue
+                    text = e["text"]
+                    if "failed to **render**" in text:
+                        continue
+                    page_mcm = str(e["step"] or "").split(":", 1)[0] == "mcm"
+                    if page_mcm and not exact:
+                        # Table images and status messages are captioned with the
+                        # command itself; don't attach them to a sibling chart.
+                        label = text.split(": ", 1)[0]
+                        if text.endswith(": table image failed to **send**") or text.endswith(": status text failed to **send**"):
+                            if caption.split("\n", 1)[0] == label:
+                                match = e
+                                break
+                            continue
+                        if re.fullmatch(r"[A-Z]+ /[A-Za-z0-9_]+", caption) and " chart " in text:
+                            if caption == text.split(" chart ", 1)[0]:
+                                continue
+                    if (text == caption if exact else
+                            (caption in text or text == f"{caption} (send)")):
+                        match = e
+                        break
+                if match is not None:
+                    break
+        if match is not None:
+            mark(match, c)
+        else:
+            pending.append(c)
+
+    extra = []
+    for c in pending:
+        match = None
+        for e in entries:
+            if e["used"] or not compatible(e, c):
+                continue
+            if _is_unlabelled_send_failure(str(e["step"] or ""), e["text"], c):
+                match = e
+                break
+        if match is not None:
+            mark(match, c)
+        else:
+            extra.append(c.get("caption", ""))
+    return [e["text"] for e in entries] + extra
 
 
 def main(argv=None) -> int:
@@ -374,10 +482,7 @@ def main(argv=None) -> int:
             rec.uninstall()
 
         log = res["log"]
-        failed_names = [f for e in log for f in e.get("failed", [])]
-        for c in rec.calls:
-            if not c["ok"] and not any(c["caption"] in f for f in failed_names):
-                failed_names.append(c["caption"])
+        failed_names = collect_failures(log, rec.calls)
         sent = sum(1 for c in rec.calls if c["ok"]) if a.dry_run else sum(e["sent"] for e in log)
         summary.update({
             "ok": not res["errors"] and not failed_names,
@@ -387,6 +492,9 @@ def main(argv=None) -> int:
             "steps": [{"step": e["step"], "title": e["title"], "sent": e["sent"], "failed": e["failed"]}
                       for e in log],
             "telegram_calls": len(rec.calls),
+            "send_errors": [{"step": c.get("step"), "caption": c["caption"].split("\n", 1)[0],
+                             "error": c["error"]}
+                            for c in rec.calls if not c["ok"] and c.get("error")],
             "errors": res["errors"],
             "seconds": round(time.time() - started, 1),
             "finished": _now_iso(),
