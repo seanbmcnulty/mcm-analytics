@@ -979,4 +979,6 @@ try:
 finally:
     # Memory: hand freed heap back to the OS after every run of this page (25 Dec 2026).
     from lib import data_hub as _mem_hub
-    _mem_hub.reclaim_memory()
+    from lib import freshness as _mem_freshness
+    _mem_freshness.reload_if_changed(_mem_hub)
+    _mem_hub.reclaim_memory(globals())

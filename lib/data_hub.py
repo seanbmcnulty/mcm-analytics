@@ -1044,13 +1044,105 @@ _JOBS_MAX_LIVE_PAYLOADS = 4
 _LIBC_TRIM: list = globals().setdefault("_LIBC_TRIM", [])
 
 
-def reclaim_memory() -> bool:
+def _release_page_data(page_globals: dict) -> None:
+    """Remove large data objects from a finished page's namespace."""
+    import sys
+    import types
+
+    # Don't load Plotly in lean refresh jobs just to clean up memory.
+    data_types: tuple = (pd.DataFrame, pd.Series, pd.Index)
+    np = sys.modules.get("numpy")
+    if np is not None:
+        data_types += (np.ndarray,)
+    plotly_types = sys.modules.get("plotly.basedatatypes")
+    if plotly_types is not None:
+        data_types += (plotly_types.BaseFigure,)
+    protected = (types.ModuleType, type, types.FunctionType, types.BuiltinFunctionType,
+                 types.MethodType, types.BuiltinMethodType)
+
+    if not isinstance(page_globals, dict):
+        return
+
+    namespaces = [page_globals]
+    seen = {id(page_globals)}
+
+    def consider(fn, file, name) -> None:
+        for _ in range(8):
+            if isinstance(fn, types.FunctionType):
+                original = fn.__globals__
+                if (id(original) not in seen and original.get("__file__") == file
+                        and original.get("__name__") == name):
+                    seen.add(id(original))
+                    namespaces.append(original)
+            attrs = getattr(fn, "__dict__", None)
+            if not isinstance(attrs, dict) or "__wrapped__" not in attrs:
+                break
+            fn = attrs["__wrapped__"]
+
+    # runpy.run_path returns a shallow copy. Functions defined by the script
+    # still reference its original namespace, so clear that namespace too.
+    try:
+        file = page_globals.get("__file__")
+        name = page_globals.get("__name__")
+        if isinstance(file, str) and Path(file).parent.name == "page_sections":
+            for value in list(dict.values(page_globals)):
+                try:
+                    if isinstance(value, types.ModuleType):
+                        continue
+                    if isinstance(value, type):
+                        for member in list(vars(value).values()):
+                            if isinstance(member, (staticmethod, classmethod)):
+                                member = member.__func__
+                            if isinstance(member, types.FunctionType):
+                                consider(member, file, name)
+                    elif isinstance(value, types.FunctionType):
+                        consider(value, file, name)
+                    else:
+                        attrs = getattr(value, "__dict__", None)
+                        if isinstance(attrs, dict) and "__wrapped__" in attrs:
+                            consider(value, file, name)
+                except Exception:
+                    continue
+    except Exception:
+        pass
+
+    for ns in namespaces:
+        try:
+            for key, value in list(dict.items(ns)):
+                try:
+                    if not isinstance(key, str) or key.startswith("__"):
+                        continue
+                    if isinstance(value, protected):
+                        continue
+                    drop = isinstance(value, data_types)
+                    if not drop:
+                        if isinstance(value, dict):
+                            items = dict.values(value)
+                        elif isinstance(value, (list, tuple)):
+                            items = value
+                        else:
+                            items = ()
+                        drop = any(isinstance(item, data_types) for item in items)
+                    if drop:
+                        del ns[key]
+                except Exception:
+                    continue
+        except Exception:
+            continue
+
+
+def reclaim_memory(page_globals: dict | None = None) -> bool:
     """Collect cyclic garbage and return freed Linux glibc heap arenas to the OS.
 
     Multi-threaded background top-ups and Plotly chart renders leave fragmented
     glibc per-thread malloc arenas in RSS on Linux containers (~1 GB Streamlit
     Cloud limit). Best-effort and safe to call on any platform.
     """
+    if page_globals is not None:
+        try:
+            _release_page_data(page_globals)
+        except Exception:   # noqa: BLE001
+            pass
     gc.collect()
     try:
         if not _LIBC_TRIM:
