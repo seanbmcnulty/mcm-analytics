@@ -151,7 +151,7 @@ def _finally_reclaims(src: str) -> bool:
     for node in ast.walk(tree):
         if isinstance(node, ast.Try) and node.finalbody:
             body = "\n".join(ast.unparse(n) for n in node.finalbody)
-            if "reclaim_memory()" in body:
+            if "reclaim_memory(" in body:
                 return True
     return False
 

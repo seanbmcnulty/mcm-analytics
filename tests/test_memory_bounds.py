@@ -166,4 +166,4 @@ def test_split_page_wrappers_reclaim_memory_in_finally():
     )
     for name in wrappers:
         src = (REPO_ROOT / "pages" / name).read_text(errors="replace")
-        assert "finally:" in src and "data_hub.reclaim_memory()" in src, f"Missing reclaim_memory in pages/{name}"
+        assert "finally:" in src and "data_hub.reclaim_memory(_g if _g is not None else globals())" in src, f"Missing reclaim_memory in pages/{name}"

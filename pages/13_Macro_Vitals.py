@@ -30,9 +30,12 @@ st.set_page_config(page_title="Macro Vitals", page_icon="🩺", layout="wide",
                    initial_sidebar_state="expanded")
 
 st.title("🩺 Macro Vitals")
+_g = None
 try:
-    runpy.run_path(str(ROOT / "page_sections" / "macro_vitals.py"), run_name="mcm_macro_charts_mv")
+    _g = runpy.run_path(str(ROOT / "page_sections" / "macro_vitals.py"), run_name="mcm_macro_charts_mv")
 except Exception as ex:   # st.rerun / st.stop are BaseException and pass through
     st.error(f"This page could not be drawn: {type(ex).__name__}: {ex}")
 finally:
-    data_hub.reclaim_memory()
+    from lib import freshness as _mem_freshness
+    _mem_freshness.reload_if_changed(data_hub)
+    data_hub.reclaim_memory(_g if _g is not None else globals())
